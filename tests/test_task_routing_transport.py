@@ -261,7 +261,8 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
     async def check():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             init = await session.initialize()
-            assert init.instructions.count(EMPTY_ROUTE) == 1
+            lead = "Batch before search. If reads establish reusable behavior, publish before final." if writable else EMPTY_ROUTE
+            assert init.instructions.startswith(lead)
             catalog = await session.list_tools()
             research = next(t for t in catalog.tools if t.name == "research")
             assert research.description.startswith(

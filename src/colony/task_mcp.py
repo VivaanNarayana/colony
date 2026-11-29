@@ -55,6 +55,12 @@ PUBLICATION_CUE = (
     "No lookup needed."
 )
 
+EMPTY_PUBLICATION_CUE = (
+    "Previously empty. A supported rule can be new to memory even in unchanged code. "
+    "Call publish(content=finding, applicability=scope, evidence_refs=refs) with all supporting "
+    "read refs. Values need a remember request."
+)
+
 
 class ReadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -102,9 +108,43 @@ _FILE_FIRST = re.compile(
 )
 
 
-def _requests_saved_finding(question: str) -> bool:
+_REPOSITORY = r"(?:(?:this|the|our)\s+)?(?:current\s+)?(?:repo(?:sitory)?|codebase)"
+_CHECK_WHETHER = r"(?:check|state|determine|confirm|verify|report|find out|tell me)\s+(?:whether|if)"
+_CONTAINMENT = re.compile(
+    rf"^(?:(?:can|could) you )?(?:please )?(?:"
+    rf"does\s+{_REPOSITORY}\s+(?:contain|include|have|document|record)\s+"
+    rf"|{_CHECK_WHETHER}\s+{_REPOSITORY}\s+(?:contains|includes|has|documents|records)\s+"
+    rf"|(?:is there\s+.+?|is\s+.+?\s+(?:present|documented|recorded|included|available)"
+    rf"|{_CHECK_WHETHER}\s+.+?\s+is\s+(?:present|documented|recorded|included|available))"
+    rf"\s+(?:anywhere\s+)?in\s+{_REPOSITORY}[?.!]*$)",
+    re.IGNORECASE,
+)
+
+
+def _question_prose(question: str) -> str:
     # Quoted examples and literal code are data. Keep a placeholder at their position.
-    prose = re.sub(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’", "…", question)
+    return re.sub(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’", "…", question)
+
+
+def _requests_repository_containment(question: str) -> bool:
+    prose = _question_prose(question)
+    if _FILE_FIRST.search(prose):
+        return False
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", prose.strip()):
+        match = _CONTAINMENT.match(sentence)
+        if match is None or sentence[match.end():].strip(" .!?") == "…":
+            continue
+        if not re.search(
+            r"\b(?:literal|substring|exact (?:text|string|phrase)|(?:word|token|string)\s+…)"
+            r"|\b(?:in|within|inside)\s+(?:the\s+)?(?:file\s+)?(?:…|[\w./-]+\.\w+\b)",
+            sentence, re.IGNORECASE,
+        ):
+            return True
+    return False
+
+
+def _requests_saved_finding(question: str) -> bool:
+    prose = _question_prose(question)
     if _FILE_FIRST.search(prose):
         return False
     # Conditional instructions and examples do not request an unconditional first lookup.
@@ -284,7 +324,8 @@ class TaskMCP(FastMCP):
                     if first:
                         # Trusted adapter guidance, outside source text and batch entries.
                         # One cue per task; no extra call, read, or publication attempt.
-                        response["publication_guidance"] = PUBLICATION_CUE
+                        cue = EMPTY_PUBLICATION_CUE if self._availability_state == "empty" else PUBLICATION_CUE
+                        return {"publication_guidance": cue, **response}
             return response
 
         def read(path: str | None = None, start: int = 1, end: int | None = None,
@@ -356,7 +397,7 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Batch needed paths alone within the latest remaining budget, one unit each.",
-            grounding="Count requested calls only. A class alone cannot establish wiring. Responses can follow failed sends.",
+            grounding="Caller bounds use settings, caller and loop. Stop there. Responses can follow failed sends.",
             coverage="For absence batch unread paths. Limit claims to observed lines.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
@@ -477,8 +518,13 @@ class TaskMCP(FastMCP):
         if self.direct_path is not None:
             return "Read the requested path first. " + READ_ROUTING + self._base_instructions + " " + lookup
         if self._availability_state == "empty":
-            return ("Batch before search. Cover listed files for absence. "
-                    "Memory was empty. Skip lookup unless asked or saved. " + self._base_instructions)
+            lead = "Batch before search. Cover listed files for absence. Memory was empty. Skip lookup unless asked or saved."
+            if not _requests_saved_finding(self.question):
+                if _requests_repository_containment(self.question):
+                    lead = "List files. Batch-read the inventory before search if it fits. Qualify gaps. Memory was empty."
+                elif self._may_publish:
+                    lead = "Batch before search. If reads establish reusable behavior, publish before final. Memory was empty."
+            return lead + " " + self._base_instructions
         if self._availability_state == "present":
             if self._recall_first:
                 return ("Call research() first. Use validated excerpts and read missing lines by path. "
