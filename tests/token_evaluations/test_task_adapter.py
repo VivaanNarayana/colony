@@ -293,7 +293,7 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             init = await session.initialize()
-            assert 'batch before searching' in init.instructions[:245].lower()
+            assert init.instructions.startswith('Batch what fits before searching.')
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
             assert 'Use batch alone for callers/dependencies that fit (one unit/entry).' in description
             assert 'Batch all listed files for absence. Qualify coverage gaps.' in description
@@ -422,7 +422,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             assert instructions == route + source_instructions[len(source_route):]
-            assert 'trace exceptional exits.' in instructions[:245]
+            assert 'trace exceptional exits.' in instructions[:247]
             catalog = await session.list_tools()
             tools = {t.name: t for t in catalog.tools}
             source_read = next(t for t in source_catalog.tools if t.name == 'read')
@@ -616,11 +616,11 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            preview = (await session.initialize()).instructions[:245]
+            preview = (await session.initialize()).instructions[:247]
             lead = ('Read files first unless asked for saved findings. Batch what fits before searching.'
-                    if populated else 'Read files first. Batch before searching if they fit.')
+                    if populated else 'Batch what fits before searching. Skip lookup if reads suffice.')
             assert preview.startswith(lead)
-            assert 'Qualify inner limits unless the implementation is selected.' in preview
+            assert 'Inner counts require a request and verified implementation selection.' in preview
             assert 'trace exceptional exits.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
@@ -628,7 +628,7 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
                     'Responses can follow failed sends.') in description
             assert 'Batch all listed files for absence. Qualify coverage gaps.' in description
             assert tools['research'].description.startswith(
-                'Uses the task question, no query argument.' if populated else 'Empty when checked.')
+                'Uses the task question, no query argument.' if populated else 'Previously empty.')
             listed = await session.call_tool('fixture_files', {})
             paths = listed.content[0].text.splitlines()
             assert paths == sorted(files) and len(paths) == 5
@@ -755,15 +755,19 @@ def test_real_client_reuse_binding_and_absence_coverage(bench_team, tmp_path, wo
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('workload,task_id,paths', [
-    ('gateway', 'cold_learning', ['README.txt', 'client.py', 'handler.py', 'settings.py', 'transport.py']),
-    ('worker', 'cold_learning', ['policy.py', 'dispatcher.py', 'executor.py', 'backend.py']),
-    ('worker', 'useful_hit', ['README.txt', 'backend.py', 'dispatcher.py', 'executor.py', 'policy.py']),
-    ('gateway', 'stale', ['settings.py', 'client.py', 'transport.py', 'handler.py']),
-    ('gateway', 'insufficient', ['transport.py', 'settings.py', 'client.py', 'handler.py']),
-    ('worker', 'insufficient', ['backend.py', 'dispatcher.py', 'policy.py', 'executor.py']),
+@pytest.mark.parametrize('workload,task_id,paths,followup', [
+    ('gateway', 'cold_learning', ['README.txt', 'client.py', 'handler.py', 'settings.py', 'transport.py'], None),
+    ('worker', 'cold_learning', ['policy.py', 'dispatcher.py', 'executor.py', 'backend.py'], None),
+    ('worker', 'cold_learning', ['policy.py', 'dispatcher.py', 'executor.py', 'backend.py', 'README.txt'], None),
+    ('worker', 'miss', ['README.txt', 'backend.py', 'dispatcher.py', 'executor.py', 'policy.py'], None),
+    ('worker', 'useful_hit', ['README.txt', 'backend.py', 'dispatcher.py', 'executor.py', 'policy.py'], None),
+    ('worker', 'useful_hit', ['dispatcher.py', 'backend.py', 'policy.py'], 'executor.py'),
+    ('gateway', 'useful_hit', ['README.txt', 'client.py', 'handler.py', 'settings.py', 'transport.py'], None),
+    ('gateway', 'stale', ['settings.py', 'client.py', 'transport.py', 'handler.py'], None),
+    ('gateway', 'insufficient', ['transport.py', 'settings.py', 'client.py', 'handler.py'], None),
+    ('worker', 'insufficient', ['backend.py', 'dispatcher.py', 'policy.py', 'executor.py'], None),
 ])
-def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workload, task_id, paths):
+def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workload, task_id, paths, followup):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -771,13 +775,18 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
     params, files = observed_source_server(bench_team, tmp_path, workload, task_id)
     learning = task_id == 'cold_learning'
     question = params.args[params.args.index('--question') + 1]
-    stop = 'Empty when checked. Skip after sufficient reads unless asked or memory changed.'
+    stop = 'Previously empty. No query argument. Recheck on request or change.'
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Read files first. Batch before searching')
+            instructions = (await session.initialize()).instructions
+            preview = instructions[:247]
+            assert preview.startswith('Batch what fits before searching. Skip lookup if reads suffice.')
+            scope = 'Inner counts require a request and verified implementation selection.'
+            assert scope in preview and 'trace exceptional exits.' in preview
             before = {t.name: t for t in (await session.list_tools()).tools}
             assert before['research'].description == stop and 'publish' not in before
+            assert 'query' not in before['research'].inputSchema.get('properties', {})
             assert 'Omit unselected inner limits.' in before['read'].description
             listing = await session.call_tool('fixture_files', {})
             assert listing.content[0].text.splitlines() == sorted(files)
@@ -788,11 +797,19 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             assert json.loads(result.content[1].text)['research_budget'] == {
                 'admitted': len(paths), 'succeeded': len(paths), 'denied': 0, 'remaining': 5 - len(paths)}
             pages = value['results']
-            assert [p['path'] for p in pages] == paths
+            observed_paths = list(paths)
+            if followup:
+                dependency = await session.call_tool('read', {'path': followup})
+                assert not dependency.isError and len(dependency.content) == 2
+                assert json.loads(dependency.content[1].text)['research_budget'] == {
+                    'admitted': 1, 'succeeded': 1, 'denied': 0, 'remaining': 4 - len(paths)}
+                pages.append(json.loads(dependency.content[0].text))
+                observed_paths.append(followup)
+            assert [p['path'] for p in pages] == observed_paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in pages)
-            assert len({p['evidence_ref'] for p in pages}) == len(paths)
+            assert len({p['evidence_ref'] for p in pages}) == len(observed_paths)
             source = {p['path']: p['content'] for p in pages}
-            assert source == {path: (repo / path).read_text(encoding='utf-8').rstrip('\n') for path in paths}
+            assert source == {path: (repo / path).read_text(encoding='utf-8').rstrip('\n') for path in observed_paths}
             if workload == 'gateway':
                 adapter = 'RetryingTransport'
                 assert 'return fetch(transport,' in source['handler.py']
@@ -802,6 +819,9 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
                 adapter = 'RetryingBackend'
                 assert 'return execute(backend,' in source['dispatcher.py']
                 assert 'result = backend.submit(job_id)' in source['executor.py']
+                if task_id == 'useful_hit':
+                    assert '"priority": {"attempts": 4, "delay_ms": 250}' in source['policy.py']
+                    assert 'sleep(delay_ms)' in source['executor.py']
                 assert 'class RetryingBackend:' in source['backend.py'] and 'WIRE_ATTEMPTS = 3' in source['backend.py']
             assert (f'using {adapter}' in question) == (task_id == 'insufficient')
 

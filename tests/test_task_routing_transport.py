@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Read files first. Batch before searching if they fit. Memory was empty. Recheck on request or after a save."
+    "Batch what fits before searching. Skip lookup if reads suffice. Memory was empty. Recheck on request or save."
 )
 
 
@@ -71,7 +71,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
         ):
             init = await session.initialize()
             db.rollback()
-            preview = init.instructions[:245]
+            preview = init.instructions[:247]
             batch = "If needed files fit, batch before searching."
             lookup = "Use research when saved findings could help."
             leads = {
@@ -81,12 +81,12 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
             assert preview.startswith(leads[route])
-            assert "Qualify inner limits unless the implementation is selected." in preview
+            assert "Inner counts require a request and verified implementation selection." in preview
             assert "Count attempts separately from retries and trace exceptional exits." in preview
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
             assert set(tools) == {"read", "research", "trace_read"}
-            assert tools["research"].description.startswith("Empty when checked.") == (route == "empty")
+            assert tools["research"].description.startswith("Previously empty.") == (route == "empty")
             if route == "present":
                 assert tools["research"].description.startswith("Uses the task question, no query argument.")
                 recalled = await session.call_tool("research", {})
@@ -262,7 +262,7 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
             catalog = await session.list_tools()
             research = next(t for t in catalog.tools if t.name == "research")
             assert research.description.startswith(
-                "Empty when checked. Skip after sufficient reads unless asked or memory changed."
+                "Previously empty. No query argument. Recheck on request or change."
             )
             assert RESEARCH_GUIDANCE not in research.description
             page = await session.call_tool("read", {"batch": [{"path": "settings.py", "end": 1}]})

@@ -26,7 +26,7 @@ from colony.task_reads import ReadAccess
 from colony.workflow import Workflow
 
 RETRY_GUIDANCE = (
-    "Qualify inner limits unless the implementation is selected. "
+    "Inner counts require a request and verified implementation selection. "
     "Count attempts separately from retries and trace exceptional exits. "
 )
 ANSWER_POLICY = (
@@ -376,7 +376,7 @@ class TaskMCP(FastMCP):
         ) if context_budget is None else None
         research.__doc__ = RESEARCH_GUIDANCE + budget_guidance
         self._empty_research_description = (
-            "Empty when checked. Skip after sufficient reads unless asked or memory changed."
+            "Previously empty. No query argument. Recheck on request or change."
             + budget_guidance
         )
         for name, function in (("read", read), ("research", research)):
@@ -479,8 +479,8 @@ class TaskMCP(FastMCP):
         if self.direct_path is not None:
             return "Read the requested path first. " + READ_ROUTING + self._base_instructions + " " + lookup
         if self._availability_state == "empty":
-            return ("Read files first. Batch before searching if they fit. "
-                    "Memory was empty. Recheck on request or after a save. " + self._base_instructions)
+            return ("Batch what fits before searching. Skip lookup if reads suffice. "
+                    "Memory was empty. Recheck on request or save. " + self._base_instructions)
         if self._availability_state == "present":
             if self._recall_first:
                 return ("Call research() first. Use validated excerpts and read missing lines by path. "

@@ -66,8 +66,9 @@ needed for requested claims (including callers and dependencies) before auxiliar
 and size batches to any allowance imposed by the host. Use available research to close gaps
 and contradictions, then explain remaining limitations. No source quota is imposed unless the host configures one.
 
-Report requested counts per immediate caller. Include an inner limit only when the caller
-or the question selects that implementation.
+Report requested counts per immediate caller. Include an inner count when the question requests it
+and the caller or an explicit premise selects the implementation. If the binding is
+unknown, the caller’s wire-send limit is undetermined.
 For example, two attempts in a selected adapter permit one retry. If its final exception
 escapes the caller, that execution ends before the next outer attempt.
 Preserve useful explanations by stating their verified conditions. Failed entries, partial
@@ -243,10 +244,10 @@ snapshot, including failed/unknown write outcomes. Catalog changes are notified
 even when a tool call fails. Notification transport errors cannot replace a tool
 result or its sanitized error. Explicit `research` always performs the normal current
 lookup; it is never hidden and never returns a cached miss. The startup hint is
-historical. When memory starts empty, the startup preview directs workers to read files
-first. Once those reads answer the question, skip the lookup unless the user asks
-or memory changes. The `research` tool checks current saved
-findings for the original task, including findings published after startup.
+historical. When memory starts empty, the startup preview directs workers to batch
+source reads that fit before searching. Once those reads answer the question, skip
+the lookup unless the user asks or memory changes. The `research` tool takes its
+question from the task and can retrieve findings published after startup.
 Sources, other research and all requested answer detail remain available.
 Use `--no-empty-memory-routing` to disable the probe. Explicit direct-file tasks
 already route to reads and do not make the startup probe. Embedded hosts can opt
