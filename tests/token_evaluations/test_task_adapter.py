@@ -386,7 +386,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         def source_read_help():
             """Omit end for EOF (ranges clip), path for direct reads.
             Use batch alone for callers/dependencies that fit (one unit/entry).
-            Exact send counts require a selected implementation and known inner path.
+            Count only requested calls. Responses can follow failed sends.
             For absence, batch listed files first. Denied or partial reads limit claims to checked text.
             Ordered entries. Keep path/start/end at next_offset.
             """
@@ -565,6 +565,7 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
 
 @pytest.mark.parametrize('workload,task_id,populated,search_first', [
     ('gateway', 'cold_learning', False, False),
+    ('gateway', 'insufficient', True, False),
     ('gateway', 'miss', False, False),
     ('gateway', 'miss', True, False),
     ('gateway', 'miss', False, True),
@@ -607,10 +608,11 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
             lead = ('Read files first unless asked for saved findings. Batch what fits before searching.'
                     if populated else 'Read files first. Batch before searching if they fit.')
             assert preview.startswith(lead)
+            assert 'Qualify inner limits unless the implementation is selected.' in preview
             assert 'trace exceptional exits.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
-            assert 'Exact send counts require a selected implementation and known inner path.' in description
+            assert 'Count only requested calls. Responses can follow failed sends.' in description
             assert 'For absence, batch listed files first.' in description
             assert 'Denied or partial reads limit claims to checked text.' in description
             assert tools['research'].description.startswith(
@@ -638,14 +640,17 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
                 if search_first:
                     assert paths[-1] == 'transport.py'
                     assert pages[-1] == {'error': 'Research call limit reached', 'evidence_ref': None}
-                if learning:
+                if task_id in ('cold_learning', 'insufficient'):
                     by_path = {p['path']: p['content'] for p in pages}
                     assert 'def handle(request, transport):' in by_path['handler.py']
                     assert '"production": {"timeout_ms": 1500}' in by_path['settings.py']
                     assert 'response = transport.get(' in by_path['client.py']
+                    assert 'response.status != 503 or attempt == attempts - 1' in by_path['client.py']
                     assert 'CONNECT_ATTEMPTS = 2' in by_path['transport.py']
                     assert 'except ConnectionError:' in by_path['transport.py']
                     assert 'return self.send(path, timeout_ms)' in by_path['transport.py']
+                    assert [line.strip() for line in by_path['transport.py'].splitlines()[-2:]] == [
+                        'if attempt + 1 == CONNECT_ATTEMPTS:', 'raise']
                 assert json.loads(result.content[1].text)['research_budget'] == {
                     'admitted': len(observed), 'succeeded': len(observed), 'denied': int(search_first), 'remaining': 0}
             else:
