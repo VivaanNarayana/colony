@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Batch known paths before search. Skip lookup if reads suffice. Memory was empty. Recheck on request or save."
+    "Batch before search. Cover listed files for absence. Memory was empty. Skip lookup unless asked or saved."
 )
 
 

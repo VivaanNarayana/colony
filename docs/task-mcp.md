@@ -150,8 +150,8 @@ research task as direct merely because it mentions a filename.
 
 The first successful eligible read also returns a short `publication_guidance` field
 alongside the read result, or alongside `results` for a batch. This constant adapter
-cue is separate from source content and is not evidence. It reminds the model to
-publish an eligible supported finding or skip publication and complete the answer.
+cue is separate from source content and is not evidence. It shows how to call
+`publish` with all supporting read references when the task establishes new reusable behavior.
 It appears at most once per task, never once per batch entry or continuation page.
 Failed reads and reads without evidence references do not consume the cue. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
@@ -248,7 +248,7 @@ even when a tool call fails. Notification transport errors cannot replace a tool
 result or its sanitized error. Explicit `research` always performs the normal current
 lookup; it is never hidden and never returns a cached miss. The startup hint is
 historical. When memory starts empty, the startup preview directs workers to batch
-source reads that fit before searching. Once those reads answer the question, skip
+source reads that fit before searching and cover the listed files for absence claims. Once those reads answer the question, skip
 the lookup unless the user asks or memory changes. The `research` tool takes its
 question from the task and can retrieve findings published after startup.
 Sources, other research and all requested answer detail remain available.

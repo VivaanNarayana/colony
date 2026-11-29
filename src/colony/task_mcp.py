@@ -39,8 +39,8 @@ ANSWER_POLICY = (
 )
 
 PUBLICATION_POLICY = (
-    "After necessary reads, publish one new reusable finding directly with all supporting "
-    "observed evidence_refs, or answer. Skip unchanged reuse. Values require an explicit "
+    "When necessary reads establish new reusable behavior, publish it with all supporting "
+    "observed evidence_refs before answering. Skip unchanged reuse. Values require an explicit "
     "remember request. Never research solely to publish. Finish the answer and report "
     "publication status when requested."
 )
@@ -50,9 +50,9 @@ RESEARCH_GUIDANCE = (
 )
 READ_ROUTING = "If needed files fit, batch before searching. "
 PUBLICATION_CUE = (
-    "Publish one eligible new reusable finding directly from all supporting observed evidence_refs, "
-    "or answer. Publication needs no memory check. Isolated values require an explicit remember "
-    "request. Never invent evidence. Answer regardless."
+    "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
+    "before final. Use all supporting read refs. Skip unchanged findings and unrequested values. "
+    "No lookup needed."
 )
 
 
@@ -356,7 +356,7 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Batch needed paths alone within the latest remaining budget, one unit each.",
-            grounding="Stop at requested calls. Inner multipliers require cited selection. Responses can follow failed sends.",
+            grounding="Count requested calls only. A class alone cannot establish wiring. Responses can follow failed sends.",
             coverage="For absence batch unread paths. Limit claims to observed lines.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
@@ -477,8 +477,8 @@ class TaskMCP(FastMCP):
         if self.direct_path is not None:
             return "Read the requested path first. " + READ_ROUTING + self._base_instructions + " " + lookup
         if self._availability_state == "empty":
-            return ("Batch known paths before search. Skip lookup if reads suffice. "
-                    "Memory was empty. Recheck on request or save. " + self._base_instructions)
+            return ("Batch before search. Cover listed files for absence. "
+                    "Memory was empty. Skip lookup unless asked or saved. " + self._base_instructions)
         if self._availability_state == "present":
             if self._recall_first:
                 return ("Call research() first. Use validated excerpts and read missing lines by path. "
