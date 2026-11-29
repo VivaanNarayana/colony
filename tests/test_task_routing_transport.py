@@ -88,7 +88,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             assert set(tools) == {"read", "research", "trace_read"}
             assert tools["research"].description.startswith("Previously empty.") == (route == "empty")
             if route == "present":
-                assert tools["research"].description.startswith("Uses the task question, no query argument.")
+                assert tools["research"].description.startswith("Bound question.")
                 recalled = await session.call_tool("research", {})
                 hit = json.loads(recalled.content[0].text)
                 assert hit["hit"] and hit["status"] == "validated"

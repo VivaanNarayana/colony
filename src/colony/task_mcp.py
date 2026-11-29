@@ -53,13 +53,13 @@ PUBLICATION_POLICY = (
 )
 
 RESEARCH_GUIDANCE = (
-    "Uses the task question, no query argument. Reuse current excerpts and read missing evidence by path."
+    "Bound question. Use excerpts, read gaps by path. Recheck no match on request or save."
 )
 READ_ROUTING = "If needed files fit, batch before searching. "
 PUBLICATION_CUE = (
-    "Before final, publish one eligible new reusable finding using all supporting observed "
-    "evidence_refs, or skip. Isolated values require an explicit remember request. "
-    "Never invent evidence or research solely to publish. Complete the answer regardless."
+    "If reads suffice, answer or first publish one eligible new reusable finding with all "
+    "supporting observed evidence_refs. Values alone need an explicit remember request. "
+    "Never invent evidence or look up memory solely to publish. Answer regardless."
 )
 
 
@@ -362,9 +362,9 @@ class TaskMCP(FastMCP):
         read_template = read.__doc__ or ""
         read.__doc__ = read_template.format(
             clip="ranges clip",
-            batch="Use batch alone for callers/dependencies that fit (one unit/entry).",
-            grounding="Requested counts per immediate caller. Omit unselected inner limits. Responses can follow failed sends.",
-            coverage="Batch all listed files for absence. Qualify coverage gaps.",
+            batch="Batch needed paths alone within the latest remaining budget, one unit each.",
+            grounding="Stop at requested caller. For inner limits cite what selects the implementation. Responses can follow failed sends.",
+            coverage="For absence batch listed paths that fit. Qualify gaps.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
         self._recall_read_description = read_template.format(
