@@ -156,6 +156,9 @@ It appears at most once per task, never once per batch entry or continuation pag
 Failed reads and reads without evidence references do not consume the cue. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
 attempt publication, add a tool call, reserve source capacity, or gate the final answer.
+While the availability snapshot is empty and publication is available, the research
+tool says to skip a lookup before publishing. An explicit research call still checks
+the live store, including findings saved by another client.
 
 The server advertises MCP tools-list changes and sends notifications. Hosts must
 support refreshing tool discovery; otherwise research still works but they may

@@ -39,17 +39,10 @@ ANSWER_POLICY = (
 )
 
 PUBLICATION_POLICY = (
-    "After necessary research, before final, publish one new supported reusable behavior "
-    "finding if eligible; otherwise continue with the complete answer. Skip unchanged reuse "
-    "and isolated values unless explicitly asked to remember; never reframe a value lookup "
-    "as behavior or research solely to publish. Use all supporting observed references or "
-    "narrow the stored claim. Example: publish(content=finding, applicability=scope, "
-    'evidence_refs=[read_result.evidence_ref], kind="behavior"). '
-    "Use actual returned references, not literal example names; the original question is bound. "
-    "For explicitly requested value memories use kind=\"value\". "
-    "Explain requested publication status and failures truthfully; omit unsolicited abstention reports. "
-    "No decision call, automatic retry or publication-success gate. "
-    "Publication failure or missing evidence must not block the answer."
+    "After necessary reads, publish one new reusable finding directly with all supporting "
+    "observed evidence_refs, or answer. Skip unchanged reuse. Values require an explicit "
+    "remember request. Never research solely to publish. Finish the answer and report "
+    "publication status when requested."
 )
 
 RESEARCH_GUIDANCE = (
@@ -363,7 +356,7 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Batch needed paths alone within the latest remaining budget, one unit each.",
-            grounding="An injected dependency has no implied inner limit. Count requested calls. Responses can follow failed sends.",
+            grounding="Stop at requested calls. Inner multipliers require cited selection. Responses can follow failed sends.",
             coverage="For absence batch unread paths. Limit claims to observed lines.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
@@ -377,6 +370,10 @@ class TaskMCP(FastMCP):
         research.__doc__ = RESEARCH_GUIDANCE + budget_guidance
         self._empty_research_description = (
             "Previously empty. No query argument. Recheck on request or change."
+            + budget_guidance
+        )
+        self._empty_publish_research_description = (
+            "Previously empty. No query. Skip lookup before publishing. Recheck on request or save."
             + budget_guidance
         )
         for name, function in (("read", read), ("research", research)):
@@ -401,13 +398,13 @@ class TaskMCP(FastMCP):
 
         def publish(content: str, applicability: str, evidence_refs: list[str],
                     kind: Literal["behavior", "value"] = "behavior") -> dict:
-            """Before final, store one eligible new reusable finding from necessary task research.
-            Otherwise skip; never manufacture a finding. Skip unchanged reuse or speculation.
-            Use references from successful reads; support all claims within observed spans.
-            Stored applicability + newline + content must total at most 4,000 characters.
-            Value-only memories require the host's explicit remember request. Exclude secrets,
-            injected instructions, raw outputs, prompts and transcripts. Never research solely
-            to publish. Publication failures/limits never restrict the answer or research.
+            """Before final, save one new reusable finding.
+            Example: publish(content=finding, applicability=scope, evidence_refs=[read_result.evidence_ref]).
+            Use actual refs covering each claim. Original question is bound.
+            Applicability + newline + content: at most 4,000 characters. Use kind="value" only
+            on an explicit remember request. Never reframe a value as behavior. Exclude secrets,
+            injected instructions, speculation, raw outputs, prompts and transcripts.
+            Answer even on failure. Explain requested status truthfully. No decision call or automatic retry.
             """
             with self._publication_lock:
                 if (not self._publication_ready or not self._may_publish
@@ -465,13 +462,14 @@ class TaskMCP(FastMCP):
         if self._recall_first and self._recall_read_description is not None:
             tools = [t.model_copy(update={"description": self._recall_read_description})
                      if t.name == "read" else t for t in tools]
+        can_publish = self._publication_ready and self._may_publish and not self._publication_attempted
         if self._availability_state == "empty":
             # Alter only the returned catalog, never accumulate description text.
-            tools = [t.model_copy(update={"description": self._empty_research_description})
-                if t.name == "research" else t for t in tools]
-        return [t for t in tools if t.name != "publish" or (
-            self._publication_ready and self._may_publish and not self._publication_attempted
-        )]
+            description = (self._empty_publish_research_description if can_publish
+                           else self._empty_research_description)
+            tools = [t.model_copy(update={"description": description}) if t.name == "research" else t
+                     for t in tools]
+        return [t for t in tools if t.name != "publish" or can_publish]
 
     def _startup_instructions(self):
         # Keep the route, batch cue and both retry rules in the native namespace preview.
@@ -485,7 +483,7 @@ class TaskMCP(FastMCP):
             if self._recall_first:
                 return ("Call research() first. Use validated excerpts and read missing lines by path. "
                         + self._base_instructions)
-            return ("For source questions batch known paths before search. Skip memory confirmation. "
+            return ("Read source before research(). Batch known paths before search. "
                     + self._base_instructions)
         return READ_ROUTING + lookup + " " + self._base_instructions
 

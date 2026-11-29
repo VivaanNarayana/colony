@@ -68,6 +68,9 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
                 assert "question" not in tool.inputSchema["properties"]
                 assert "4,000 characters" in tool.description
                 assert "Before final" in tool.description
+                assert "evidence_refs=[read_result.evidence_ref]" in tool.description
+                assert 'kind="value"' in tool.description and "No decision call or automatic retry." in tool.description
+                assert "evidence_refs=[" not in init.instructions
             # Policy delivery cannot trigger a publication or limit later research.
             later = await session.call_tool("read", {"path": "README.md"})
             assert not later.isError
@@ -103,10 +106,10 @@ def test_example_supports_multiple_sources_and_never_caps_reads(identity, monkey
 
 
 def test_guidance_has_bounded_once_per_eligible_task_cost():
-    assert len(PUBLICATION_POLICY.encode("utf-8")) < 1000
-    assert "omit unsolicited abstention reports" in PUBLICATION_POLICY
+    assert len(PUBLICATION_POLICY.encode("utf-8")) < 300
+    assert "report publication status when requested" in PUBLICATION_POLICY
     assert "research solely to publish" in PUBLICATION_POLICY
-    assert "complete answer" in PUBLICATION_POLICY
+    assert "Finish the answer" in PUBLICATION_POLICY
 
 
 @pytest.mark.parametrize("failure", ["missing_evidence", "unknown_publication_outcome"])
@@ -128,10 +131,7 @@ def test_requested_status_explanations_survive_failure_without_extra_calls(ident
     def call(name, args):
         return json.loads(asyncio.run(server.call_tool(name, args))[0].text)
 
-    assert "Explain requested publication status and failures truthfully" in server.instructions
-    assert "omit unsolicited abstention reports" in server.instructions
-    assert "No abstention message" not in server.instructions
-    assert "No decision call, automatic retry or publication-success gate" in server.instructions
+    assert "Finish the answer and report publication status when requested." in server.instructions
     assert server.instructions.count(ANSWER_POLICY) == 1
     if failure == "missing_evidence":
         with pytest.raises(ToolError):

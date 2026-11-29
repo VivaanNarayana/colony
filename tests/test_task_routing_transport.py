@@ -76,7 +76,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             lookup = "Use research when saved findings could help."
             leads = {
                 "empty": EMPTY_ROUTE,
-                "present": "For source questions batch known paths before search. Skip memory confirmation.",
+                "present": "Read source before research(). Batch known paths before search.",
                 "direct": f"Read the requested path first. {batch}",
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
@@ -118,7 +118,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     saved = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
                   content="Summarize the saved finding.", sources=[snapshot(repo, "settings.py")])
     assert Client(homes["a"]).push(saved)["stored"]
-    source = "For source questions batch known paths before search."
+    source = "Read source before research(). Batch known paths before search."
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),
@@ -241,7 +241,8 @@ def test_compact_task_read_pages_and_lookup_miss(running_team, adaptive):
 
 
 @pytest.mark.parametrize("adaptive", [False, True])
-def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, adaptive):
+@pytest.mark.parametrize("writable", [False, True])
+def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, adaptive, writable):
     _, homes, repo, _ = running_team
     question = "What is the configured timeout?"
     (repo / "settings.py").write_text("TIMEOUT = 30\nfrom mode import DEFAULT_MODE\n", encoding="utf-8")
@@ -250,7 +251,9 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
     finding = Trail(id="a" * 32, namespace="team", question=question,
                     content="The configured timeout is 30.", sources=[source])
     args = ["-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
-            "--ns", "team", "--question", question, "--read-only"]
+            "--ns", "team", "--question", question]
+    if not writable:
+        args.append("--read-only")
     if adaptive:
         args += ["--context-budget", "8192", "--context-encoding", "utf8_bytes"]
     params = StdioServerParameters(command=sys.executable, args=args, env=dict(os.environ))
@@ -265,11 +268,20 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
                 "Previously empty. No query argument. Recheck on request or change."
             )
             assert RESEARCH_GUIDANCE not in research.description
+            failed = await session.call_tool("read", {"path": "missing.py"})
+            assert failed.isError and (await session.list_tools()).tools == catalog.tools
             page = await session.call_tool("read", {"batch": [{"path": "settings.py", "end": 1}]})
             assert not page.isError
             assert json.loads(page.content[0].text)["results"][0]["evidence_ref"]
             assert EMPTY_ROUTE not in page.content[0].text
-            assert (await session.list_tools()).tools == catalog.tools
+            ready = (await session.list_tools()).tools
+            assert ("publish" in {t.name for t in ready}) == writable
+            current = next(t for t in ready if t.name == "research")
+            expected = ("Previously empty. No query. Skip lookup before publishing. Recheck on request or save."
+                        if writable else "Previously empty. No query argument. Recheck on request or change.")
+            suffix = research.description.removeprefix("Previously empty. No query argument. Recheck on request or change.")
+            assert current == research.model_copy(update={"description": expected + suffix})
+            assert (await session.list_tools()).tools == ready
 
             assert Client(homes["a"]).push(finding)["stored"]
             response = await session.call_tool("research", {})
