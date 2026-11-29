@@ -31,7 +31,7 @@ def test_scope_guidance_preserves_failed_and_partial_evidence(identity, monkeypa
 
     async def check():
         tools = {t.name: t for t in await server.list_tools()}
-        assert "Denied or partial reads limit claims to checked text" in tools["read"].description
+        assert "Batch all listed files for absence. Qualify coverage gaps." in tools["read"].description
         assert "Use batch alone for callers/dependencies that fit" in tools["read"].description
         assert server.instructions.count(ANSWER_POLICY) == 1
         assert server.instructions.count(READ_ROUTING) == 1

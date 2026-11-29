@@ -363,8 +363,8 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Use batch alone for callers/dependencies that fit (one unit/entry).",
-            grounding="Requested counts per immediate caller. Responses can follow failed sends.",
-            coverage="For absence, batch listed files first. Denied or partial reads limit claims to checked text.",
+            grounding="Requested counts per immediate caller. Condition inner limits on named implementations. Responses can follow failed sends.",
+            coverage="Batch all listed files for absence. Qualify coverage gaps.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
         self._recall_read_description = read_template.format(

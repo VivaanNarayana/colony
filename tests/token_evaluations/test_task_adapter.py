@@ -296,7 +296,7 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
             assert 'batch before searching' in init.instructions[:245].lower()
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
             assert 'Use batch alone for callers/dependencies that fit (one unit/entry).' in description
-            assert 'For absence, batch listed files first.' in description
+            assert 'Batch all listed files for absence. Qualify coverage gaps.' in description
             listed = await session.call_tool('fixture_files', {})
             inventory = listed.content[0].text.splitlines()
             assert set(inventory) == files.keys()
@@ -386,8 +386,8 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         def source_read_help():
             """Omit end for EOF (ranges clip), path for direct reads.
             Use batch alone for callers/dependencies that fit (one unit/entry).
-            Requested counts per immediate caller. Responses can follow failed sends.
-            For absence, batch listed files first. Denied or partial reads limit claims to checked text.
+            Requested counts per immediate caller. Condition inner limits on named implementations. Responses can follow failed sends.
+            Batch all listed files for absence. Qualify coverage gaps.
             Ordered. Keep path/start/end at next_offset.
             """
 
@@ -563,20 +563,8 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('workload,task_id,populated,search_first', [
-    ('gateway', 'cold_learning', False, False),
-    ('gateway', 'stale', False, False),
-    ('gateway', 'stale', True, False),
-    ('gateway', 'insufficient', True, False),
-    ('gateway', 'miss', False, False),
-    ('gateway', 'miss', True, False),
-    ('gateway', 'miss', False, True),
-    ('worker', 'miss', False, True),
-])
-def test_real_client_source_evidence_through_observed_adapter(bench_team, workload, task_id, populated,
-                                                             search_first, tmp_path):
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
+def observed_source_server(bench_team, tmp_path, workload, task_id, *, populated=False):
+    from mcp import StdioServerParameters
 
     from colony.client import Client
     from colony.models import Trail
@@ -603,6 +591,27 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
         sys.executable, str(scripts / 'token_evaluation/task_adapter.py'), '--home', str(home),
         '--repo', str(repo), *([] if learning else ['--read-only']), '--question', task['question'],
         '--files', json.dumps(list(files)), '--max-calls', '6'])
+    return params, files
+
+
+@pytest.mark.parametrize('workload,task_id,populated,search_first', [
+    ('gateway', 'cold_learning', False, False),
+    ('gateway', 'useful_hit', False, False),
+    ('gateway', 'stale', False, False),
+    ('gateway', 'stale', True, False),
+    ('gateway', 'insufficient', True, False),
+    ('gateway', 'miss', False, False),
+    ('gateway', 'miss', True, False),
+    ('gateway', 'miss', False, True),
+    ('worker', 'miss', False, True),
+])
+def test_real_client_source_evidence_through_observed_adapter(bench_team, workload, task_id, populated,
+                                                             search_first, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    _, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, workload, task_id, populated=populated)
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
@@ -614,9 +623,9 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
             assert 'trace exceptional exits.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
-            assert 'Requested counts per immediate caller. Responses can follow failed sends.' in description
-            assert 'For absence, batch listed files first.' in description
-            assert 'Denied or partial reads limit claims to checked text.' in description
+            assert ('Requested counts per immediate caller. Condition inner limits on named implementations. '
+                    'Responses can follow failed sends.') in description
+            assert 'Batch all listed files for absence. Qualify coverage gaps.' in description
             assert tools['research'].description.startswith(
                 'Uses the task question, no query argument.' if populated else 'Read files first')
             listed = await session.call_tool('fixture_files', {})
@@ -624,8 +633,8 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
             assert paths == sorted(files) and len(paths) == 5
             assert json.loads(listed.content[1].text)['research_budget']['remaining'] == 5
             if workload == 'gateway':
-                if task_id == 'stale':
-                    # The changed-configuration worker batched these five files in this order.
+                if task_id in ('stale', 'useful_hit'):
+                    # Both gateway workers batched these five files in this order.
                     paths = ['settings.py', 'client.py', 'handler.py', 'transport.py', 'README.txt']
                 if search_first:
                     found = await session.call_tool('fixture_search', {'query': '76535'})
@@ -645,8 +654,10 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
                 if search_first:
                     assert paths[-1] == 'transport.py'
                     assert pages[-1] == {'error': 'Research call limit reached', 'evidence_ref': None}
-                if task_id in ('cold_learning', 'insufficient', 'stale'):
+                if task_id in ('cold_learning', 'insufficient', 'stale', 'useful_hit'):
                     by_path = {p['path']: p['content'] for p in pages}
+                    assert 'concrete connection-retry adapter' in by_path['README.txt']
+                    assert 'class RetryingTransport:' in by_path['transport.py']
                     assert 'def handle(request, transport):' in by_path['handler.py']
                     assert 'return fetch(transport, config["timeout_ms"], config["attempts"])' in by_path['handler.py']
                     timeout = 2200 if task_id == 'stale' else 1500
@@ -676,6 +687,69 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
                         lookup = await session.call_tool('research', {})
                         assert not lookup.isError and len(lookup.content) == 1
                         assert json.loads(lookup.content[0].text) == {'hit': False, 'reason': 'no_relevant_trail'}
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('workload,task_id', [('worker', 'useful_hit'), ('gateway', 'miss')])
+def test_real_client_reuse_binding_and_absence_coverage(bench_team, tmp_path, workload, task_id):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    _, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, workload, task_id)
+
+    async def lookup_miss(session):
+        response = await session.call_tool('research', {})
+        assert not response.isError and len(response.content) == 1
+        assert json.loads(response.content[0].text) == {'hit': False, 'reason': 'no_relevant_trail'}
+
+    async def read_complete(session, paths, remaining):
+        args = {'batch': [{'path': p} for p in paths]} if len(paths) > 1 else {'path': paths[0]}
+        response = await session.call_tool('read', args)
+        assert not response.isError and len(response.content) == 2
+        value = json.loads(response.content[0].text)
+        pages = value['results'] if 'batch' in args else [value]
+        for path, page in zip(paths, pages, strict=True):
+            lines = (repo / path).read_text(encoding='utf-8').splitlines()
+            assert page['path'] == path and page['complete_file'] and page['evidence_ref']
+            assert (page['start_line'], page['end_line'], page['content']) == (1, len(lines), '\n'.join(lines))
+        assert json.loads(response.content[1].text)['research_budget'] == {
+            'admitted': len(paths), 'succeeded': len(paths), 'denied': 0, 'remaining': remaining}
+        return pages
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
+            assert 'Condition inner limits on named implementations.' in catalog['read'].description
+            assert 'Batch all listed files for absence. Qualify coverage gaps.' in catalog['read'].description
+            if workload == 'worker':
+                await lookup_miss(session)
+            listing = await session.call_tool('fixture_files', {})
+            paths = listing.content[0].text.splitlines()
+            assert paths == sorted(files) and len(paths) == 5
+            assert json.loads(listing.content[1].text)['research_budget']['remaining'] == 5
+
+            if workload == 'gateway':
+                pages = await read_complete(session, ['README.txt'], 4)
+                await lookup_miss(session)
+                unread = [path for path in paths if path != 'README.txt']
+                pages += await read_complete(session, unread, 0)
+            else:
+                batch = ['backend.py', 'dispatcher.py', 'policy.py', 'README.txt']
+                pages = await read_complete(session, batch, 1)
+                pages += await read_complete(session, ['executor.py'], 0)
+                source = {p['path']: p['content'] for p in pages}
+                assert '"priority": {"attempts": 4, "delay_ms": 250}' in source['policy.py']
+                assert 'return execute(backend, job.id,' in source['dispatcher.py']
+                assert 'result = backend.submit(job_id)' in source['executor.py']
+                assert 'sleep(delay_ms)' in source['executor.py']
+                assert 'other injected implementations are unspecified' in source['README.txt']
+                assert 'class RetryingBackend:' in source['backend.py'] and 'WIRE_ATTEMPTS = 3' in source['backend.py']
+                assert 'for attempt in range(WIRE_ATTEMPTS):' in source['backend.py']
+            assert {p['path'] for p in pages} == set(files)
+            assert len({p['evidence_ref'] for p in pages}) == len(files)
 
     asyncio.run(exercise())
 
