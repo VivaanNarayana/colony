@@ -363,7 +363,7 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Use batch alone for callers/dependencies that fit (one unit/entry).",
-            grounding="Requested counts per immediate caller. Condition inner limits on named implementations. Responses can follow failed sends.",
+            grounding="Requested counts per immediate caller. Omit unselected inner limits. Responses can follow failed sends.",
             coverage="Batch all listed files for absence. Qualify coverage gaps.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
@@ -376,7 +376,7 @@ class TaskMCP(FastMCP):
         ) if context_budget is None else None
         research.__doc__ = RESEARCH_GUIDANCE + budget_guidance
         self._empty_research_description = (
-            "Read files first unless asked or memory changed. Empty at last check."
+            "Empty when checked. Skip after sufficient reads unless asked or memory changed."
             + budget_guidance
         )
         for name, function in (("read", read), ("research", research)):

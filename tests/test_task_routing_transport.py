@@ -86,7 +86,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
             assert set(tools) == {"read", "research", "trace_read"}
-            assert tools["research"].description.startswith("Read files first") == (route == "empty")
+            assert tools["research"].description.startswith("Empty when checked.") == (route == "empty")
             if route == "present":
                 assert tools["research"].description.startswith("Uses the task question, no query argument.")
                 recalled = await session.call_tool("research", {})
@@ -262,7 +262,7 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
             catalog = await session.list_tools()
             research = next(t for t in catalog.tools if t.name == "research")
             assert research.description.startswith(
-                "Read files first unless asked or memory changed. Empty at last check."
+                "Empty when checked. Skip after sufficient reads unless asked or memory changed."
             )
             assert RESEARCH_GUIDANCE not in research.description
             page = await session.call_tool("read", {"batch": [{"path": "settings.py", "end": 1}]})
