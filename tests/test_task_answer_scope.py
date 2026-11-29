@@ -31,7 +31,7 @@ def test_scope_guidance_preserves_failed_and_partial_evidence(identity, monkeypa
 
     async def check():
         tools = {t.name: t for t in await server.list_tools()}
-        assert "For absence batch listed paths that fit. Qualify gaps." in tools["read"].description
+        assert "For absence batch unread paths. Limit claims to observed lines." in tools["read"].description
         assert "Batch needed paths alone within the latest remaining budget" in tools["read"].description
         assert server.instructions.count(ANSWER_POLICY) == 1
         assert server.instructions.count(READ_ROUTING) == 1

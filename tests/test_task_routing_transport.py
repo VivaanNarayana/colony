@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Batch what fits before searching. Skip lookup if reads suffice. Memory was empty. Recheck on request or save."
+    "Batch known paths before search. Skip lookup if reads suffice. Memory was empty. Recheck on request or save."
 )
 
 
@@ -76,7 +76,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             lookup = "Use research when saved findings could help."
             leads = {
                 "empty": EMPTY_ROUTE,
-                "present": "Read files first unless asked for saved findings. Batch what fits before searching.",
+                "present": "For source questions batch known paths before search. Skip memory confirmation.",
                 "direct": f"Read the requested path first. {batch}",
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
@@ -88,7 +88,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             assert set(tools) == {"read", "research", "trace_read"}
             assert tools["research"].description.startswith("Previously empty.") == (route == "empty")
             if route == "present":
-                assert tools["research"].description.startswith("Bound question.")
+                assert tools["research"].description.startswith("No query.")
                 recalled = await session.call_tool("research", {})
                 hit = json.loads(recalled.content[0].text)
                 assert hit["hit"] and hit["status"] == "validated"
@@ -118,7 +118,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     saved = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
                   content="Summarize the saved finding.", sources=[snapshot(repo, "settings.py")])
     assert Client(homes["a"]).push(saved)["stored"]
-    source = "Read files first unless asked for saved findings."
+    source = "For source questions batch known paths before search."
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),

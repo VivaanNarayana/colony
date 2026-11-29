@@ -60,7 +60,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             updated_catalog = await session.list_tools()
             tools = updated_catalog.tools
             read = next(t for t in tools if t.name == "read")
-            assert "For absence batch listed paths that fit. Qualify gaps." in read.description
+            assert "For absence batch unread paths. Limit claims to observed lines." in read.description
             assert ("publish" in {t.name for t in tools}) == eligible
             if eligible:
                 tool = next(t for t in tools if t.name == "publish")

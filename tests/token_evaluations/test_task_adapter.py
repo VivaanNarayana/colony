@@ -293,10 +293,10 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             init = await session.initialize()
-            assert init.instructions.startswith('Batch what fits before searching.')
+            assert init.instructions.startswith('Batch known paths before search.')
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
             assert 'Batch needed paths alone within the latest remaining budget, one unit each.' in description
-            assert 'For absence batch listed paths that fit. Qualify gaps.' in description
+            assert 'For absence batch unread paths. Limit claims to observed lines.' in description
             listed = await session.call_tool('fixture_files', {})
             inventory = listed.content[0].text.splitlines()
             assert set(inventory) == files.keys()
@@ -386,8 +386,8 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         def source_read_help():
             """Omit end for EOF (ranges clip), path for direct reads.
             Batch needed paths alone within the latest remaining budget, one unit each.
-            Stop at requested caller. For inner limits cite what selects the implementation. Responses can follow failed sends.
-            For absence batch listed paths that fit. Qualify gaps.
+            An injected dependency has no implied inner limit. Count requested calls. Responses can follow failed sends.
+            For absence batch unread paths. Limit claims to observed lines.
             Ordered. Keep path/start/end at next_offset.
             """
 
@@ -399,7 +399,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             same path/start/end. Failed entries and partial pages leave coverage gaps.
             """
 
-        source_route = 'Read files first unless asked for saved findings. Batch what fits before searching.'
+        source_route = 'For source questions batch known paths before search. Skip memory confirmation.'
         route = 'Call research() first. Use validated excerpts and read missing lines by path.'
         # The same populated store also serves an ordinary current-source question.
         source_args = args.copy()
@@ -432,7 +432,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                 assert tools['read'].description == recall_read_help.__doc__
                 assert [source_read if t.name == 'read' else t for t in catalog.tools] == source_catalog.tools
                 assert tools['read'].model_copy(update={'description': source_read.description}) == source_read
-            guidance = 'Bound question. Use excerpts, read gaps by path. Recheck no match on request or save.'
+            guidance = 'No query. Use excerpts, read gaps by path. Recheck no match on request or save.'
             assert tools['research'].description.count(guidance) == 1
             assert set(tools['research'].inputSchema['properties']) == ({'max_context_tokens'} if adaptive else set())
             assert ('max_context_tokens' in tools['research'].description) == adaptive
@@ -617,18 +617,18 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            lead = ('Read files first unless asked for saved findings. Batch what fits before searching.'
-                    if populated else 'Batch what fits before searching. Skip lookup if reads suffice.')
+            lead = ('For source questions batch known paths before search. Skip memory confirmation.'
+                    if populated else 'Batch known paths before search. Skip lookup if reads suffice.')
             assert preview.startswith(lead)
             assert 'Inner counts require a request and verified implementation selection.' in preview
             assert 'trace exceptional exits.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
-            assert ('Stop at requested caller. For inner limits cite what selects the implementation. '
+            assert ('An injected dependency has no implied inner limit. Count requested calls. '
                     'Responses can follow failed sends.') in description
-            assert 'For absence batch listed paths that fit. Qualify gaps.' in description
+            assert 'For absence batch unread paths. Limit claims to observed lines.' in description
             assert tools['research'].description.startswith(
-                'Bound question.' if populated else 'Previously empty.')
+                'No query.' if populated else 'Previously empty.')
             listed = await session.call_tool('fixture_files', {})
             paths = listed.content[0].text.splitlines()
             assert paths == sorted(files) and len(paths) == 5
@@ -723,8 +723,8 @@ def test_real_client_reuse_binding_and_absence_coverage(bench_team, tmp_path, wo
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert 'For inner limits cite what selects the implementation.' in catalog['read'].description
-            assert 'For absence batch listed paths that fit. Qualify gaps.' in catalog['read'].description
+            assert 'An injected dependency has no implied inner limit.' in catalog['read'].description
+            assert 'For absence batch unread paths. Limit claims to observed lines.' in catalog['read'].description
             if workload == 'worker':
                 await lookup_miss(session)
             listing = await session.call_tool('fixture_files', {})
@@ -782,13 +782,13 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             preview = instructions[:247]
-            assert preview.startswith('Batch what fits before searching. Skip lookup if reads suffice.')
+            assert preview.startswith('Batch known paths before search. Skip lookup if reads suffice.')
             scope = 'Inner counts require a request and verified implementation selection.'
             assert scope in preview and 'trace exceptional exits.' in preview
             before = {t.name: t for t in (await session.list_tools()).tools}
             assert before['research'].description == stop and 'publish' not in before
             assert 'query' not in before['research'].inputSchema.get('properties', {})
-            assert 'For inner limits cite what selects the implementation.' in before['read'].description
+            assert 'An injected dependency has no implied inner limit.' in before['read'].description
             listing = await session.call_tool('fixture_files', {})
             assert listing.content[0].text.splitlines() == sorted(files)
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
@@ -830,7 +830,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             assert after['research'] == before['research'] and after['read'] == before['read']
             assert ('publish' in after) == learning
             if learning:
-                assert value['publication_guidance'].startswith('If reads suffice, answer or first publish')
+                assert 'Publication needs no memory check.' in value['publication_guidance']
                 if workload == 'gateway' and len(paths) == 4:
                     refs = [p['evidence_ref'] for p in pages if p['path'] in ('client.py', 'handler.py')]
                     saved = await session.call_tool('publish', {
@@ -899,7 +899,7 @@ def test_gateway_read_exposes_concrete_transport_selection(bench_team, tmp_path)
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             catalog = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'For inner limits cite what selects the implementation.' in catalog['read'].description
+            assert 'An injected dependency has no implied inner limit.' in catalog['read'].description
             result = await session.call_tool('read', {'batch': [{'path': p} for p in
                                              ('handler.py', 'client.py', 'transport.py')]})
             wiring, caller, implementation = json.loads(result.content[0].text)['results']
@@ -947,6 +947,112 @@ def test_queue_default_evidence_and_latest_batch_budget(bench_team, tmp_path, mo
             assert pages[admitted:] == [{'error': 'Research call limit reached', 'evidence_ref': None}] * (len(paths) - admitted)
             assert json.loads(batch.content[-1].text)['research_budget'] == {
                 'admitted': admitted, 'denied': len(paths) - admitted, 'succeeded': admitted, 'remaining': remaining - admitted}
+
+    asyncio.run(exercise())
+
+
+def test_queue_learning_publishes_from_reads_and_reuse_can_stop_at_sources(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.client import Client
+
+    homes, _ = bench_team
+    learn, _ = observed_source_server(bench_team, tmp_path, 'worker', 'cold_learning')
+    question = learn.args[learn.args.index('--question') + 1]
+    sources = ['policy.py', 'dispatcher.py', 'executor.py']
+    finding = 'Dispatch passes the resolved policy to the executor, which waits only between retryable submissions.'
+
+    async def exercise():
+        async with stdio_client(learn) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            result = await session.call_tool('read', {'batch': [{'path': path} for path in sources]})
+            batch = json.loads(result.content[0].text)
+            assert 'Publication needs no memory check.' in batch['publication_guidance']
+            pages = batch['results']
+            assert [p['path'] for p in pages] == sources
+            assert all(p['complete_file'] and p['evidence_ref'] for p in pages)
+            response = await session.call_tool('publish', {
+                'content': finding, 'applicability': 'Queue dispatch', 'kind': 'behavior',
+                'evidence_refs': [p['evidence_ref'] for p in pages],
+            })
+            saved = json.loads(response.content[0].text)
+            assert saved['stored'] and not saved['duplicate']
+
+        hit = Client(homes['b']).ask(question, 'bench')
+        assert hit['id'] == saved['id'] and hit['status'] == 'validated'
+        assert finding in hit['content'] and {s['ref'] for s in hit['sources']} == set(sources)
+        reuse, files = observed_source_server(bench_team, tmp_path, 'worker', 'useful_hit')
+        async with stdio_client(reuse) as streams, ClientSession(*streams) as session:
+            assert 'Skip memory confirmation.' in (await session.initialize()).instructions[:247]
+            catalog = {t.name: t for t in (await session.list_tools()).tools}
+            assert catalog['research'].description.startswith('No query.') and 'publish' not in catalog
+            listed = await session.call_tool('fixture_files', {})
+            paths = listed.content[0].text.splitlines()
+            assert paths == sorted(files)
+            batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
+            payload = json.loads(batch.content[0].text)
+            assert set(payload) == {'results'}
+            assert [p['path'] for p in payload['results']] == paths
+            assert all(p['complete_file'] and p['evidence_ref'] for p in payload['results'])
+            assert json.loads(batch.content[-1].text)['research_budget'] == {
+                'admitted': 5, 'denied': 0, 'succeeded': 5, 'remaining': 0}
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('partial', [False, True], ids=['full-coverage', 'partial-coverage'])
+def test_populated_queue_absence_uses_remaining_batch(bench_team, tmp_path, partial):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    params, files = observed_source_server(bench_team, tmp_path, 'worker', 'miss', populated=True)
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            assert 'Skip memory confirmation.' in (await session.initialize()).instructions[:247]
+            catalog = {t.name: t for t in (await session.list_tools()).tools}
+            assert 'For absence batch unread paths. Limit claims to observed lines.' in catalog['read'].description
+            inventory = await session.call_tool('fixture_files', {})
+            paths = inventory.content[0].text.splitlines()
+            assert paths == sorted(files)
+            readme = await session.call_tool('read', {'path': 'README.txt'})
+            first = json.loads(readme.content[0].text)
+            assert first['complete_file'] and first['evidence_ref']
+            missing = [path for path in paths if path != first['path']]
+            assert len(missing) == json.loads(readme.content[-1].text)['research_budget']['remaining'] == 4
+            requests = [{'path': path} for path in missing]
+            if partial:
+                requests[-1]['end'] = 1
+            response = await session.call_tool('read', {'batch': requests})
+            pages = json.loads(response.content[0].text)['results']
+            assert [p['path'] for p in pages] == missing and all(p['evidence_ref'] for p in pages)
+            assert all(p['complete_file'] for p in pages[:-1])
+            assert pages[-1]['complete_file'] == (not partial)
+            if partial:
+                assert pages[-1]['start_line'] == pages[-1]['end_line'] == 1
+            assert json.loads(response.content[-1].text)['research_budget'] == {
+                'admitted': 4, 'succeeded': 4, 'denied': 0, 'remaining': 0}
+
+    asyncio.run(exercise())
+
+
+def test_gateway_default_timeout_from_listed_settings(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    params, _ = observed_source_server(bench_team, tmp_path, 'gateway', 'partial_learning')
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            assert (await session.initialize()).instructions.startswith('Batch known paths before search.')
+            listing = await session.call_tool('fixture_files', {})
+            assert 'settings.py' in listing.content[0].text.splitlines()
+            response = await session.call_tool('read', {'path': 'settings.py'})
+            page = json.loads(response.content[0].text)
+            assert page['path'] == 'settings.py' and page['complete_file'] and page['evidence_ref']
+            assert page['start_line'] == 1 and '"timeout_ms": 900' in page['content'].splitlines()[0]
+            assert json.loads(response.content[-1].text)['research_budget']['remaining'] == 4
 
     asyncio.run(exercise())
 
