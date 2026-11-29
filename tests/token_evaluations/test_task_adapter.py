@@ -295,8 +295,8 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
             init = await session.initialize()
             assert 'batch before searching' in init.instructions[:245].lower()
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
-            assert 'Batch known callers and dependencies within remaining units (one per entry)' in description
-            assert 'For absence, batch listed files first if they fit. Follow dependencies.' in description
+            assert 'Use batch alone for callers/dependencies that fit (one unit/entry).' in description
+            assert 'For absence, batch listed files first.' in description
             listed = await session.call_tool('fixture_files', {})
             inventory = listed.content[0].text.splitlines()
             assert set(inventory) == files.keys()
@@ -384,9 +384,17 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
     async def exercise():
         # Python 3.13+ dedents compiled docstrings. Pin the original wire text on both layouts.
         def source_read_help():
+            """Omit end for EOF (ranges clip), path for direct reads.
+            Use batch alone for callers/dependencies that fit (one unit/entry).
+            Exact send counts require a selected implementation and known inner path.
+            For absence, batch listed files first. Denied or partial reads limit claims to checked text.
+            Ordered entries. Keep path/start/end at next_offset.
+            """
+
+        def recall_read_help():
             """Omit end for EOF (longer ranges clip), path for direct reads.
-            Batch known callers and dependencies within remaining units (one per entry).
-            For absence, batch listed files first if they fit. Follow dependencies.
+            Pass suggested_read directly to read. Batch for other requested facts.
+            For absence, batch listed files that fit (one unit per entry).
             Use batch alone. Results/errors are ordered. Continue at next_offset with the
             same path/start/end. Failed entries and partial pages leave coverage gaps.
             """
@@ -418,14 +426,10 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             catalog = await session.list_tools()
             tools = {t.name: t for t in catalog.tools}
             source_read = next(t for t in source_catalog.tools if t.name == 'read')
-            read_policy = 'Pass suggested_read directly to read. Batch for other requested facts.'
             if adaptive:
                 assert catalog == source_catalog
             else:
-                assert read_policy not in source_read.description
-                assert tools['read'].description.count(read_policy) == 1
-                assert 'Batch known callers' not in tools['read'].description
-                assert 'For absence, batch listed files that fit (one unit per entry).' in tools['read'].description
+                assert tools['read'].description == recall_read_help.__doc__
                 assert [source_read if t.name == 'read' else t for t in catalog.tools] == source_catalog.tools
                 assert tools['read'].model_copy(update={'description': source_read.description}) == source_read
             guidance = 'Uses the task question, no query argument. Reuse current excerpts and read missing evidence by path.'
@@ -559,8 +563,15 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('workload,populated', [('gateway', False), ('gateway', True), ('worker', False)])
-def test_real_client_absence_evidence_through_observed_adapter(bench_team, workload, populated, tmp_path):
+@pytest.mark.parametrize('workload,task_id,populated,search_first', [
+    ('gateway', 'cold_learning', False, False),
+    ('gateway', 'miss', False, False),
+    ('gateway', 'miss', True, False),
+    ('gateway', 'miss', False, True),
+    ('worker', 'miss', False, True),
+])
+def test_real_client_source_evidence_through_observed_adapter(bench_team, workload, task_id, populated,
+                                                             search_first, tmp_path):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -572,7 +583,7 @@ def test_real_client_absence_evidence_through_observed_adapter(bench_team, workl
     fixtures = Path(__file__).parent / 'fixtures'
     catalog = json.loads((fixtures / 'task-adapter-catalog.json').read_bytes())
     suite = next(w for w in catalog['workloads'] if w['id'] == workload)
-    task = next(t for t in suite['tasks'] if t['id'] == 'miss')
+    task = next(t for t in suite['tasks'] if t['id'] == task_id)
     files = next(s['files'] for s in suite['snapshots'] if s['id'] == task['snapshot'])
     for name in files:
         (repo / name).write_bytes((fixtures / workload / task['snapshot'] / name).read_bytes())
@@ -580,12 +591,14 @@ def test_real_client_absence_evidence_through_observed_adapter(bench_team, workl
         unrelated = Trail(id='a' * 32, namespace='bench', question='What does the gateway handle?',
                           content='Inventory requests.', sources=[snapshot(repo, 'README.txt')])
         assert Client(homes['a']).push(unrelated)['stored']
-    Client(homes['b']).request('/join', {})
+    learning = task_id == 'cold_learning'
+    home = homes['a'] if learning else homes['b']
+    Client(home).request('/join', {})
     scripts = Path(__file__).resolve().parents[2] / 'scripts'
     params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
         str(scripts / 'native_host_trace.py'), '--output', str(tmp_path / 'observer.jsonl'), '--',
-        sys.executable, str(scripts / 'token_evaluation/task_adapter.py'), '--home', str(homes['b']),
-        '--repo', str(repo), '--read-only', '--question', task['question'],
+        sys.executable, str(scripts / 'token_evaluation/task_adapter.py'), '--home', str(home),
+        '--repo', str(repo), *([] if learning else ['--read-only']), '--question', task['question'],
         '--files', json.dumps(list(files)), '--max-calls', '6'])
 
     async def exercise():
@@ -596,7 +609,10 @@ def test_real_client_absence_evidence_through_observed_adapter(bench_team, workl
             assert preview.startswith(lead)
             assert 'trace exceptional exits.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'For absence, batch listed files first if they fit.' in tools['read'].description
+            description = tools['read'].description
+            assert 'Exact send counts require a selected implementation and known inner path.' in description
+            assert 'For absence, batch listed files first.' in description
+            assert 'Denied or partial reads limit claims to checked text.' in description
             assert tools['research'].description.startswith(
                 'Uses the task question, no query argument.' if populated else 'Read files first')
             listed = await session.call_tool('fixture_files', {})
@@ -604,17 +620,34 @@ def test_real_client_absence_evidence_through_observed_adapter(bench_team, workl
             assert paths == sorted(files) and len(paths) == 5
             assert json.loads(listed.content[1].text)['research_budget']['remaining'] == 5
             if workload == 'gateway':
+                if search_first:
+                    found = await session.call_tool('fixture_search', {'query': '76535'})
+                    assert not found.isError and len(found.content) == 1
+                    assert json.loads(found.content[0].text)['research_budget']['remaining'] == 4
                 result = await session.call_tool('read', {'batch': [{'path': name} for name in paths]})
-                assert not result.isError
+                assert not result.isError and len(result.content) == 2
                 pages = json.loads(result.content[0].text)['results']
-                for page, name in zip(pages, paths, strict=True):
+                assert len(pages) == len(paths)
+                observed = paths[:-1] if search_first else paths
+                for page, name in zip(pages[:len(observed)], observed, strict=True):
                     lines = (repo / name).read_text(encoding='utf-8').splitlines()
                     assert (page['path'], page['start_line'], page['end_line']) == (name, 1, len(lines))
                     assert page['complete_file'] and page['content'] == '\n'.join(lines)
                     assert page['evidence_ref']
-                assert len({p['evidence_ref'] for p in pages}) == 5
+                assert len({p['evidence_ref'] for p in pages[:len(observed)]}) == len(observed)
+                if search_first:
+                    assert paths[-1] == 'transport.py'
+                    assert pages[-1] == {'error': 'Research call limit reached', 'evidence_ref': None}
+                if learning:
+                    by_path = {p['path']: p['content'] for p in pages}
+                    assert 'def handle(request, transport):' in by_path['handler.py']
+                    assert '"production": {"timeout_ms": 1500}' in by_path['settings.py']
+                    assert 'response = transport.get(' in by_path['client.py']
+                    assert 'CONNECT_ATTEMPTS = 2' in by_path['transport.py']
+                    assert 'except ConnectionError:' in by_path['transport.py']
+                    assert 'return self.send(path, timeout_ms)' in by_path['transport.py']
                 assert json.loads(result.content[1].text)['research_budget'] == {
-                    'admitted': 5, 'succeeded': 5, 'denied': 0, 'remaining': 0}
+                    'admitted': len(observed), 'succeeded': len(observed), 'denied': int(search_first), 'remaining': 0}
             else:
                 # The worker trace used these three literal searches and one live memory check.
                 for query, remaining in [('76535', 4), ('mineral', 3), ('Apollo', 2)]:

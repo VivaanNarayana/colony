@@ -298,11 +298,11 @@ class TaskMCP(FastMCP):
                  offset: StrictInt = 0,
                  batch: Annotated[list[ReadRequest], Field(min_length=1, max_length=8)] | None = None,
                  ) -> str:
-            """Omit end for EOF (longer ranges clip), path for direct reads.
+            """Omit end for EOF ({clip}), path for direct reads.
             {batch}
-            {absence}
-            Use batch alone. Results/errors are ordered. Continue at next_offset with the
-            same path/start/end. Failed entries and partial pages leave coverage gaps.
+            {grounding}
+            {coverage}
+            {continuation}
             """
             if batch is not None:
                 if path is not None or start != 1 or end is not None or offset != 0:
@@ -361,12 +361,18 @@ class TaskMCP(FastMCP):
         # Use the compiled docstring so each supported Python keeps its native whitespace.
         read_template = read.__doc__ or ""
         read.__doc__ = read_template.format(
-            batch="Batch known callers and dependencies within remaining units (one per entry).",
-            absence="For absence, batch listed files first if they fit. Follow dependencies.",
+            clip="ranges clip",
+            batch="Use batch alone for callers/dependencies that fit (one unit/entry).",
+            grounding="Exact send counts require a selected implementation and known inner path.",
+            coverage="For absence, batch listed files first. Denied or partial reads limit claims to checked text.",
+            continuation="Ordered entries. Keep path/start/end at next_offset.",
         )
         self._recall_read_description = read_template.format(
+            clip="longer ranges clip",
             batch="Pass suggested_read directly to read. Batch for other requested facts.",
-            absence="For absence, batch listed files that fit (one unit per entry).",
+            grounding="For absence, batch listed files that fit (one unit per entry).",
+            coverage="Use batch alone. Results/errors are ordered. Continue at next_offset with the",
+            continuation="same path/start/end. Failed entries and partial pages leave coverage gaps.",
         ) if context_budget is None else None
         research.__doc__ = RESEARCH_GUIDANCE + budget_guidance
         self._empty_research_description = (
