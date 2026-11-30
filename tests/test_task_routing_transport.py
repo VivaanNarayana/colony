@@ -81,7 +81,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
             assert preview.startswith(leads[route])
-            assert "Stop at the named call. Wire totals need a request and binding." in preview
+            assert "Count at the caller. Cite adapter selection for requested sends." in preview
             assert "Count attempts separately from retries and trace exceptional exits." in preview
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}

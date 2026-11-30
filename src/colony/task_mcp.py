@@ -26,7 +26,7 @@ from colony.task_reads import ReadAccess
 from colony.workflow import Workflow
 
 RETRY_GUIDANCE = (
-    "Stop at the named call. Wire totals need a request and binding. "
+    "Count at the caller. Cite adapter selection for requested sends. "
     "Count attempts separately from retries and trace exceptional exits. "
 )
 ANSWER_POLICY = (
@@ -55,9 +55,8 @@ PUBLICATION_CUE = (
 )
 
 EMPTY_PUBLICATION_CUE = (
-    "Previously empty. A supported rule can be new to memory even in unchanged code. "
-    "Call publish(content=finding, applicability=scope, evidence_refs=refs) with all supporting "
-    "read refs. Values need a remember request."
+    "Before final, publish a reusable rule these reads establish, such as precedence or termination. "
+    "Include scope and all supporting read refs. A value alone needs a remember request."
 )
 
 
@@ -401,7 +400,8 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Batch needed paths alone within the latest remaining budget, one unit each.",
-            grounding="Read default definitions. Batch policy, caller and loop for counts. A class alone proves no binding. Responses can follow failed sends.",
+            grounding=("Read only the definition for plain defaults. For caller counts batch policy, caller and loop. "
+                       "Omit unrequested adapters. Responses can follow failed sends."),
             coverage="Batch unread paths for absence. Qualify gaps.",
             continuation="Ordered. Keep path/start/end at next_offset.",
         )

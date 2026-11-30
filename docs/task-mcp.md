@@ -153,8 +153,9 @@ alongside the read result, or alongside `results` for a batch. This constant ada
 cue is separate from source content and is not evidence. It shows how to call
 `publish` with all supporting read references when the task establishes new reusable behavior.
 The first eligible response puts the cue before the source pages. When memory was
-last observed empty, the cue explains that unchanged code may establish a new
-rule worth saving. It appears at most once per task.
+last observed empty, the cue asks the worker to publish a supported reusable rule,
+such as precedence or termination, before its final answer. An isolated value
+requires an explicit remember request. It appears at most once per task.
 Failed reads and reads without evidence references do not consume the cue. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
 attempt publication, add a tool call, reserve source capacity, or gate the final answer.
