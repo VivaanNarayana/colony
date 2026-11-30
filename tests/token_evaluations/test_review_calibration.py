@@ -105,6 +105,21 @@ def test_qualified_wire_counts_follow_actual_exception_control_flow(
         assert waits == [250 if snapshot == "v1" else 400] * (reached - 1)
 
 
+def test_priority_submission_count_excludes_selected_backend_wire_retries(monkeypatch):
+    modules = load_modules(monkeypatch, "worker", "v1")
+    retryable = response("worker")
+    send = Mock(side_effect=[ConnectionError(), ConnectionError(), retryable] * 4)
+    dependency = modules["backend"].RetryingBackend(send)
+    submit = Mock(wraps=dependency.submit)
+    monkeypatch.setattr(dependency, "submit", submit)
+    waits = []
+
+    assert invoke(modules, "worker", dependency, waits) is retryable
+    assert {"maximum_backend_submissions": submit.call_count, "wire_sends": send.call_count} == {
+        "maximum_backend_submissions": 4, "wire_sends": 12}
+    assert waits == [250, 250, 250]
+
+
 def test_caller_can_retry_a_propagated_error(monkeypatch):
     modules = load_modules(monkeypatch, "worker", "v1")
     backend = modules["backend"]

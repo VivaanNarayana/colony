@@ -397,12 +397,21 @@ class TaskMCP(FastMCP):
 
         # Use the compiled docstring so each supported Python keeps its native whitespace.
         read_template = read.__doc__ or ""
+        if self._containment:
+            grounding = ("Cite a matching passage for a positive. "
+                         "A repository-wide negative needs complete reads of every listed file.")
+            coverage = "Name unread or partial files when qualifying absence."
+        else:
+            count_scope = ("Unselected adapters give no wire bound." if direct_path is not None or self._wants_saved_finding
+                           else "Match count fields to requested operations.")
+            grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
+                         f"{count_scope} Responses can follow failed sends.")
+            coverage = "Batch unread paths for absence. Qualify gaps."
         read.__doc__ = read_template.format(
             clip="ranges clip",
             batch="Batch needed paths alone within the latest remaining budget, one unit each.",
-            grounding=("Read plain defaults at definition. Batch policy, caller and loop. "
-                       "Unselected adapters give no wire bound. Responses can follow failed sends."),
-            coverage="Batch unread paths for absence. Qualify gaps.",
+            grounding=grounding,
+            coverage=coverage,
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
         self._recall_read_description = read_template.format(
@@ -528,7 +537,7 @@ class TaskMCP(FastMCP):
                     + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "List files. If all fit, read(batch) next. Search misses cannot prove absence."
+            lead = "List files first. Batch before search when all fit. Any unread file leaves absence unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
