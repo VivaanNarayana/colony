@@ -249,9 +249,12 @@ snapshot, including failed/unknown write outcomes. Catalog changes are notified
 even when a tool call fails. Notification transport errors cannot replace a tool
 result or its sanitized error. Explicit `research` always performs the normal current
 lookup; it is never hidden and never returns a cached miss. The startup hint is
-historical. For a plain default, read its definition. For effective behavior, batch the needed
+historical. A confirmed-empty source session leads with a file read and reserves memory
+lookup for a request or a subsequent save. An explicit request for a saved finding can
+recheck immediately. For a plain default, read its definition. For effective behavior, batch the needed
 policy, caller and loop within the remaining allowance. List unknown paths once and search gaps.
-For repository containment in any memory state, list files and batch unread paths that fit.
+For repository containment in any memory state, list files. When the unread inventory fits
+the remaining allowance, batch it before spending a unit on search.
 A verified span can establish presence. Repository-wide absence requires complete coverage.
 A literal miss or incomplete coverage leaves the answer unknown, including in structured fields. Ordinary writable tasks preview when to publish.
 Once those reads answer the question, skip

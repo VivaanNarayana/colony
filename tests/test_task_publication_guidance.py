@@ -60,7 +60,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             updated_catalog = await session.list_tools()
             tools = updated_catalog.tools
             read = next(t for t in tools if t.name == "read")
-            assert "For absence batch unread paths. Limit claims to observed lines." in read.description
+            assert "Batch unread paths for absence. Qualify gaps." in read.description
             assert ("publish" in {t.name for t in tools}) == eligible
             if eligible:
                 tool = next(t for t in tools if t.name == "publish")
@@ -78,7 +78,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             # Discovery and reads must not repeat the startup guidance.
             for rule in (
                 READ_ROUTING.strip(),
-                "Count calls at the caller. Wire counts need a request and binding.",
+                "Stop at the named call. Wire totals need a request and binding.",
                 "Count attempts separately from retries and trace exceptional exits.",
             ):
                 assert init.instructions.count(rule) == 1

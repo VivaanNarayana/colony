@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Read defaults at definition. Batch wiring before search. Memory was empty. Recheck on request or save."
+    "Read files first. Memory was empty. Skip research() unless asked or saved."
 )
 
 
@@ -75,13 +75,13 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             batch = "Read defaults at definition. Batch wiring before search."
             lookup = "Use research when saved findings could help."
             leads = {
-                "empty": EMPTY_ROUTE,
+                "empty": "Memory was empty. Use research() for the requested finding.",
                 "present": "Read source before research(). Read defaults at definition. Batch wiring before search.",
                 "direct": f"Read the requested path first. {batch}",
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
             assert preview.startswith(leads[route])
-            assert "Count calls at the caller. Wire counts need a request and binding." in preview
+            assert "Stop at the named call. Wire totals need a request and binding." in preview
             assert "Count attempts separately from retries and trace exceptional exits." in preview
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
@@ -261,12 +261,12 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
     async def check():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             init = await session.initialize()
-            lead = "Read defaults at definition. Batch wiring before search. Publish new behavior before final." if writable else EMPTY_ROUTE
+            lead = EMPTY_ROUTE + (" Publish new behavior." if writable else "")
             assert init.instructions.startswith(lead)
             catalog = await session.list_tools()
             research = next(t for t in catalog.tools if t.name == "research")
             assert research.description.startswith(
-                "Previously empty. No query argument. Recheck on request or change."
+                "Previously empty. Skip unless asked or memory changed. No query."
             )
             assert RESEARCH_GUIDANCE not in research.description
             failed = await session.call_tool("read", {"path": "missing.py"})
@@ -278,9 +278,9 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
             ready = (await session.list_tools()).tools
             assert ("publish" in {t.name for t in ready}) == writable
             current = next(t for t in ready if t.name == "research")
-            expected = ("Previously empty. No query. Skip lookup before publishing. Recheck on request or save."
-                        if writable else "Previously empty. No query argument. Recheck on request or change.")
-            suffix = research.description.removeprefix("Previously empty. No query argument. Recheck on request or change.")
+            expected = ("Previously empty. Publish from reads. Skip lookup unless asked or memory changed."
+                        if writable else "Previously empty. Skip unless asked or memory changed. No query.")
+            suffix = research.description.removeprefix("Previously empty. Skip unless asked or memory changed. No query.")
             assert current == research.model_copy(update={"description": expected + suffix})
             assert (await session.list_tools()).tools == ready
 
