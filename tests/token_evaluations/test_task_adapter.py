@@ -1201,6 +1201,26 @@ def test_containment_without_availability_snapshot(bench_team, tmp_path, workloa
     asyncio.run(exercise())
 
 
+def test_empty_writable_explicit_recall_precedes_containment_and_publication(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    params, _ = observed_source_server(bench_team, tmp_path, 'gateway', 'cold_learning')
+    params.args[params.args.index('--question') + 1] = (
+        'Does the repository contain an override policy? Include the ID of the saved finding.')
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            preview = (await session.initialize()).instructions[:247]
+            assert 'Memory was empty. Recheck on request or save.' in preview
+            assert 'Publish new behavior' not in preview and 'Absence needs complete coverage' not in preview
+            assert 'publish' not in {t.name for t in (await session.list_tools()).tools}
+            lookup = await session.call_tool('research', {})
+            assert json.loads(lookup.content[0].text)['hit'] is False
+
+    asyncio.run(exercise())
+
+
 def test_discover_unknown_definition_and_batch_effective_value(bench_team, tmp_path):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client

@@ -521,13 +521,14 @@ class TaskMCP(FastMCP):
             return ("Call research() first. Use validated excerpts and read missing lines by path. "
                     + self._base_instructions)
         empty = self._availability_state == "empty"
-        if _requests_repository_containment(self.question) and not _requests_saved_finding(self.question):
+        wants_saved_finding = _requests_saved_finding(self.question)
+        if not wants_saved_finding and _requests_repository_containment(self.question):
             lead = "List files, then read(batch). Absence needs complete coverage. Gaps mean unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
         if empty:
-            lead = ("Publish new behavior before final. Memory was empty." if self._may_publish
+            lead = ("Publish new behavior before final. Memory was empty." if self._may_publish and not wants_saved_finding
                     else "Memory was empty. Recheck on request or save.")
             return READ_ROUTING + lead + " " + self._base_instructions
         if self._availability_state == "present":
