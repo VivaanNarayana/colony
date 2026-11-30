@@ -35,9 +35,9 @@ def test_scope_guidance_preserves_failed_and_partial_evidence(identity, monkeypa
         assert "Batch needed paths alone within the latest remaining budget" in tools["read"].description
         assert server.instructions.count(ANSWER_POLICY) == 1
         assert server.instructions.count(READ_ROUTING) == 1
-        assert "Trace callers and dependencies." in server.instructions
+        assert "Trace wiring when relevant." in server.instructions
         assert "detail, examples and citations" in server.instructions
-        assert "Research and answer length are unrestricted by publication policy" in server.instructions
+        assert "Publication never limits research or answers" in server.instructions
 
         result = json.loads((await server.call_tool("read", {"batch": [
             {"path": "caller.py"}, {"path": "dependency.py"},

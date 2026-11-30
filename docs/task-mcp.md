@@ -66,7 +66,7 @@ needed for requested claims (including callers and dependencies) before auxiliar
 and size batches to any allowance imposed by the host. Use available research to close gaps
 and contradictions, then explain remaining limitations. No source quota is imposed unless the host configures one.
 
-Report requested counts per immediate caller. Include an inner count when the question requests it
+Name the method being counted at the call site. A caller submission and a wire send are distinct units. Include an inner count when the question requests it
 and the caller or an explicit premise selects the implementation. If the binding is
 unknown, the caller’s wire-send limit is undetermined.
 For example, two attempts in a selected adapter permit one retry. If its final exception
@@ -249,10 +249,11 @@ snapshot, including failed/unknown write outcomes. Catalog changes are notified
 even when a tool call fails. Notification transport errors cannot replace a tool
 result or its sanitized error. Explicit `research` always performs the normal current
 lookup; it is never hidden and never returns a cached miss. The startup hint is
-historical. When memory starts empty, the startup preview directs workers to batch
-source reads that fit before searching. A repository-containment question calls
-for listing files and reading the inventory in one batch when it fits. Incomplete
-coverage limits absence claims. Ordinary writable tasks preview when to publish.
+historical. For a plain default, read its definition. For effective behavior, batch the needed
+policy, caller and loop within the remaining allowance. List unknown paths once and search gaps.
+For repository containment in any memory state, list files and batch unread paths that fit.
+A verified span can establish presence. Repository-wide absence requires complete coverage.
+A literal miss or incomplete coverage leaves the answer unknown, including in structured fields. Ordinary writable tasks preview when to publish.
 Once those reads answer the question, skip
 the lookup unless the user asks or memory changes. The `research` tool takes its
 question from the task and can retrieve findings published after startup.

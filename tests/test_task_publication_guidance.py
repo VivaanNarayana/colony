@@ -78,7 +78,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             # Discovery and reads must not repeat the startup guidance.
             for rule in (
                 READ_ROUTING.strip(),
-                "Inner counts require a request and verified implementation selection.",
+                "Count calls at the caller. Wire counts need a request and binding.",
                 "Count attempts separately from retries and trace exceptional exits.",
             ):
                 assert init.instructions.count(rule) == 1

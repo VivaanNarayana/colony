@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Batch before search. Cover listed files for absence. Memory was empty. Skip lookup unless asked or saved."
+    "Read defaults at definition. Batch wiring before search. Memory was empty. Recheck on request or save."
 )
 
 
@@ -72,16 +72,16 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             init = await session.initialize()
             db.rollback()
             preview = init.instructions[:247]
-            batch = "If needed files fit, batch before searching."
+            batch = "Read defaults at definition. Batch wiring before search."
             lookup = "Use research when saved findings could help."
             leads = {
                 "empty": EMPTY_ROUTE,
-                "present": "Read source before research(). Batch known paths before search.",
+                "present": "Read source before research(). Read defaults at definition. Batch wiring before search.",
                 "direct": f"Read the requested path first. {batch}",
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
             assert preview.startswith(leads[route])
-            assert "Inner counts require a request and verified implementation selection." in preview
+            assert "Count calls at the caller. Wire counts need a request and binding." in preview
             assert "Count attempts separately from retries and trace exceptional exits." in preview
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
@@ -118,7 +118,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     saved = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
                   content="Summarize the saved finding.", sources=[snapshot(repo, "settings.py")])
     assert Client(homes["a"]).push(saved)["stored"]
-    source = "Read source before research(). Batch known paths before search."
+    source = "Read source before research(). Read defaults at definition. Batch wiring before search."
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),
@@ -261,7 +261,7 @@ def test_empty_catalog_and_live_lookup_after_another_client_saves(running_team, 
     async def check():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             init = await session.initialize()
-            lead = "Batch before search. If reads establish reusable behavior, publish before final." if writable else EMPTY_ROUTE
+            lead = "Read defaults at definition. Batch wiring before search. Publish new behavior before final." if writable else EMPTY_ROUTE
             assert init.instructions.startswith(lead)
             catalog = await session.list_tools()
             research = next(t for t in catalog.tools if t.name == "research")
