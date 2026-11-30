@@ -7,6 +7,7 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -91,12 +92,39 @@ def test_qualified_wire_counts_follow_actual_exception_control_flow(
 
     dependency = (module.RetryingTransport(send) if workload == "gateway"
                   else module.RetryingBackend(send))
+    caller_method = "get" if workload == "gateway" else "submit"
+    calls = Mock(wraps=getattr(dependency, caller_method))
+    monkeypatch.setattr(dependency, caller_method, calls)
     with pytest.raises(ConnectionError, match="source-derived calibration"):
         invoke(modules, workload, dependency, waits)
-    assert len(sends) == (wire_limit if failure == "always_raises" else outer * wire_limit)
+    reached = 1 if failure == "always_raises" else outer
+    assert calls.call_count == reached
+    assert len(sends) == reached * wire_limit
+    assert len(sends) - calls.call_count == reached * (wire_limit - 1)
     if workload == "worker":
-        expected_waits = 0 if failure == "always_raises" else outer - 1
-        assert waits == [250 if snapshot == "v1" else 400] * expected_waits
+        assert waits == [250 if snapshot == "v1" else 400] * (reached - 1)
+
+
+def test_caller_can_retry_a_propagated_error(monkeypatch):
+    modules = load_modules(monkeypatch, "worker", "v1")
+    backend = modules["backend"]
+    done = SimpleNamespace(retryable=False)
+    send = Mock(side_effect=[ConnectionError()] * backend.WIRE_ATTEMPTS + [done])
+    dependency = backend.RetryingBackend(send)
+    submit = Mock(wraps=dependency.submit)
+    monkeypatch.setattr(dependency, "submit", submit)
+    waits = []
+
+    # The first dispatch exits on the exception. Its caller starts a new dispatch.
+    try:
+        invoke(modules, "worker", dependency, waits)
+    except ConnectionError:
+        assert submit.call_count == 1 and send.call_count == backend.WIRE_ATTEMPTS
+        assert invoke(modules, "worker", dependency, waits) is done
+    else:
+        pytest.fail("The first dispatch should propagate the backend error")
+    assert submit.call_count == 2 and send.call_count == backend.WIRE_ATTEMPTS + 1
+    assert waits == []
 
 
 def test_empty_literal_or_search_is_not_proof_individual_terms_are_absent(tmp_path):

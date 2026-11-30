@@ -78,8 +78,8 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             # Discovery and reads must not repeat the startup guidance.
             for rule in (
                 READ_ROUTING.strip(),
-                "Count at the caller. Cite adapter selection for requested sends.",
-                "Count attempts separately from retries and trace exceptional exits.",
+                "Report wire counts only when requested and bound.",
+                "Escaping exceptions skip later attempts. Retries exclude the first.",
             ):
                 assert init.instructions.count(rule) == 1
                 assert rule in init.instructions[:247]  # Visible in the native namespace preview.

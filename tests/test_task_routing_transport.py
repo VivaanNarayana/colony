@@ -81,8 +81,8 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
             assert preview.startswith(leads[route])
-            assert "Count at the caller. Cite adapter selection for requested sends." in preview
-            assert "Count attempts separately from retries and trace exceptional exits." in preview
+            assert "Report wire counts only when requested and bound." in preview
+            assert "Escaping exceptions skip later attempts. Retries exclude the first." in preview
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
             assert set(tools) == {"read", "research", "trace_read"}

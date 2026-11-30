@@ -26,8 +26,8 @@ from colony.task_reads import ReadAccess
 from colony.workflow import Workflow
 
 RETRY_GUIDANCE = (
-    "Count at the caller. Cite adapter selection for requested sends. "
-    "Count attempts separately from retries and trace exceptional exits. "
+    "Report wire counts only when requested and bound. "
+    "Escaping exceptions skip later attempts. Retries exclude the first. "
 )
 ANSWER_POLICY = (
     "Complete every requested deliverable with needed detail, examples and citations. "

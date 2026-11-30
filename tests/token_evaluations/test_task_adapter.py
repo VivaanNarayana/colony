@@ -422,7 +422,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             assert instructions == route + source_instructions[len(source_route):]
-            assert 'trace exceptional exits.' in instructions[:247]
+            assert 'Retries exclude the first.' in instructions[:247]
             catalog = await session.list_tools()
             tools = {t.name: t for t in catalog.tools}
             source_read = next(t for t in source_catalog.tools if t.name == 'read')
@@ -621,8 +621,8 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
             if populated and task_id != 'miss':
                 lead = 'Read source first. List unknown paths. Batch wiring. Stop once grounded.'
             assert preview.startswith(lead)
-            assert 'Count at the caller. Cite adapter selection for requested sends.' in preview
-            assert 'trace exceptional exits.' in preview
+            assert 'Report wire counts only when requested and bound.' in preview
+            assert 'Retries exclude the first.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
             assert ('Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound. '
@@ -784,8 +784,8 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             instructions = (await session.initialize()).instructions
             preview = instructions[:247]
             assert preview.startswith('List files. If all fit, read(batch) next.' if task_id == 'miss' else 'Read files first.')
-            scope = 'Count at the caller. Cite adapter selection for requested sends.'
-            assert scope in preview and 'trace exceptional exits.' in preview
+            scope = 'Report wire counts only when requested and bound.'
+            assert scope in preview and 'Retries exclude the first.' in preview
             before = {t.name: t for t in (await session.list_tools()).tools}
             assert before['research'].description == stop and 'publish' not in before
             assert 'query' not in before['research'].inputSchema.get('properties', {})
@@ -909,7 +909,8 @@ def test_read_exposes_concrete_selection(bench_team, tmp_path, workload, wiring_
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            await session.initialize()
+            init = await session.initialize()
+            assert 'Report wire counts only when requested and bound.' in init.instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert 'Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound.' in catalog['read'].description
             result = await session.call_tool('read', {'batch': [{'path': p} for p in
@@ -920,6 +921,7 @@ def test_read_exposes_concrete_selection(bench_team, tmp_path, workload, wiring_
             assert method in caller['content']
             assert f'class {selection}:' in implementation['content']
             assert limit in implementation['content']
+            assert json.loads(result.content[-1].text)['research_budget']['remaining'] == 3
 
     asyncio.run(exercise())
 
@@ -1186,7 +1188,7 @@ def test_empty_absence_inventory_and_coverage(bench_team, tmp_path, workload, co
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
             assert preview.startswith('List files. If all fit, read(batch) next. Search misses cannot prove absence.')
-            assert 'trace exceptional exits.' in preview
+            assert 'Retries exclude the first.' in preview
             if coverage == 'one-file-unread':
                 miss = await session.call_tool('research', {})
                 assert json.loads(miss.content[0].text)['hit'] is False
@@ -1276,7 +1278,7 @@ def test_containment_question_routes_over_stdio(bench_team, tmp_path):
                 assert preview.startswith('Memory was empty. Use research()')
             else:
                 assert preview.startswith('Read files first.')
-            assert 'trace exceptional exits.' in preview
+            assert 'Retries exclude the first.' in preview
 
     async def exercise():
         for question, containment in [
@@ -1310,7 +1312,7 @@ def test_empty_lookup_then_caller_batch(bench_team, tmp_path, adaptive):
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions[:247]
             assert instructions.startswith('Read files first. Memory was empty. Skip research() unless asked or saved.')
-            assert 'Publish new behavior.' in instructions and 'Count at the caller.' in instructions
+            assert 'Publish new behavior.' in instructions and 'Report wire counts only when requested and bound.' in instructions
             miss = await session.call_tool('research', {})
             assert json.loads(miss.content[0].text)['hit'] is False
             tools = {t.name: t for t in (await session.list_tools()).tools}
@@ -1335,19 +1337,22 @@ def test_empty_lookup_then_caller_batch(bench_team, tmp_path, adaptive):
     ('worker', 'useful_hit', ['policy.py', 'dispatcher.py', 'executor.py', 'backend.py'],
      ['"attempts": 4, "delay_ms": 250', 'return execute(backend,', 'backend.submit(', 'class RetryingBackend:']),
 ])
-@pytest.mark.parametrize('implementation', ['caller-only', 'first', 'last'])
+@pytest.mark.parametrize('implementation', ['caller-only', 'first', 'last', 'wire-request'])
 def test_caller_unit_and_unbound_implementation(bench_team, tmp_path, workload, task, paths, markers, implementation):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
     params, _ = observed_source_server(bench_team, tmp_path, workload, task)
+    if implementation == 'wire-request':
+        params.args[params.args.index('--question') + 1] = 'How many wire sends can this caller make? Cite its wiring.'
     ordered = paths[:-1] if implementation == 'caller-only' else (
         [paths[-1], *paths[:-1]] if implementation == 'first' else paths)
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert 'Count at the caller. Cite adapter selection for requested sends.' in preview
+            assert 'Report wire counts only when requested and bound.' in preview
+            assert 'Escaping exceptions skip later attempts. Retries exclude the first.' in preview
             read = next(t for t in (await session.list_tools()).tools if t.name == 'read')
             assert 'Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound.' in read.description
             listed = await session.call_tool('fixture_files', {})
@@ -1356,6 +1361,7 @@ def test_caller_unit_and_unbound_implementation(bench_team, tmp_path, workload, 
             pages = json.loads(response.content[0].text)['results']
             assert [p['path'] for p in pages] == ordered
             assert all(p['complete_file'] and p['evidence_ref'] for p in pages)
+            assert len({p['evidence_ref'] for p in pages}) == len(ordered)
             evidence = {p['path']: p['content'] for p in pages}
             for path, marker in zip(paths, markers):
                 if path in evidence:
