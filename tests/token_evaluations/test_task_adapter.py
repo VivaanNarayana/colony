@@ -386,7 +386,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         def source_read_help():
             """Omit end for EOF (ranges clip), path for direct reads.
             Batch needed paths alone within the latest remaining budget, one unit each.
-            Read only the definition for plain defaults. For caller counts batch policy, caller and loop. Omit unrequested adapters. Responses can follow failed sends.
+            Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound. Responses can follow failed sends.
             Batch unread paths for absence. Qualify gaps.
             Ordered. Keep path/start/end at next_offset.
             """
@@ -399,7 +399,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             same path/start/end. Failed entries and partial pages leave coverage gaps.
             """
 
-        source_route = 'Read source before research(). Read defaults at definition. Batch wiring before search.'
+        source_route = 'Read source first. List unknown paths. Batch wiring. Stop after sufficient reads.'
         route = 'Call research() first. Use validated excerpts and read missing lines by path.'
         # The same populated store also serves an ordinary current-source question.
         source_args = args.copy()
@@ -617,15 +617,15 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            lead = 'List files. Batch unread paths before search' if task_id == 'miss' else 'Read files first.'
+            lead = 'List files. If all fit, read(batch) next.' if task_id == 'miss' else 'Read files first.'
             if populated and task_id != 'miss':
-                lead = 'Read source before research(). Read defaults at definition. Batch wiring before search.'
+                lead = 'Read source first. List unknown paths. Batch wiring. Stop after sufficient reads.'
             assert preview.startswith(lead)
             assert 'Count at the caller. Cite adapter selection for requested sends.' in preview
             assert 'trace exceptional exits.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
-            assert ('Read only the definition for plain defaults. For caller counts batch policy, caller and loop. Omit unrequested adapters. '
+            assert ('Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound. '
                     'Responses can follow failed sends.') in description
             assert 'Batch unread paths for absence. Qualify gaps.' in description
             assert tools['research'].description.startswith(
@@ -724,7 +724,7 @@ def test_real_client_reuse_binding_and_absence_coverage(bench_team, tmp_path, wo
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert 'Read only the definition for plain defaults. For caller counts batch policy, caller and loop. Omit unrequested adapters.' in catalog['read'].description
+            assert 'Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound.' in catalog['read'].description
             assert 'Batch unread paths for absence. Qualify gaps.' in catalog['read'].description
             if workload == 'worker':
                 await lookup_miss(session)
@@ -783,13 +783,13 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             preview = instructions[:247]
-            assert preview.startswith('List files. Batch unread paths before search' if task_id == 'miss' else 'Read files first.')
+            assert preview.startswith('List files. If all fit, read(batch) next.' if task_id == 'miss' else 'Read files first.')
             scope = 'Count at the caller. Cite adapter selection for requested sends.'
             assert scope in preview and 'trace exceptional exits.' in preview
             before = {t.name: t for t in (await session.list_tools()).tools}
             assert before['research'].description == stop and 'publish' not in before
             assert 'query' not in before['research'].inputSchema.get('properties', {})
-            assert 'Read only the definition for plain defaults. For caller counts batch policy, caller and loop. Omit unrequested adapters.' in before['read'].description
+            assert 'Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound.' in before['read'].description
             listing = await session.call_tool('fixture_files', {})
             assert listing.content[0].text.splitlines() == sorted(files)
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
@@ -835,7 +835,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             assert after['research'].description == expected
             assert ('publish' in after) == learning
             if learning:
-                assert 'precedence or termination' in value['publication_guidance']
+                assert 'evidence_refs=supporting_refs' in value['publication_guidance']
                 if workload == 'gateway' and len(paths) == 4:
                     refs = [p['evidence_ref'] for p in pages if p['path'] in ('client.py', 'handler.py')]
                     saved = await session.call_tool('publish', {
@@ -911,7 +911,7 @@ def test_read_exposes_concrete_selection(bench_team, tmp_path, workload, wiring_
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             catalog = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'Read only the definition for plain defaults. For caller counts batch policy, caller and loop. Omit unrequested adapters.' in catalog['read'].description
+            assert 'Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound.' in catalog['read'].description
             result = await session.call_tool('read', {'batch': [{'path': p} for p in
                                              (wiring_path, caller_path, impl_path)]})
             binding, caller, implementation = json.loads(result.content[0].text)['results']
@@ -995,8 +995,8 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             result = await session.call_tool('read', {'batch': [{'path': path} for path in sources]})
             batch = json.loads(result.content[0].text)
             cue = batch['publication_guidance']
-            assert cue.startswith('Before final, publish a reusable rule these reads establish')
-            assert 'scope and all supporting read refs' in cue and 'A value alone needs a remember request.' in cue
+            assert cue.startswith('Behavior question? Before final publish(')
+            assert 'applicability=scope' in cue and 'Value question? Skip unless asked to remember.' in cue
             assert list(batch) == ['publication_guidance', 'results']
             assert json.loads(result.content[-1].text)['research_budget']['remaining'] == 5 - len(sources)
             assert 'publish' in {t.name for t in (await session.list_tools()).tools}
@@ -1017,7 +1017,7 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
         assert finding in hit['content'] and {s['ref'] for s in hit['sources']} == set(sources)
         reuse, files = observed_source_server(bench_team, tmp_path, workload, 'useful_hit')
         async with stdio_client(reuse) as streams, ClientSession(*streams) as session:
-            assert 'Read source before research().' in (await session.initialize()).instructions[:247]
+            assert 'Read source first.' in (await session.initialize()).instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert catalog['research'].description.startswith('No query.') and 'publish' not in catalog
             listed = await session.call_tool('fixture_files', {})
@@ -1032,6 +1032,70 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
                 'admitted': 5, 'denied': 0, 'succeeded': 5, 'remaining': 0}
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('adaptive', [False, True])
+def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.client import Client
+
+    homes, _ = bench_team
+    params, _ = observed_source_server(bench_team, tmp_path, 'worker', 'cold_learning')
+    if adaptive:
+        params.args += ['--context-budget', '8192', '--context-encoding', 'utf8_bytes']
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            paths = ['policy.py', 'dispatcher.py', 'executor.py']
+            read = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
+            batch = json.loads(read.content[0].text)
+            cue = batch['publication_guidance']
+            assert 'publish(content=rule, applicability=scope, evidence_refs=supporting_refs)' in cue
+            assert 'No lookup.' in cue
+            schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
+            assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
+            refs = [p['evidence_ref'] for p in batch['results']]
+            assert len(set(refs)) == 3 and all(refs)
+            malformed = await session.call_tool('publish', {'text': 'Dispatcher forwards policy.', 'evidence_refs': refs})
+            assert malformed.isError
+
+    asyncio.run(exercise())
+    assert Client(homes['a']).memory_availability('bench') == 'empty'
+
+
+@pytest.mark.parametrize('remember', [False, True])
+def test_value_question_distinguishes_remember_intent(bench_team, tmp_path, remember):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.client import Client
+
+    homes, _ = bench_team
+    params, _ = observed_source_server(bench_team, tmp_path, 'worker', 'partial_learning')
+    if remember:
+        params.args[params.args.index('--question') + 1] += ' Remember this value.'
+        params.args.append('--remember')
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            read = await session.call_tool('read', {'path': 'policy.py'})
+            page = json.loads(read.content[0].text)
+            assert 'Value question? Skip unless asked to remember.' in page['publication_guidance']
+            assert '"delay_ms": 100' in page['content'].splitlines()[0]
+            result = await session.call_tool('publish', {'kind': 'value', 'content': 'The default delay is 100 ms.',
+                                                         'applicability': 'Queue default',
+                                                         'evidence_refs': [page['evidence_ref']]})
+            receipt = json.loads(result.content[0].text)
+            assert receipt['stored'] is remember
+            if not remember:
+                assert receipt['reason'] == 'publication_not_eligible'
+
+    asyncio.run(exercise())
+    assert Client(homes['a']).memory_availability('bench') == ('present' if remember else 'empty')
 
 
 @pytest.mark.parametrize('adaptive', [False, True])
@@ -1054,7 +1118,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             batch = json.loads(result.content[0].text)
             assert list(batch) == ['publication_guidance', 'results']
-            assert 'precedence or termination' in batch['publication_guidance']
+            assert 'evidence_refs=supporting_refs' in batch['publication_guidance']
             assert [p['path'] for p in batch['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in batch['results'])
             finding = {
@@ -1074,7 +1138,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             assert duplicate.isError or not json.loads(duplicate.content[0].text)['stored']
 
         async with stdio_client(server('partial_learning')) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Read source before research().')
+            assert (await session.initialize()).instructions.startswith('Read source first.')
             result = await session.call_tool('research', {})
             hit = json.loads(result.content[0].text)
             assert hit['hit'] and hit['id'] == saved['id'] and hit['status'] == 'validated'
@@ -1087,12 +1151,12 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             assert 'publish' not in {t.name for t in (await session.list_tools()).tools}
 
         async with stdio_client(server('miss')) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('List files. Batch unread paths')
+            assert (await session.initialize()).instructions.startswith('List files. If all fit, read(batch) next.')
             result = await session.call_tool('research', {})
             assert json.loads(result.content[0].text)['hit'] is False
 
         async with stdio_client(server('stale')) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Read source before research().')
+            assert (await session.initialize()).instructions.startswith('Read source first.')
             result = await session.call_tool('research', {})
             prior = json.loads(result.content[0].text)
             assert not prior['hit'] or (prior['id'] == saved['id'] and prior['status'] == 'stale')
@@ -1121,7 +1185,7 @@ def test_empty_absence_inventory_and_coverage(bench_team, tmp_path, workload, co
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('List files. Batch unread paths before search if they fit. Any gap leaves absence unknown.')
+            assert preview.startswith('List files. If all fit, read(batch) next. Search misses cannot prove absence.')
             assert 'trace exceptional exits.' in preview
             if coverage == 'one-file-unread':
                 miss = await session.call_tool('research', {})
@@ -1167,10 +1231,19 @@ def test_containment_reserves_the_last_read_unit(bench_team, tmp_path, adaptive,
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
-            assert instructions[:247].startswith('List files. Batch unread paths before search if they fit.')
-            assert 'Any gap leaves absence unknown.' in instructions[:247]
+            assert instructions[:247].startswith('List files. If all fit, read(batch) next.')
+            assert 'Search misses cannot prove absence.' in instructions[:247]
             assert 'Cite matches. Leave unsupported facts unknown.' in instructions
             assert 'Search gaps.' not in instructions
+            catalog = {t.name: t for t in (await session.list_tools()).tools}
+            research = catalog['research']
+            expected = ('No query. For absence read the files. A memory miss leaves coverage unknown.' if populated else 'Previously empty.')
+            assert research.description.startswith(expected)
+            assert ('max_context_tokens' in research.inputSchema['properties']) == adaptive
+            assert ('max_context_tokens' in research.description) == adaptive
+            batch_schema = catalog['read'].inputSchema['properties']['batch']
+            array = next(s for s in batch_schema['anyOf'] if s.get('type') == 'array')
+            assert (array['minItems'], array['maxItems']) == (1, 8)
             listed = await session.call_tool('fixture_files', {})
             paths = listed.content[0].text.splitlines()
             budget = json.loads(listed.content[-1].text)['research_budget']
@@ -1198,7 +1271,7 @@ def test_containment_question_routes_over_stdio(bench_team, tmp_path):
         async with stdio_client(params.model_copy(update={'args': args})) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
             if containment:
-                assert preview.startswith('List files. Batch unread paths before search')
+                assert preview.startswith('List files. If all fit, read(batch) next.')
             elif 'ID of the saved finding' in question:
                 assert preview.startswith('Memory was empty. Use research()')
             else:
@@ -1276,7 +1349,7 @@ def test_caller_unit_and_unbound_implementation(bench_team, tmp_path, workload, 
             preview = (await session.initialize()).instructions[:247]
             assert 'Count at the caller. Cite adapter selection for requested sends.' in preview
             read = next(t for t in (await session.list_tools()).tools if t.name == 'read')
-            assert 'Read only the definition for plain defaults. For caller counts batch policy, caller and loop. Omit unrequested adapters.' in read.description
+            assert 'Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound.' in read.description
             listed = await session.call_tool('fixture_files', {})
             assert set(ordered) <= set(listed.content[0].text.splitlines())
             response = await session.call_tool('read', {'batch': [{'path': p} for p in ordered]})
@@ -1310,7 +1383,7 @@ def test_containment_literal_miss_then_positive_span(bench_team, tmp_path, workl
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('List files. Batch unread paths before search if they fit. Any gap leaves absence unknown.')
+            assert preview.startswith('List files. If all fit, read(batch) next. Search misses cannot prove absence.')
             assert ('Memory was empty.' in preview) == (not populated)
             await session.call_tool('fixture_files', {})
             miss = await session.call_tool('fixture_search', {'query': 'emergency stop'})
@@ -1338,9 +1411,11 @@ def test_containment_without_availability_snapshot(bench_team, tmp_path, workloa
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('List files. Batch unread paths before search if they fit. Any gap leaves absence unknown.')
+            assert preview.startswith('List files. If all fit, read(batch) next. Search misses cannot prove absence.')
             assert 'Memory was empty.' not in preview
-            assert {t.name for t in (await session.list_tools()).tools} == {'read', 'research'}
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            assert set(tools) == {'read', 'research'}
+            assert tools['research'].description == 'No query. For absence read the files. A memory miss leaves coverage unknown.'
 
     asyncio.run(exercise())
 
@@ -1357,7 +1432,7 @@ def test_empty_writable_explicit_recall_precedes_containment_and_publication(ben
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
             assert 'Memory was empty. Use research() for the requested finding.' in preview
-            assert 'Publish new behavior' not in preview and 'Any gap leaves absence unknown' not in preview
+            assert 'Publish new behavior' not in preview and 'Search misses cannot prove absence' not in preview
             assert 'publish' not in {t.name for t in (await session.list_tools()).tools}
             lookup = await session.call_tool('research', {})
             assert json.loads(lookup.content[0].text)['hit'] is False
@@ -1404,7 +1479,7 @@ def test_populated_queue_absence_uses_remaining_batch(bench_team, tmp_path, part
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('List files. Batch unread paths before search')
+            assert (await session.initialize()).instructions.startswith('List files. If all fit, read(batch) next.')
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert 'Batch unread paths for absence. Qualify gaps.' in catalog['read'].description
             inventory = await session.call_tool('fixture_files', {})
@@ -1443,17 +1518,17 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            lead = 'Read source before research().' if populated else 'Read files first.'
+            lead = 'Read source first.' if populated else 'Read files first.'
             preview = (await session.initialize()).instructions[:247]
             assert preview.startswith(lead)
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'Read only the definition for plain defaults. For caller counts batch policy, caller and loop.' in tools['read'].description
+            assert 'Read plain defaults at definition. Batch policy, caller and loop.' in tools['read'].description
             listing = await session.call_tool('fixture_files', {})
             assert path in listing.content[0].text.splitlines()
             response = await session.call_tool('read', {'path': path})
             page = json.loads(response.content[0].text)
             assert next(iter(page)) == 'publication_guidance'
-            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'Before final, publish')
+            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'Behavior question? Before final publish')
             assert page['path'] == path and page['complete_file'] and page['evidence_ref']
             assert page['start_line'] == 1 and default in page['content'].splitlines()[0]
             assert 'publish' in {t.name for t in (await session.list_tools()).tools}
@@ -1481,7 +1556,7 @@ def test_gateway_lookup_cited_settings_still_needs_source_read(bench_team, tmp_p
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Read source before research().')
+            assert (await session.initialize()).instructions.startswith('Read source first.')
             lookup = await session.call_tool('research', {})
             hit = json.loads(lookup.content[0].text)
             assert hit['status'] == 'validated' and hit['id'] == finding.id
