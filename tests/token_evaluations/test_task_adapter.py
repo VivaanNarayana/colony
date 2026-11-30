@@ -399,7 +399,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             same path/start/end. Failed entries and partial pages leave coverage gaps.
             """
 
-        source_route = 'Read source first. List unknown paths. Batch wiring. Stop after sufficient reads.'
+        source_route = 'Read source first. List unknown paths. Batch wiring. Stop once grounded.'
         route = 'Call research() first. Use validated excerpts and read missing lines by path.'
         # The same populated store also serves an ordinary current-source question.
         source_args = args.copy()
@@ -619,7 +619,7 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
             preview = (await session.initialize()).instructions[:247]
             lead = 'List files. If all fit, read(batch) next.' if task_id == 'miss' else 'Read files first.'
             if populated and task_id != 'miss':
-                lead = 'Read source first. List unknown paths. Batch wiring. Stop after sufficient reads.'
+                lead = 'Read source first. List unknown paths. Batch wiring. Stop once grounded.'
             assert preview.startswith(lead)
             assert 'Count at the caller. Cite adapter selection for requested sends.' in preview
             assert 'trace exceptional exits.' in preview

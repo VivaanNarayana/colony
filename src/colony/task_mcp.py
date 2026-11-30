@@ -541,7 +541,7 @@ class TaskMCP(FastMCP):
                     lead += " Publish new behavior."
             return lead + " " + self._base_instructions
         if self._availability_state == "present":
-            return "Read source first. List unknown paths. Batch wiring. Stop after sufficient reads. " + self._base_instructions
+            return "Read source first. List unknown paths. Batch wiring. Stop once grounded. " + self._base_instructions
         return READ_ROUTING + lookup + " " + self._base_instructions
 
     async def run_stdio_async(self):
