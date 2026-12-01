@@ -47,6 +47,7 @@ PUBLICATION_POLICY = (
 RESEARCH_GUIDANCE = (
     "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
 )
+SOURCE_ROUTING = "Default alone? Definition only. Else batch wiring. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
@@ -55,8 +56,8 @@ PUBLICATION_CUE = (
 )
 
 EMPTY_PUBLICATION_CUE = (
-    "Grounded new behavior? publish(content=rule, applicability=scope, evidence_refs=existing_supporting_refs), "
-    "then answer. Values only if asked to remember."
+    "New behavior like propagation? Before final publish(content=rule, applicability=scope, "
+    "evidence_refs=supporting_refs). Values only if asked to remember."
 )
 
 
@@ -406,8 +407,8 @@ class TaskMCP(FastMCP):
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
                              "Unselected adapters give no wire bound. Responses can follow failed sends.")
             else:
-                grounding = ("Batch policy, caller and loop. "
-                             "Omit unrequested inner behavior. Per call, retries = attempts minus one.")
+                grounding = ("Plain defaults at definition only. Batch config, caller, loop and requested adapter. "
+                             "Trace errors to catch or exit.")
             coverage = "Batch unread paths for absence. Qualify gaps."
         read.__doc__ = read_template.format(
             clip="ranges clip",
@@ -539,7 +540,7 @@ class TaskMCP(FastMCP):
                     + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "List files. If all fit, batch before search or lookup. Partial coverage leaves absence unknown."
+            lead = "List files. Next batch all that fit. Partial coverage leaves absence unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
@@ -547,12 +548,12 @@ class TaskMCP(FastMCP):
             if self._wants_saved_finding:
                 lead = "Memory was empty. Use research() for the requested finding."
             else:
-                lead = "Read definitions before search. Memory was empty. Skip lookup unless asked or saved."
+                lead = SOURCE_ROUTING + "Memory was empty. Skip lookup unless asked or saved."
                 if self._may_publish:
                     lead += " Publish new behavior."
             return lead + " " + self._base_instructions
         if self._availability_state == "present":
-            return "Read definitions before search. Batch wiring. Skip lookup if grounded. " + self._base_instructions
+            return SOURCE_ROUTING + "Skip lookup if grounded. " + self._base_instructions
         return READ_ROUTING + lookup + " " + self._base_instructions
 
     async def run_stdio_async(self):
