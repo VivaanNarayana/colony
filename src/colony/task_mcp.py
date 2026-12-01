@@ -55,8 +55,8 @@ PUBLICATION_CUE = (
 )
 
 EMPTY_PUBLICATION_CUE = (
-    "Behavior question? Before final publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
-    "No lookup. Value question? Skip unless asked to remember."
+    "Grounded new behavior? publish(content=rule, applicability=scope, evidence_refs=existing_supporting_refs), "
+    "then answer. Values only if asked to remember."
 )
 
 
@@ -406,8 +406,8 @@ class TaskMCP(FastMCP):
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
                              "Unselected adapters give no wire bound. Responses can follow failed sends.")
             else:
-                grounding = ("Read default definitions. Batch policy, caller, loop and requested adapter. "
-                             "Count only requested operations, including in saves.")
+                grounding = ("Batch policy, caller and loop. "
+                             "Omit unrequested inner behavior. Per call, retries = attempts minus one.")
             coverage = "Batch unread paths for absence. Qualify gaps."
         read.__doc__ = read_template.format(
             clip="ranges clip",
@@ -539,7 +539,7 @@ class TaskMCP(FastMCP):
                     + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "List files. If they fit remaining units, batch all next. Any coverage gap leaves absence unknown."
+            lead = "List files. If all fit, batch before search or lookup. Partial coverage leaves absence unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
@@ -547,12 +547,12 @@ class TaskMCP(FastMCP):
             if self._wants_saved_finding:
                 lead = "Memory was empty. Use research() for the requested finding."
             else:
-                lead = "Read files first. Memory was empty. Skip research() unless asked or saved."
+                lead = "Read definitions before search. Memory was empty. Skip lookup unless asked or saved."
                 if self._may_publish:
                     lead += " Publish new behavior."
             return lead + " " + self._base_instructions
         if self._availability_state == "present":
-            return "Source first. List unknown paths. Batch wiring. Skip lookup if grounded. " + self._base_instructions
+            return "Read definitions before search. Batch wiring. Skip lookup if grounded. " + self._base_instructions
         return READ_ROUTING + lookup + " " + self._base_instructions
 
     async def run_stdio_async(self):
