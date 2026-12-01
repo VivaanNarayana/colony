@@ -14,7 +14,7 @@ from colony.task_mcp import (
     ANSWER_POLICY,
     PUBLICATION_CUE,
     PUBLICATION_POLICY,
-    READ_ROUTING,
+    SOURCE_ROUTING,
     TaskMCP,
 )
 from colony.workflow import Workflow
@@ -44,11 +44,11 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
         async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
             init = await session.initialize()
-            lead = "Read the requested path first." if direct else READ_ROUTING
+            lead = "Call read() for the requested file first." if direct else SOURCE_ROUTING
             assert init.instructions.startswith(lead)
             assert init.instructions.count("Use research when saved findings could help.") == 1
             assert init.instructions.count(ANSWER_POLICY) == 1
-            assert init.instructions.count(READ_ROUTING) == 1
+            assert init.instructions.count(SOURCE_ROUTING) == int(not direct)
             assert init.instructions.count(PUBLICATION_POLICY) == int(eligible)
             initial_catalog = await session.list_tools()
             assert "publish" not in {t.name for t in initial_catalog.tools}
@@ -77,8 +77,8 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             assert "publication_guidance" not in json.loads(later.content[0].text)
             # Discovery and reads must not repeat the startup guidance.
             for rule in (
-                READ_ROUTING.strip(),
-                "Report wire counts only when requested and bound.",
+                lead.strip(),
+                "Report wire counts only when requested and bound." if direct else "Wire counts require request and binding.",
                 "Escaping exceptions skip later attempts. Retries exclude the first.",
             ):
                 assert init.instructions.count(rule) == 1

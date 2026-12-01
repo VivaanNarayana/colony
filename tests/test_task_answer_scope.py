@@ -7,7 +7,7 @@ from test_workflow import identity as identity
 
 from colony.evidence_refs import EvidenceError
 from colony.models import ContextBudget
-from colony.task_mcp import ANSWER_POLICY, READ_ROUTING, TaskMCP
+from colony.task_mcp import ANSWER_POLICY, SOURCE_ROUTING, TaskMCP
 from colony.workflow import Workflow
 
 
@@ -32,9 +32,9 @@ def test_scope_guidance_preserves_failed_and_partial_evidence(identity, monkeypa
     async def check():
         tools = {t.name: t for t in await server.list_tools()}
         assert "Batch unread paths for absence. Qualify gaps." in tools["read"].description
-        assert "Batch needed paths alone within the latest remaining budget" in tools["read"].description
+        assert "Use read(batch) alone within remaining units" in tools["read"].description
         assert server.instructions.count(ANSWER_POLICY) == 1
-        assert server.instructions.count(READ_ROUTING) == 1
+        assert server.instructions.count(SOURCE_ROUTING) == 1
         assert "Trace relevant wiring." in server.instructions
         assert "detail, examples and citations" in server.instructions
         assert "Publication never limits research or answers" in server.instructions

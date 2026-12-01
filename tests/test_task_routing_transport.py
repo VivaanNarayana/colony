@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Read default definitions alone. Batch wiring. Previously empty. Lookup on request/change."
+    "List unknown paths. One read(batch) for wiring. Defaults at definition. Previously empty. Lookup on request/change."
 )
 
 
@@ -76,12 +76,13 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             lookup = "Use research when saved findings could help."
             leads = {
                 "empty": "Memory was empty. Use research() for the requested finding.",
-                "present": "Read default definitions alone. Batch wiring. Skip lookup if grounded.",
-                "direct": f"Read the requested path first. {batch}",
+                "present": "List unknown paths. One read(batch) for wiring. Defaults at definition. Skip lookup if grounded.",
+                "direct": "Call read() for the requested file first.",
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
             assert preview.startswith(leads[route])
-            assert "Report wire counts only when requested and bound." in preview
+            scope = "Wire counts require request and binding." if route == "present" else "Report wire counts only when requested and bound."
+            assert scope in preview
             assert "Escaping exceptions skip later attempts. Retries exclude the first." in preview
             assert "allowance: 2 units total" in init.instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
@@ -118,7 +119,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     saved = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
                   content="Summarize the saved finding.", sources=[snapshot(repo, "settings.py")])
     assert Client(homes["a"]).push(saved)["stored"]
-    source = "Read default definitions alone. Batch wiring. Skip lookup if grounded."
+    source = "List unknown paths. One read(batch) for wiring. Defaults at definition. Skip lookup if grounded."
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),
