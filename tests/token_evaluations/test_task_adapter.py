@@ -1011,8 +1011,8 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             result = await session.call_tool('read', {'batch': [{'path': path} for path in sources]})
             batch = json.loads(result.content[0].text)
             cue = batch['publication_guidance']
-            assert cue.startswith('New behavior like propagation? Before final publish(')
-            assert 'applicability=scope' in cue and 'Values only if asked to remember.' in cue
+            assert cue.startswith('Behavior question? Before final publish(')
+            assert 'applicability=scope' in cue and 'Value question? Skip unless asked to remember.' in cue
             assert list(batch) == ['publication_guidance', 'results']
             assert json.loads(result.content[-1].text)['research_budget'] == {
                 'admitted': len(sources), 'succeeded': len(sources), 'denied': 0, 'remaining': 0}
@@ -1083,7 +1083,7 @@ def test_cold_gateway_publishes_existing_supporting_refs(bench_team, tmp_path, a
             assert set(paths) <= set(listing.content[0].text.splitlines())
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert payload['publication_guidance'].startswith('New behavior like propagation? Before final publish(')
+            assert payload['publication_guidance'].startswith('Behavior question? Before final publish(')
             pages = {p['path']: p for p in payload['results']}
             assert set(pages) == set(paths)
             last = batch
@@ -1129,8 +1129,8 @@ def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
             read = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
             batch = json.loads(read.content[0].text)
             cue = batch['publication_guidance']
-            assert 'publish(content=rule, applicability=scope, evidence_refs=supporting_refs)' in cue
-            assert 'Before final publish(' in cue
+            assert cue == ('Behavior question? Before final publish(content=rule, applicability=scope, '
+                           'evidence_refs=supporting_refs). No lookup. Value question? Skip unless asked to remember.')
             schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
             assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
             refs = [p['evidence_ref'] for p in batch['results']]
@@ -1160,7 +1160,7 @@ def test_value_question_distinguishes_remember_intent(bench_team, tmp_path, reme
             await session.initialize()
             read = await session.call_tool('read', {'path': 'policy.py'})
             page = json.loads(read.content[0].text)
-            assert 'Values only if asked to remember.' in page['publication_guidance']
+            assert 'Value question? Skip unless asked to remember.' in page['publication_guidance']
             assert '"delay_ms": 100' in page['content'].splitlines()[0]
             result = await session.call_tool('publish', {'kind': 'value', 'content': 'The default delay is 100 ms.',
                                                          'applicability': 'Queue default',
@@ -1693,7 +1693,7 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
             response = await session.call_tool('read', {'path': path})
             page = json.loads(response.content[0].text)
             assert next(iter(page)) == 'publication_guidance'
-            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'New behavior like propagation? Before final publish')
+            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'Behavior question? Before final publish')
             assert page['path'] == path and page['complete_file'] and page['evidence_ref']
             assert page['start_line'] == 1 and default in page['content'].splitlines()[0]
             assert 'publish' in {t.name for t in (await session.list_tools()).tools}

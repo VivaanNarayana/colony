@@ -56,8 +56,8 @@ PUBLICATION_CUE = (
 )
 
 EMPTY_PUBLICATION_CUE = (
-    "New behavior like propagation? Before final publish(content=rule, applicability=scope, "
-    "evidence_refs=supporting_refs). Values only if asked to remember."
+    "Behavior question? Before final publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
+    "No lookup. Value question? Skip unless asked to remember."
 )
 
 
