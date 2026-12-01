@@ -37,24 +37,24 @@ ANSWER_POLICY = (
 
 PUBLICATION_POLICY = (
     "When necessary reads establish new reusable behavior, publish it with all supporting "
-    "observed evidence_refs before answering. Skip unchanged reuse. Values require an explicit "
+    "observed evidence_refs before answering. Skip known unchanged findings. Values require an explicit "
     "remember request. Never research solely to publish. Finish the answer and report "
     "publication status when requested."
 )
 
 RESEARCH_GUIDANCE = "No query. Stale? Batch needed refs. Recheck misses on request or save."
 RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
-SOURCE_ROUTING = "Changes? Read source. List gaps. Batch wiring. Defaults at definition. "
+SOURCE_ROUTING = "Read changes. List gaps. Batch caller + loop. Read listed defaults. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
-    "before final. Use all supporting read refs. Skip unchanged findings and unrequested values. "
-    "No lookup needed."
+    "before final. Use all supporting read refs. Skip known reuse and unrequested values. "
+    "Skip duplicate lookup."
 )
 
 EMPTY_PUBLICATION_CUE = (
     "Behavior question? Before final publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
-    "No lookup. Value question? Skip unless asked to remember."
+    "Skip duplicate lookup. Value question? Skip unless asked to remember."
 )
 
 
@@ -401,15 +401,15 @@ class TaskMCP(FastMCP):
         if self._containment:
             grounding = ("Cite a matching passage for a positive. "
                          "A repository-wide negative needs complete reads of every listed file.")
-            coverage = "Covered? Skip optional lookup. Name denied, partial or unread files."
+            coverage = "Full inventory read? Answer from files. Name denied, partial or unread files."
         else:
             if direct_path is not None or self._wants_saved_finding:
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
                              "Unselected adapters give no wire bound. Responses can follow failed sends.")
             else:
-                grounding = ("Batch config, caller, loop, requested adapter and needed docs. "
-                             "Sum sends across reached calls only.")
-            coverage = "Grounded? Skip optional lookup. Qualify unread scope."
+                grounding = ("Batch config, caller and loop. Add needed docs or requested adapters. "
+                             "Count at the requested interface. Uncaught errors end the caller loop.")
+            coverage = "Sources sufficient? Answer without a memory cross-check. Qualify unread scope."
         read.__doc__ = read_template.format(
             arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
                        else "Supply path or batch. Omit end for EOF (ranges clip)."),
