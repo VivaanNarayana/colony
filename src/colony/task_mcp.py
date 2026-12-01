@@ -44,7 +44,7 @@ PUBLICATION_POLICY = (
 
 RESEARCH_GUIDANCE = "No query. Stale? Batch needed refs. Recheck misses on request or save."
 RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
-SOURCE_ROUTING = "Changes? Read current files. List gaps. Batch wiring. Defaults at definition. "
+SOURCE_ROUTING = "Changes? Read source. List gaps. Batch wiring. Defaults at definition. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "

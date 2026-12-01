@@ -293,7 +293,7 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             init = await session.initialize()
-            assert init.instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.')
+            assert init.instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty.')
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
             assert 'Use read(batch) alone within remaining units, one per path.' in description
             assert 'Grounded? Skip optional lookup. Qualify unread scope.' in description
@@ -399,7 +399,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             same path/start/end. Failed entries and partial pages leave coverage gaps.
             """
 
-        source_route = 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Skip lookup if grounded.'
+        source_route = 'Changes? Read source. List gaps. Batch wiring. Defaults at definition. Skip lookup if grounded.'
         route = 'Call research() first. Use validated excerpts and read missing lines by path.'
         # The same populated store also serves an ordinary current-source question.
         source_args = args.copy()
@@ -642,9 +642,9 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            lead = 'Chain listing to read(batch) before search.' if task_id == 'miss' else 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.'
+            lead = 'Chain listing to read(batch) before search.' if task_id == 'miss' else 'Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty.'
             if populated and task_id != 'miss':
-                lead = 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Skip lookup if grounded.'
+                lead = 'Changes? Read source. List gaps. Batch wiring. Defaults at definition. Skip lookup if grounded.'
             assert preview.startswith(lead)
             if task_id == 'miss':
                 assert 'Cite matches.' in preview
@@ -808,7 +808,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             preview = instructions[:247]
-            assert preview.startswith('Chain listing to read(batch) before search.' if task_id == 'miss' else 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.')
+            assert preview.startswith('Chain listing to read(batch) before search.' if task_id == 'miss' else 'Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty.')
             scope = ('Report wire counts only when requested and bound.' if task_id == 'miss'
                      else 'Wire counts require request and binding.')
             retry_policy = instructions if task_id == 'miss' else preview
@@ -1083,7 +1083,7 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert {s['ref'] for s in hit['sources']} == set(sources)
 
         async with stdio_client(reuse) as streams, ClientSession(*streams) as session:
-            assert 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition.' in (await session.initialize()).instructions[:247]
+            assert 'Changes? Read source. List gaps. Batch wiring. Defaults at definition.' in (await session.initialize()).instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert catalog['research'].description.startswith('No query.') and 'publish' not in catalog
             assert 'Grounded? Skip optional lookup.' in catalog['read'].description
@@ -1229,7 +1229,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
 
     async def exercise():
         async with stdio_client(server('cold_learning')) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.')
+            assert (await session.initialize()).instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty.')
             paths = ['policy.py', 'dispatcher.py', 'executor.py']
             listed = await session.call_tool('fixture_files', {})
             assert set(paths) <= set(listed.content[0].text.splitlines())
@@ -1256,7 +1256,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             assert duplicate.isError or not json.loads(duplicate.content[0].text)['stored']
 
         async with stdio_client(server('partial_learning')) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition.')
+            assert (await session.initialize()).instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition.')
             result = await session.call_tool('research', {})
             hit = json.loads(result.content[0].text)
             assert hit['hit'] and hit['id'] == saved['id'] and hit['status'] == 'validated'
@@ -1274,7 +1274,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             assert json.loads(result.content[0].text)['hit'] is False
 
         async with stdio_client(server('stale')) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition.')
+            assert (await session.initialize()).instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition.')
             result = await session.call_tool('research', {})
             prior = json.loads(result.content[0].text)
             assert not prior['hit'] or (prior['id'] == saved['id'] and prior['status'] == 'stale')
@@ -1444,7 +1444,7 @@ def test_containment_question_routes_over_stdio(bench_team, tmp_path):
             elif 'ID of the saved finding' in question:
                 assert preview.startswith('Memory was empty. Use research()')
             else:
-                assert preview.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.')
+                assert preview.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty.')
             assert ('Cite matches.' if containment else 'Attempts = first try + retries.') in preview
 
     async def exercise():
@@ -1478,7 +1478,7 @@ def test_empty_lookup_then_caller_batch(bench_team, tmp_path, adaptive):
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions[:247]
-            assert instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty. Lookup on request/change.')
+            assert instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty. Lookup on request/change.')
             assert 'Publish new behavior.' in instructions and 'Wire counts require request and binding.' in instructions
             miss = await session.call_tool('research', {})
             assert json.loads(miss.content[0].text)['hit'] is False
@@ -1676,7 +1676,7 @@ def test_discover_unknown_definition_and_batch_effective_value(bench_team, tmp_p
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
-            assert instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty. Lookup on request/change.')
+            assert instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty. Lookup on request/change.')
             assert instructions.count('List gaps.') == 1 and 'Search gaps.' in instructions
             listing = await session.call_tool('fixture_files', {})
             assert listing.content[0].text.splitlines() == ['call.py', 'opaque.py']
@@ -1740,7 +1740,7 @@ def test_changed_queue_reads_policy_caller_and_loop_in_one_batch(bench_team, tmp
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition.')
+            assert preview.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition.')
             assert ('Previously empty.' in preview) == (not populated)
             catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
             assert_read_scope(catalog['read'].description, containment=False)
@@ -1782,7 +1782,7 @@ def test_first_source_batch_returns_all_listed_wiring(bench_team, tmp_path, adap
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition.')
+            assert preview.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition.')
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
             assert 'Batch config, caller, loop, requested adapter and needed docs.' in tools['read'].description
             assert 'Stale? Batch needed refs.' in tools['research'].description
@@ -1898,7 +1898,7 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            lead = 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition.' if populated else 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.'
+            lead = 'Changes? Read source. List gaps. Batch wiring. Defaults at definition.' if populated else 'Changes? Read source. List gaps. Batch wiring. Defaults at definition. Previously empty.'
             preview = (await session.initialize()).instructions[:247]
             assert preview.startswith(lead)
             tools = {t.name: t for t in (await session.list_tools()).tools}
@@ -1940,7 +1940,7 @@ def test_changed_queue_policy_reads_current_sources_from_stale_refs(bench_team, 
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Changes? Read current files.')
+            assert (await session.initialize()).instructions.startswith('Changes? Read source.')
             hit = json.loads((await session.call_tool('research', {})).content[0].text)
             assert hit['content_withheld'] == 'stale' and not hit['evidence'] and 'content' not in hit
             batch = [{'path': source['ref']} for source in hit['sources']]
@@ -1972,7 +1972,7 @@ def test_gateway_lookup_cited_settings_still_needs_source_read(bench_team, tmp_p
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition.')
+            assert (await session.initialize()).instructions.startswith('Changes? Read source. List gaps. Batch wiring. Defaults at definition.')
             lookup = await session.call_tool('research', {})
             hit = json.loads(lookup.content[0].text)
             assert hit['status'] == 'validated' and hit['id'] == finding.id
