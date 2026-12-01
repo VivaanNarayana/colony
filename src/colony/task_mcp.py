@@ -540,7 +540,7 @@ class TaskMCP(FastMCP):
                     + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "List files. Next batch all that fit. Partial coverage leaves absence unknown."
+            lead = "Chain listing to read(batch) before search. Gaps leave absence unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
