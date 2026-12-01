@@ -60,7 +60,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             updated_catalog = await session.list_tools()
             tools = updated_catalog.tools
             read = next(t for t in tools if t.name == "read")
-            assert "Batch unread paths for absence. Qualify gaps." in read.description
+            assert "Grounded? Finish. Qualify unread scope." in read.description
             assert ("publish" in {t.name for t in tools}) == eligible
             if eligible:
                 tool = next(t for t in tools if t.name == "publish")
@@ -79,7 +79,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             for rule in (
                 lead.strip(),
                 "Report wire counts only when requested and bound." if direct else "Wire counts require request and binding.",
-                "Escaping exceptions skip later attempts. Retries exclude the first.",
+                "Escaping exceptions stop repeats. Attempts = first try + retries.",
             ):
                 assert init.instructions.count(rule) == 1
                 assert rule in init.instructions[:247]  # Visible in the native namespace preview.

@@ -25,7 +25,7 @@ from colony.recall import suggested_path
 from colony.task_reads import ReadAccess
 from colony.workflow import Workflow
 
-RETRY_OUTCOME = "Escaping exceptions skip later attempts. Retries exclude the first. "
+RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
 RETRY_GUIDANCE = "Report wire counts only when requested and bound. " + RETRY_OUTCOME
 ANSWER_POLICY = (
     "Complete every requested deliverable with needed detail, examples and citations. "
@@ -42,9 +42,9 @@ PUBLICATION_POLICY = (
     "publication status when requested."
 )
 
-RESEARCH_GUIDANCE = "No query. Answer when grounded. Recheck misses on request or save."
+RESEARCH_GUIDANCE = "No query. Stale? Read referenced paths. Recheck misses on request or save."
 RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
-SOURCE_ROUTING = "List unknown paths. One read(batch) for wiring. Defaults at definition. "
+SOURCE_ROUTING = "Changes? Read current files. List gaps. Batch wiring. Defaults at definition. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
@@ -401,15 +401,15 @@ class TaskMCP(FastMCP):
         if self._containment:
             grounding = ("Cite a matching passage for a positive. "
                          "A repository-wide negative needs complete reads of every listed file.")
-            coverage = "Name denied, partial or unread files."
+            coverage = "Covered? Finish. Name denied, partial or unread files."
         else:
             if direct_path is not None or self._wants_saved_finding:
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
                              "Unselected adapters give no wire bound. Responses can follow failed sends.")
             else:
-                grounding = ("Batch config, caller, loop and requested adapter. "
+                grounding = ("Batch config, caller, loop, requested adapter and needed docs. "
                              "Sum sends across reached calls only.")
-            coverage = "Batch unread paths for absence. Qualify gaps."
+            coverage = "Grounded? Finish. Qualify unread scope."
         read.__doc__ = read_template.format(
             arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
                        else "Supply path or batch. Omit end for EOF (ranges clip)."),
