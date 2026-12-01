@@ -384,7 +384,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
     async def exercise():
         # Python 3.13+ dedents compiled docstrings. Pin the original wire text on both layouts.
         def source_read_help():
-            """Omit end for EOF (ranges clip), path for direct reads.
+            """Supply path or batch. Omit end for EOF (ranges clip).
             Batch needed paths alone within the latest remaining budget, one unit each.
             Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound. Responses can follow failed sends.
             Batch unread paths for absence. Qualify gaps.
@@ -392,7 +392,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             """
 
         def recall_read_help():
-            """Omit end for EOF (longer ranges clip), path for direct reads.
+            """Supply path or batch. Omit end for EOF (longer ranges clip).
             Pass suggested_read directly to read. Batch for other requested facts.
             For absence, batch listed files that fit (one unit per entry).
             Use batch alone. Results/errors are ordered. Continue at next_offset with the
@@ -412,8 +412,8 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             assert next(t.description for t in source_catalog.tools if t.name == 'read') == source_read_help.__doc__.replace(
                 'Read plain defaults at definition. Batch policy, caller and loop. '
                 'Unselected adapters give no wire bound. Responses can follow failed sends.',
-                'Plain defaults at definition only. Batch config, caller, loop and requested adapter. '
-                'Trace errors to catch or exit.')
+                'Default at definition. Batch config, entry point, loop and requested adapter. '
+                'Count requested calls until an error escapes.')
             first = await source.call_tool('read', {'path': config_path})
             assert not first.isError and json.loads(first.content[0].text)['complete_file']
             source_hit = json.loads((await source.call_tool('research', {})).content[0].text)
@@ -569,10 +569,10 @@ def assert_read_scope(description, *, containment):
     if containment:
         assert 'Cite a matching passage for a positive. A repository-wide negative needs complete reads of every listed file.' in description
         assert 'Name denied, partial or unread files.' in description
-        assert 'Batch config, caller, loop and requested adapter.' not in description
+        assert 'Batch config, entry point, loop and requested adapter.' not in description
     else:
-        assert 'Batch config, caller, loop and requested adapter.' in description
-        assert 'Trace errors to catch or exit.' in description
+        assert 'Batch config, entry point, loop and requested adapter.' in description
+        assert 'Count requested calls until an error escapes.' in description
         assert 'Batch unread paths for absence. Qualify gaps.' in description
 
 
@@ -900,6 +900,34 @@ def test_readonly_research_after_a_miss_and_later_peer_save(bench_team, tmp_path
             hit = await session.call_tool('research', {})
             payload = json.loads(hit.content[0].text)
             assert payload['hit'] and payload['status'] == 'validated' and payload['id'] == finding.id
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('direct', [False, True], ids=['ordinary', 'direct-path'])
+def test_read_path_omission_matches_advertised_contract(bench_team, tmp_path, direct):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    params, _ = observed_source_server(bench_team, tmp_path, 'gateway', 'useful_hit')
+    if direct:
+        params.args += ['--direct-path', 'settings.py']
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            tools = {t.name: t for t in (await session.list_tools()).tools}
+            description = tools['read'].description
+            assert ('path for direct reads' in description) == direct
+            assert description.startswith('Supply path or batch.') == (not direct)
+            response = await session.call_tool('read', {'path': None})
+            assert response.isError == (not direct)
+            budget = json.loads(response.content[-1].text)['research_budget']
+            assert budget == {'admitted': 1, 'succeeded': int(direct), 'denied': 0, 'remaining': 5}
+            if not direct:
+                response = await session.call_tool('read', {'path': 'settings.py'})
+            page = json.loads(response.content[0].text)
+            assert page['path'] == 'settings.py' and page['complete_file'] and page['evidence_ref']
 
     asyncio.run(exercise())
 
@@ -1738,7 +1766,7 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
             preview = (await session.initialize()).instructions[:247]
             assert preview.startswith(lead)
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'Batch config, caller, loop and requested adapter.' in tools['read'].description
+            assert 'Batch config, entry point, loop and requested adapter.' in tools['read'].description
             listing = await session.call_tool('fixture_files', {})
             assert path in listing.content[0].text.splitlines()
             response = await session.call_tool('read', {'path': path})

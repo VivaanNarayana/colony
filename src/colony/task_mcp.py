@@ -336,7 +336,7 @@ class TaskMCP(FastMCP):
                  offset: StrictInt = 0,
                  batch: Annotated[list[ReadRequest], Field(min_length=1, max_length=8)] | None = None,
                  ) -> str:
-            """Omit end for EOF ({clip}), path for direct reads.
+            """{arguments}
             {batch}
             {grounding}
             {coverage}
@@ -407,18 +407,19 @@ class TaskMCP(FastMCP):
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
                              "Unselected adapters give no wire bound. Responses can follow failed sends.")
             else:
-                grounding = ("Plain defaults at definition only. Batch config, caller, loop and requested adapter. "
-                             "Trace errors to catch or exit.")
+                grounding = ("Default at definition. Batch config, entry point, loop and requested adapter. "
+                             "Count requested calls until an error escapes.")
             coverage = "Batch unread paths for absence. Qualify gaps."
         read.__doc__ = read_template.format(
-            clip="ranges clip",
+            arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
+                       else "Supply path or batch. Omit end for EOF (ranges clip)."),
             batch="Batch needed paths alone within the latest remaining budget, one unit each.",
             grounding=grounding,
             coverage=coverage,
             continuation="Ordered. Keep path/start/end at next_offset.",
         )
         self._recall_read_description = read_template.format(
-            clip="longer ranges clip",
+            arguments="Supply path or batch. Omit end for EOF (longer ranges clip).",
             batch="Pass suggested_read directly to read. Batch for other requested facts.",
             grounding="For absence, batch listed files that fit (one unit per entry).",
             coverage="Use batch alone. Results/errors are ordered. Continue at next_offset with the",
