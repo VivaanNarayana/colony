@@ -434,15 +434,18 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             assert 'Retries exclude the first.' in instructions[:247]
             catalog = await session.list_tools()
             tools = {t.name: t for t in catalog.tools}
-            source_read = next(t for t in source_catalog.tools if t.name == 'read')
             expected_help = source_read_help.__doc__ if adaptive else recall_read_help.__doc__
             assert tools['read'].description == expected_help
-            # Both descriptions are route-specific. Tool names, schemas and annotations stay the same.
-            assert [t.model_dump(exclude={'description'}) for t in catalog.tools] == [
-                t.model_dump(exclude={'description'}) for t in source_catalog.tools]
+            source_by_name = {t.name: t for t in source_catalog.tools}
+            assert [t.name for t in catalog.tools] == list(source_by_name)
+            for tool in catalog.tools:
+                expected = source_by_name[tool.name]
+                if tool.name in ('read', 'research'):
+                    assert tool.model_copy(update={'description': expected.description}) == expected
+                else:
+                    assert tool == expected
             source_research = next(t for t in source_catalog.tools if t.name == 'research')
             assert 'Answer when grounded.' in source_research.description
-            assert tools['read'].model_copy(update={'description': source_read.description}) == source_read
             guidance = 'No query. Use excerpts, read gaps by path. Recheck no match on request or save.'
             assert tools['research'].description.count(guidance) == 1
             assert set(tools['research'].inputSchema['properties']) == ({'max_context_tokens'} if adaptive else set())
@@ -990,7 +993,7 @@ def test_queue_default_evidence_and_latest_batch_budget(bench_team, tmp_path, mo
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             catalog = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'within the latest remaining budget, one unit each.' in catalog['read'].description
+            assert 'within remaining units, one per path.' in catalog['read'].description
             listing = await session.call_tool('fixture_files', {})
             remaining = json.loads(listing.content[-1].text)['research_budget']['remaining']
             assert remaining == 5 and 'policy.py' in listing.content[0].text.splitlines()
