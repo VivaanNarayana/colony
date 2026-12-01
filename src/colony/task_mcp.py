@@ -310,11 +310,11 @@ class TaskMCP(FastMCP):
         self._wants_saved_finding = direct_path is None and _requests_saved_finding(question)
         self._containment = (direct_path is None and not self._wants_saved_finding
                              and _requests_repository_containment(question))
-        discovery = ("Cite matches. Leave unsupported facts unknown. " if self._containment
-                     else "List unknown paths once. Search gaps. ")
-        self._base_instructions = (
-            RETRY_GUIDANCE + discovery + "Respect budgets and explain contradictions. " + ANSWER_POLICY
-        )
+        answer = "Respect budgets and explain contradictions. " + ANSWER_POLICY
+        if self._containment:
+            self._base_instructions = "Cite matches. " + answer + " " + RETRY_GUIDANCE.rstrip()
+        else:
+            self._base_instructions = RETRY_GUIDANCE + "List unknown paths once. Search gaps. " + answer
         if self._may_publish:
             self._base_instructions += " " + PUBLICATION_POLICY
         super().__init__("Colony task", instructions=self._startup_instructions())
@@ -400,12 +400,14 @@ class TaskMCP(FastMCP):
         if self._containment:
             grounding = ("Cite a matching passage for a positive. "
                          "A repository-wide negative needs complete reads of every listed file.")
-            coverage = "Name unread or partial files when qualifying absence."
+            coverage = "Name denied, partial or unread files."
         else:
-            count_scope = ("Unselected adapters give no wire bound." if direct_path is not None or self._wants_saved_finding
-                           else "Match count fields to requested operations.")
-            grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
-                         f"{count_scope} Responses can follow failed sends.")
+            if direct_path is not None or self._wants_saved_finding:
+                grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
+                             "Unselected adapters give no wire bound. Responses can follow failed sends.")
+            else:
+                grounding = ("Read default definitions. Batch policy, caller, loop and requested adapter. "
+                             "Count only requested operations, including in saves.")
             coverage = "Batch unread paths for absence. Qualify gaps."
         read.__doc__ = read_template.format(
             clip="ranges clip",
@@ -528,7 +530,7 @@ class TaskMCP(FastMCP):
         return [t for t in tools if t.name != "publish" or can_publish]
 
     def _startup_instructions(self):
-        # Keep the route, batch cue and both retry rules in the native namespace preview.
+        # Put the first action for this route in the native namespace preview.
         lookup = "Use research when saved findings could help."
         if self.direct_path is not None:
             return "Read the requested path first. " + READ_ROUTING + self._base_instructions + " " + lookup
@@ -537,7 +539,7 @@ class TaskMCP(FastMCP):
                     + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "List files first. Batch before search when all fit. Any unread file leaves absence unknown."
+            lead = "List files. If they fit remaining units, batch all next. Any coverage gap leaves absence unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
@@ -550,7 +552,7 @@ class TaskMCP(FastMCP):
                     lead += " Publish new behavior."
             return lead + " " + self._base_instructions
         if self._availability_state == "present":
-            return "Read source first. List unknown paths. Batch wiring. Stop once grounded. " + self._base_instructions
+            return "Source first. List unknown paths. Batch wiring. Skip lookup if grounded. " + self._base_instructions
         return READ_ROUTING + lookup + " " + self._base_instructions
 
     async def run_stdio_async(self):
