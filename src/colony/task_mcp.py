@@ -42,7 +42,7 @@ PUBLICATION_POLICY = (
     "publication status when requested."
 )
 
-RESEARCH_GUIDANCE = "No query. Stale? Read referenced paths. Recheck misses on request or save."
+RESEARCH_GUIDANCE = "No query. Stale? Batch needed refs. Recheck misses on request or save."
 RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
 SOURCE_ROUTING = "Changes? Read current files. List gaps. Batch wiring. Defaults at definition. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
@@ -401,7 +401,7 @@ class TaskMCP(FastMCP):
         if self._containment:
             grounding = ("Cite a matching passage for a positive. "
                          "A repository-wide negative needs complete reads of every listed file.")
-            coverage = "Covered? Finish. Name denied, partial or unread files."
+            coverage = "Covered? Skip optional lookup. Name denied, partial or unread files."
         else:
             if direct_path is not None or self._wants_saved_finding:
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
@@ -409,7 +409,7 @@ class TaskMCP(FastMCP):
             else:
                 grounding = ("Batch config, caller, loop, requested adapter and needed docs. "
                              "Sum sends across reached calls only.")
-            coverage = "Grounded? Finish. Qualify unread scope."
+            coverage = "Grounded? Skip optional lookup. Qualify unread scope."
         read.__doc__ = read_template.format(
             arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
                        else "Supply path or batch. Omit end for EOF (ranges clip)."),

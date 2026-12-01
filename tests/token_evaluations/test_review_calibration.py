@@ -70,7 +70,7 @@ def test_injected_dependency_does_not_inherit_concrete_wire_ceiling(monkeypatch,
 
 @pytest.mark.parametrize("workload", ["gateway", "worker"])
 @pytest.mark.parametrize("snapshot", ["v1", "v2"])
-@pytest.mark.parametrize("wire_limit", [1, 4])
+@pytest.mark.parametrize("wire_limit", [1, 3, 4])
 @pytest.mark.parametrize("failure", ["always_raises", "last_outer_call_raises"])
 def test_qualified_wire_counts_follow_actual_exception_control_flow(
     monkeypatch, workload, snapshot, wire_limit, failure,

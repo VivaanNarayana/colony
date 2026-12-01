@@ -296,7 +296,7 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
             assert init.instructions.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition. Previously empty.')
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
             assert 'Use read(batch) alone within remaining units, one per path.' in description
-            assert 'Grounded? Finish. Qualify unread scope.' in description
+            assert 'Grounded? Skip optional lookup. Qualify unread scope.' in description
             listed = await session.call_tool('fixture_files', {})
             inventory = listed.content[0].text.splitlines()
             assert set(inventory) == files.keys()
@@ -387,7 +387,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
             """Supply path or batch. Omit end for EOF (ranges clip).
             Batch needed paths alone within the latest remaining budget, one unit each.
             Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound. Responses can follow failed sends.
-            Grounded? Finish. Qualify unread scope.
+            Grounded? Skip optional lookup. Qualify unread scope.
             Ordered. Keep path/start/end at next_offset.
             """
 
@@ -445,7 +445,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                 else:
                     assert tool == expected
             source_research = next(t for t in source_catalog.tools if t.name == 'research')
-            assert 'Stale? Read referenced paths.' in source_research.description
+            assert 'Stale? Batch needed refs.' in source_research.description
             guidance = 'No query. Use excerpts, read gaps by path. Recheck no match on request or save.'
             assert tools['research'].description.count(guidance) == 1
             assert set(tools['research'].inputSchema['properties']) == ({'max_context_tokens'} if adaptive else set())
@@ -580,12 +580,12 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
 def assert_read_scope(description, *, containment):
     if containment:
         assert 'Cite a matching passage for a positive. A repository-wide negative needs complete reads of every listed file.' in description
-        assert 'Covered? Finish. Name denied, partial or unread files.' in description
+        assert 'Covered? Skip optional lookup. Name denied, partial or unread files.' in description
         assert 'Batch config, caller, loop, requested adapter and needed docs.' not in description
     else:
         assert 'Batch config, caller, loop, requested adapter and needed docs.' in description
         assert 'Sum sends across reached calls only.' in description
-        assert 'Grounded? Finish. Qualify unread scope.' in description
+        assert 'Grounded? Skip optional lookup. Qualify unread scope.' in description
 
 
 def observed_source_server(bench_team, tmp_path, workload, task_id, *, populated=False):
@@ -1086,6 +1086,7 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert 'Changes? Read current files. List gaps. Batch wiring. Defaults at definition.' in (await session.initialize()).instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert catalog['research'].description.startswith('No query.') and 'publish' not in catalog
+            assert 'Grounded? Skip optional lookup.' in catalog['read'].description
             listed = await session.call_tool('fixture_files', {})
             paths = listed.content[0].text.splitlines()
             assert paths == sorted(files)
@@ -1784,7 +1785,7 @@ def test_first_source_batch_returns_all_listed_wiring(bench_team, tmp_path, adap
             assert preview.startswith('Changes? Read current files. List gaps. Batch wiring. Defaults at definition.')
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
             assert 'Batch config, caller, loop, requested adapter and needed docs.' in tools['read'].description
-            assert 'Stale? Read referenced paths.' in tools['research'].description
+            assert 'Stale? Batch needed refs.' in tools['research'].description
             listing = await session.call_tool('fixture_files', {})
             remaining = json.loads(listing.content[-1].text)['research_budget']['remaining']
             selected = [name for name in listing.content[0].text.splitlines() if name in paths]
@@ -1865,8 +1866,9 @@ def test_queue_send_count_follows_reached_submissions(bench_team, tmp_path, monk
     job = SimpleNamespace(id='job', queue='default', overrides={})
     retryable = SimpleNamespace(retryable=True)
     done = SimpleNamespace(retryable=False)
-    send = Mock(side_effect=[ConnectionError(), ConnectionError(), ConnectionError()] if outcome == 'escapes'
-                else [done] if outcome == 'first_success' else [ConnectionError(), retryable, done])
+    outcomes = {'escapes': [ConnectionError(), ConnectionError(), ConnectionError()],
+                'first_success': [done], 'recovers': [ConnectionError(), retryable, done], 'unselected': []}
+    send = Mock(side_effect=outcomes[outcome])
     submit = Mock(wraps=sys.modules['backend'].RetryingBackend(send).submit)
     if outcome == 'unselected':
         submit = Mock(return_value=done)  # The caller accepts an injected backend.
