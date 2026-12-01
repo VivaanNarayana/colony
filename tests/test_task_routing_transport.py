@@ -20,7 +20,7 @@ from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
-    "Default alone? Definition only. Else batch wiring. Memory was empty. Skip lookup unless asked or saved."
+    "Read default definitions alone. Batch wiring. Previously empty. Lookup on request/change."
 )
 
 
@@ -76,7 +76,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             lookup = "Use research when saved findings could help."
             leads = {
                 "empty": "Memory was empty. Use research() for the requested finding.",
-                "present": "Default alone? Definition only. Else batch wiring. Skip lookup if grounded.",
+                "present": "Read default definitions alone. Batch wiring. Skip lookup if grounded.",
                 "direct": f"Read the requested path first. {batch}",
                 "unknown": f"{batch} {lookup}", "disabled": f"{batch} {lookup}",
             }
@@ -118,7 +118,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     saved = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
                   content="Summarize the saved finding.", sources=[snapshot(repo, "settings.py")])
     assert Client(homes["a"]).push(saved)["stored"]
-    source = "Default alone? Definition only. Else batch wiring. Skip lookup if grounded."
+    source = "Read default definitions alone. Batch wiring. Skip lookup if grounded."
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),

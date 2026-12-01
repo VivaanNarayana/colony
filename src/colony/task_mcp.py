@@ -47,7 +47,7 @@ PUBLICATION_POLICY = (
 RESEARCH_GUIDANCE = (
     "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
 )
-SOURCE_ROUTING = "Default alone? Definition only. Else batch wiring. "
+SOURCE_ROUTING = "Read default definitions alone. Batch wiring. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
@@ -548,7 +548,7 @@ class TaskMCP(FastMCP):
             if self._wants_saved_finding:
                 lead = "Memory was empty. Use research() for the requested finding."
             else:
-                lead = SOURCE_ROUTING + "Memory was empty. Skip lookup unless asked or saved."
+                lead = SOURCE_ROUTING + "Previously empty. Lookup on request/change."
                 if self._may_publish:
                     lead += " Publish new behavior."
             return lead + " " + self._base_instructions
