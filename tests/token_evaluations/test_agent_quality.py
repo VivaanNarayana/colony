@@ -231,8 +231,8 @@ def test_unanimous_approval_cannot_override_changed_native_subject(run, corrupti
         report(root, root / "bound.json", root / "refused.json")
 
 
-def test_independent_responses_combine_without_rewriting_or_launching(tmp_path, monkeypatch):
-    root = packet(tmp_path)
+def test_independent_responses_combine_without_rewriting_or_launching(evaluation_tmp_path, monkeypatch):
+    root = packet(evaluation_tmp_path)
     refresh_reviews(root)
     submission = json.loads((root / "review.json").read_text())
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("No launch"))

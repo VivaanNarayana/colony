@@ -188,8 +188,8 @@ def test_equivalent_cached_and_repository_evidence_get_same_review_subject(run):
         assert row["review_policy"] == review_policy()
 
 
-def test_review_cli_commands_never_launch_and_preserve_originals(tmp_path, monkeypatch):
-    root = packet(tmp_path)
+def test_review_cli_commands_never_launch_and_preserve_originals(evaluation_tmp_path, monkeypatch):
+    root = packet(evaluation_tmp_path)
     refresh_reviews(root)
     originals = {path.name: path.read_bytes() for path in root.iterdir()}
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: pytest.fail("No subprocess during offline review"))

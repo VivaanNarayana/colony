@@ -577,16 +577,18 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
     asyncio.run(exercise())
 
 
-def assert_read_scope(description, *, containment, writable=False):
-    if containment:
+def assert_read_scope(description, task_id, *, writable=False):
+    if task_id == 'miss':
         assert 'Cite a matching passage for a positive. A repository-wide negative needs complete reads of every listed file.' in description
         assert 'Full inventory read? Answer from files. Name denied, partial or unread files.' in description
         assert 'Plain default? Read its definition. Batch config, caller and invoking loop.' not in description
-    elif 'selected adapter together.' in description:
-        assert 'Trace the first call to return or raise. Count only reached calls.' in description
     else:
-        assert 'Plain default? Read its definition. Batch config, caller and invoking loop.' in description
-        assert 'Count at the requested interface. Inner limits need selected wiring. Uncaught errors end the caller loop.' in description
+        if task_id == 'insufficient':
+            assert 'Batch definition, entry point, invoking loop and selected adapter together.' in description
+            assert 'Trace the first call to return or raise. Count only reached calls.' in description
+        else:
+            assert 'Plain default? Read its definition. Batch config, caller and invoking loop.' in description
+            assert 'Count at the requested interface. Inner limits need selected wiring. Uncaught errors end the caller loop.' in description
         expected = ('Publish new behavior before answering. Qualify unread scope.' if writable else
                     'Sources sufficient? Answer without a memory cross-check. Qualify unread scope.')
         assert expected in description
@@ -657,7 +659,7 @@ def test_real_client_source_evidence_through_observed_adapter(bench_team, worklo
                 assert 'Attempts = first try + retries.' in preview
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
-            assert_read_scope(description, containment=task_id == 'miss', writable=task_id == 'cold_learning')
+            assert_read_scope(description, task_id, writable=task_id == 'cold_learning')
             assert tools['research'].description.startswith(
                 'No query.' if populated else 'Previously empty.')
             listed = await session.call_tool('fixture_files', {})
@@ -754,7 +756,7 @@ def test_real_client_reuse_binding_and_absence_coverage(bench_team, tmp_path, wo
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
             catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert_read_scope(catalog['read'].description, containment=task_id == 'miss', writable=task_id == 'cold_learning')
+            assert_read_scope(catalog['read'].description, task_id, writable=task_id == 'cold_learning')
             if workload == 'worker':
                 await lookup_miss(session)
             listing = await session.call_tool('fixture_files', {})
@@ -820,7 +822,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             before = {t.name: t for t in (await session.list_tools()).tools}
             assert before['research'].description == stop and 'publish' not in before
             assert 'query' not in before['research'].inputSchema.get('properties', {})
-            assert_read_scope(before['read'].description, containment=task_id == 'miss', writable=task_id == 'cold_learning')
+            assert_read_scope(before['read'].description, task_id, writable=task_id == 'cold_learning')
             listing = await session.call_tool('fixture_files', {})
             assert listing.content[0].text.splitlines() == sorted(files)
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
@@ -972,7 +974,7 @@ def test_read_exposes_concrete_selection(bench_team, tmp_path, workload, wiring_
             init = await session.initialize()
             assert 'Wire counts require request and binding.' in init.instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
-            assert_read_scope(catalog['read'].description, containment=False)
+            assert_read_scope(catalog['read'].description, 'stale')
             result = await session.call_tool('read', {'batch': [{'path': p} for p in
                                              (wiring_path, caller_path, impl_path)]})
             binding, caller, implementation = json.loads(result.content[0].text)['results']
@@ -1533,7 +1535,7 @@ def test_caller_unit_and_unbound_implementation(bench_team, tmp_path, workload, 
             assert 'Wire counts require request and binding.' in preview
             assert 'Escaping exceptions stop repeats. Attempts = first try + retries.' in preview
             read = next(t for t in (await session.list_tools()).tools if t.name == 'read')
-            assert_read_scope(read.description, containment=False, writable=task == 'cold_learning')
+            assert_read_scope(read.description, task, writable=task == 'cold_learning')
             listed = await session.call_tool('fixture_files', {})
             assert set(ordered) <= set(listed.content[0].text.splitlines())
             response = await session.call_tool('read', {'batch': [{'path': p} for p in ordered]})
@@ -1542,7 +1544,7 @@ def test_caller_unit_and_unbound_implementation(bench_team, tmp_path, workload, 
             assert all(p['complete_file'] and p['evidence_ref'] for p in pages)
             assert len({p['evidence_ref'] for p in pages}) == len(ordered)
             evidence = {p['path']: p['content'] for p in pages}
-            for path, marker in zip(paths, markers):
+            for path, marker in zip(paths, markers, strict=True):
                 if path in evidence:
                     assert marker in evidence[path]
             assert 'Retrying' not in evidence[paths[1]]
@@ -1598,7 +1600,7 @@ def test_last_listed_file_can_contain_the_only_match(bench_team, tmp_path, workl
             preview = (await session.initialize()).instructions[:247]
             assert preview.startswith('Chain listing to read(batch) before search.')
             catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert_read_scope(catalog['read'].description, containment=True)
+            assert_read_scope(catalog['read'].description, 'miss')
             if search_order == 'before-list':
                 miss = await session.call_tool('fixture_search', {'query': 'emergency stop'})
                 assert len(miss.content) == 1 and json.loads(miss.content[0].text)['research_budget']['remaining'] == 5
@@ -1715,7 +1717,7 @@ def test_populated_queue_absence_uses_remaining_batch(bench_team, tmp_path, part
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             assert (await session.initialize()).instructions.startswith('Chain listing to read(batch) before search.')
             catalog = {t.name: t for t in (await session.list_tools()).tools}
-            assert_read_scope(catalog['read'].description, containment=True)
+            assert_read_scope(catalog['read'].description, 'miss')
             inventory = await session.call_tool('fixture_files', {})
             paths = inventory.content[0].text.splitlines()
             assert paths == sorted(files)
@@ -1755,7 +1757,7 @@ def test_changed_queue_reads_policy_caller_and_loop_in_one_batch(bench_team, tmp
             assert preview.startswith('Read changes. List gaps. Batch caller + loop. Read listed defaults.')
             assert ('Previously empty.' in preview) == (not populated)
             catalog = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert_read_scope(catalog['read'].description, containment=False)
+            assert_read_scope(catalog['read'].description, 'stale')
             listing = await session.call_tool('fixture_files', {})
             assert set(paths) <= set(listing.content[0].text.splitlines())
             reply = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})

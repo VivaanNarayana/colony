@@ -4,13 +4,17 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from itertools import permutations
 from pathlib import Path
 from unittest.mock import Mock
 
+import anyio
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.memory import create_client_server_memory_streams
+from pydantic_core import to_json
 from test_compact_delivery import publish
 from test_compact_delivery import transport as transport
 from test_integration import running_team as running_team
@@ -68,9 +72,12 @@ def test_recall_hint_uses_deduplicated_bound_evidence():
     ("from policy import pick\nfrom other import load\ndef caller():\n    v = load()\n    return pick(v)",
      ["policy.py", "other.py"], None),
     ("from policy import pick\ndef caller():\n    return impl()", ["policy.py"], None),
-    ("from " + "Ã©" * 60 + " import pick\ndef caller():\n    return pick()", ["Ã©" * 60 + ".py"], None),
 ])
 def test_recall_suggests_one_validated_called_dependency(source, targets, expected):
+    assert_recall_suggestion(source, targets, expected)
+
+
+def assert_recall_suggestion(source, targets, expected):
     refs = ["entry.py", *targets]
     raw = {"hit": True, "status": "validated", "match_kind": "answer", "content": "Saved rule.",
            "provenance": SAVED_ANSWER_PROVENANCE, "checks": [{"ref": r, "result": "validated"} for r in refs],
@@ -85,6 +92,17 @@ def test_recall_suggests_one_validated_called_dependency(source, targets, expect
             check["result"] = "validated"
     else:
         assert "suggested_read" not in result
+
+
+@pytest.mark.parametrize("expected_bytes", [128, 129])
+def test_recall_hint_respects_serialized_byte_limit(expected_bytes):
+    # One ASCII character changes the wire size by one byte. The module name
+    # is a valid multibyte Python identifier on both sides of the limit.
+    module = "é" * 47 + "a" * (expected_bytes - 127)
+    target = module + ".py"
+    source = f"from {module} import pick\ndef caller():\n    return pick()"
+    assert len(to_json({"suggested_read": {"path": target}})) == expected_bytes
+    assert_recall_suggestion(source, [target], target if expected_bytes == 128 else None)
 
 
 @pytest.mark.parametrize("checks", [None, "validated", [{"ref": "policy.py", "result": "unverified"}]])
@@ -520,10 +538,28 @@ def test_task_recall_preserves_other_answer_provenance(transport, monkeypatch, p
     spans = [] if text is None else [{"ref": trail.sources[0].ref, "line": 1, "text": text}]
     serve_citations(store, monkeypatch, match_kind="answer", content=trail.content, evidence=spans,
                     provenance=provenance, recommendation="Check deployment scope", memory_warning="Disputed")
-    task = TaskMCP(Workflow(client, "team", repo), trail.question)
-    block, = asyncio.run(task.call_tool("research", {}))
-    raw, = responses
-    assert json.loads(block.text) == raw
+    renderer = Mock(wraps=_render_unbudgeted_lookup)
+    monkeypatch.setattr("colony.task_mcp._render_unbudgeted_lookup", renderer)
+    task = TaskMCP(Workflow(client, "team", repo), "Recall the saved finding about the configured values.")
+
+    async def check():
+        async with create_client_server_memory_streams() as (client_streams, server_streams):
+            monkeypatch.setattr("colony.task_mcp.stdio_server", lambda: nullcontext(server_streams))
+            async with anyio.create_task_group() as group:
+                group.start_soon(task.run_stdio_async)
+                async with ClientSession(*client_streams) as session:
+                    assert (await session.initialize()).instructions.startswith("Call research() first.")
+                    reply = await session.call_tool("research", {})
+                    assert not reply.isError
+                    block, = reply.content
+                    raw, = responses
+                    renderer.assert_called_once()
+                    assert renderer.call_args.kwargs["recall_first"] is True
+                    assert raw["hit"] and raw["provenance"] == provenance
+                    assert json.loads(block.text) == raw
+                group.cancel_scope.cancel()
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("fields,valid", [

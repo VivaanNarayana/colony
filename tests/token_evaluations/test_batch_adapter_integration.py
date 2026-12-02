@@ -46,7 +46,7 @@ def identity(tmp_path):
 
 
 @pytest.fixture
-def batch_server(identity, monkeypatch):
+def batch_server(identity, monkeypatch, pytestconfig):
     servers = []
     client, repo, _ = identity
     monkeypatch.setattr('scripts.token_evaluation.task_adapter.Client', lambda home: client)
@@ -55,8 +55,11 @@ def batch_server(identity, monkeypatch):
                                ['settings.py', 'README.md'], kwargs.pop('max_calls', 6), **kwargs)
         servers.append(server)
         read = next(t for t in asyncio.run(server.list_tools()) if t.name == 'read')
-        if 'batch' not in read.inputSchema['properties']:
-            pytest.skip('Run this integration suite again with the merged batch-capable target on PYTHONPATH')
+        has_batch = 'batch' in read.inputSchema['properties']
+        if pytestconfig.getoption('--legacy-batch-target'):
+            assert not has_batch, "The declared legacy target advertises batch reads"
+            pytest.skip("Batch transport is unavailable on the explicitly selected legacy target")
+        assert has_batch, "The batch-capable target must advertise read(batch)"
         return server
     yield create
     for server in servers:

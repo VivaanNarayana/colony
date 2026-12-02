@@ -13,7 +13,7 @@ import colony
 
 
 @pytest.fixture
-def prepared_native_control(evaluator, tmp_path):
+def prepared_native_control(evaluator, evaluation_tmp_path):
     protocol = evaluator.module("protocol")
     runner = evaluator.module("runner")
     workload = copy.deepcopy(evaluator.catalog["workloads"][0])
@@ -59,12 +59,12 @@ def prepared_native_control(evaluator, tmp_path):
         elif corruption == "wrong_collector":
             name = next(iter(value["collector"]["files"]))
             value["collector"]["files"][name] = "0" * 64
-        source = tmp_path / "manifest.json"
+        source = evaluation_tmp_path / "manifest.json"
         source.write_text(json.dumps(value), encoding="utf-8")
-        output = tmp_path / "run"
+        output = evaluation_tmp_path / "run"
         runner.prepare(source, output)
         run = json.loads((output / "run.json").read_text(encoding="utf-8"))
-        authorization = tmp_path / "offline-authorization-control.json"
+        authorization = evaluation_tmp_path / "offline-authorization-control.json"
         authorization.write_text(json.dumps({
             "protocol_sha256": run["protocol_sha256"], "revision": value["target"]["revision"],
             "model": value["client"]["model"], "limits": value["limits"],

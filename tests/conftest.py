@@ -1,4 +1,7 @@
+import os
+import tempfile
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -6,6 +9,33 @@ from fastapi.testclient import TestClient
 from colony.models import Grant, Scope
 from colony.security import generate_keys, issue, token
 from colony.server import create_app
+
+
+def pytest_addoption(parser):
+    parser.addoption("--legacy-batch-target", action="store_true",
+                     help="Expect the installed evaluation target to expose single-file reads only.")
+
+
+@pytest.fixture(scope="session")
+def evaluation_tmp_root(tmp_path_factory):
+    base = tmp_path_factory.getbasetemp()
+    if os.name != "nt" or base.drive.lower() == "d:":
+        yield base
+    else:
+        if not Path("D:/").is_dir():
+            pytest.skip("Evaluation output requires a D: volume on Windows")
+        with tempfile.TemporaryDirectory(prefix="colony-pytest-", dir="D:/") as scratch:
+            yield Path(scratch)
+
+
+@pytest.fixture
+def evaluation_tmp_path(tmp_path, evaluation_tmp_root):
+    if tmp_path.parent == evaluation_tmp_root:
+        return tmp_path
+    # pytest assigns a unique basename to each test, including parameterized cases.
+    directory = evaluation_tmp_root / tmp_path.name
+    directory.mkdir()
+    return directory
 
 
 @pytest.fixture

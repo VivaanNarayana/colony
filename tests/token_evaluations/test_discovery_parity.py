@@ -13,12 +13,12 @@ from colony.security import issue
 from scripts.token_evaluation.runtime import environment
 
 
-def test_task_and_no_colony_discovery_have_identical_contract_and_accounting(identity, tmp_path):
+def test_task_and_no_colony_discovery_have_identical_contract_and_accounting(identity, evaluation_tmp_path):
     client, repo, _ = identity
     grant = client.keyfile.grant.model_copy(update={
         'scopes': [Scope(namespace='bench', pull=True, push=True)]})
     (client.home / 'identity.json').write_bytes(issue(
-        tmp_path / 'admin/issuer.pem', grant).model_dump_json().encode())
+        evaluation_tmp_path / 'admin/issuer.pem', grant).model_dump_json().encode())
     (repo / 'alpha.py').write_text('VALUE = 7\nvalue = 8\n', encoding='utf-8')
     (repo / 'notes.txt').write_text('VALUE = 9', encoding='utf-8')
     (repo / 'AGENTS.md').write_text('VALUE = private', encoding='utf-8')
@@ -29,7 +29,7 @@ def test_task_and_no_colony_discovery_have_identical_contract_and_accounting(ide
                  '--repo', str(repo), '--question', 'Explain the source'] if task else
                 ['-I', str(scripts / 'research.py'), '--root', str(repo)])
         args += ['--max-calls', '6', '--files', '["alpha.py", "notes.txt"]']
-        params = StdioServerParameters(command=sys.executable, args=args, env=environment(tmp_path))
+        params = StdioServerParameters(command=sys.executable, args=args, env=environment(evaluation_tmp_path))
         async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
             await session.initialize()
             tools = {t.name: t.model_dump() for t in (await session.list_tools()).tools

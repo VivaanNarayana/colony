@@ -89,25 +89,25 @@ def test_main_uses_own_python_flags_and_homes_without_changing_shared_policy(tmp
     assert arm_protocol(value, 'colony') is value
 
 
-def test_template_defaults_to_three_groups_and_requires_explicit_main(tmp_path, monkeypatch):
+def test_template_defaults_to_three_groups_and_requires_explicit_main(evaluation_tmp_path, monkeypatch):
     catalog = Path(__file__).parent / 'fixtures/catalog.json'
-    client = tmp_path / 'client.exe'
+    client = evaluation_tmp_path / 'client.exe'
     client.write_bytes(b'local-only-metadata')
     args = cli.parser().parse_args(['template', '--catalog', str(catalog),
         '--adapter', 'ordinary', '--main-adapter', 'ordinary', '--target-python', 'candidate', '--target-repo', 'repo', '--revision', 'candidate',
         '--main-target-python', 'main-python', '--main-target-repo', 'repo', '--main-revision', 'main',
         '--client', str(client), '--model', 'gpt-6-luna', '--track', 'natural',
-        '--output', str(tmp_path / 'protocol.json')])
+        '--output', str(evaluation_tmp_path / 'protocol.json')])
     pins = []
     def target(python, repo, revision, *flags):
         pins.append((python, revision))
-        return {'python': str(tmp_path / python), 'revision': ('a' if revision == 'candidate' else 'b') * 40,
+        return {'python': str(evaluation_tmp_path / python), 'revision': ('a' if revision == 'candidate' else 'b') * 40,
                 'runtime_hashes': {'colony/a.py': 'c' * 64},
                 'mcp_args': flags[0], 'setup_args': flags[1], 'server_args': flags[2]}
     monkeypatch.setattr(cli, '_target', target)
     monkeypatch.setattr(cli.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout='metadata-only'))
     assert cli.template(args)['native_sessions_started'] == 0
-    frozen = json.loads((tmp_path / 'protocol.json').read_text())
+    frozen = json.loads((evaluation_tmp_path / 'protocol.json').read_text())
     assert frozen['limits']['max_attempts'] == 42
     assert evaluation_arms(frozen) == ('no_colony', 'main', 'colony')
     assert pins == [('candidate', 'candidate'), ('main-python', 'main')]
