@@ -173,6 +173,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     ("how requests behave if the timeout expires", True),
     ("the if statement", True),
     ("Python if statements", True),
+    ("Python if statements in request handlers", True),
+    ("Python if statements in request handlers if the files disagree", False),
     ("Python if statements if the files disagree", False),
     ("the timeout if statements in the logs conflict", False),
     ("what happens only if the source check fails", False),
@@ -190,6 +192,8 @@ def test_trailing_recall_condition(topic, recall_first):
     (False, "Recall the saved finding."),
     (True, "Recall the saved finding about what happens if the timeout expires."),
     (True, "Recall the saved finding about Python if statements."),
+    (True, "Recall the saved finding about Python if statements in request handlers."),
+    (True, "Recall the saved finding, then read settings.py before looking up the current default."),
 ])
 def test_conditional_recall_preserves_source_wire_guidance(running_team, populated, topic):
     _, homes, repo, _ = running_team
@@ -198,7 +202,7 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
                         content="Settings define the timeout.", sources=[snapshot(repo, "settings.py")])
         assert Client(homes["a"]).push(finding)["stored"]
 
-    async def opening(question, *, lookup=False, read_first=False):
+    async def opening(question, *, lookup=False, read_first=False, read_after=False):
         params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
             "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
             "--ns", "team", "--question", question, "--read-only"])
@@ -213,6 +217,9 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
                 assert not hit.isError
                 if not read_first:
                     assert json.loads(hit.content[0].text)["id"] == finding.id
+            if read_after:
+                page = await session.call_tool("read", {"path": "settings.py"})
+                assert json.loads(page.content[0].text)["complete_file"]
             return instructions, catalog
 
     async def check():
@@ -221,7 +228,7 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
         assert await opening("Recall the saved finding about the timeout if settings.py is inconclusive.") == ordinary
         if populated:
             explicit = await opening("Recall the saved finding.")
-            assert await opening(topic, lookup=True) == explicit
+            assert await opening(topic, lookup=True, read_after=", then read" in topic) == explicit
             conditional = "Once we've read settings.py, recall the saved finding about the timeout."
             assert await opening(conditional, read_first=True, lookup=True) == ordinary
 

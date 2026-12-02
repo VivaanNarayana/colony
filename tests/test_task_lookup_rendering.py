@@ -889,7 +889,11 @@ def test_git_over_budget_complete_hint_preserves_explicit_excerpt(
     )
 
     assert len(responses) == 1 and result["hit"] and result["git"]["compatibility"] == "matched"
-    assert result["evidence"] == [peer_span, excerpt]
+    target_spans = [excerpt]
+    if excerpt_line != 1:
+        prefix = {**full, "complete_file": False}
+        target_spans.insert(1 if ordering == "complete-in-reads" else 0, prefix)
+    assert result["evidence"] == [peer_span, *target_spans]
     assert result["complete_files"] == [peer.ref] and result["evidence_scope"] == "partial"
     assert "current_repository_reads" not in result
 
@@ -1359,20 +1363,27 @@ def test_whole_file_prefix_spends_budget_at_its_own_position(
 
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
-@pytest.mark.parametrize("line_length,width,keep", [(100, 100, True), (100, 102, False), (301, 301, False)],
-                         ids=["disjoint", "overlaps-line-two", "over-budget"])
-def test_whole_file_disjoint_prefix_after_explicit_excerpt(transport, monkeypatch, mixed, line_length, width, keep):
+@pytest.mark.parametrize("remaining,line_length,width,last_length,keep", [
+    (300, 100, 100, 2000, True), (699, 100, 100, 2000, True),
+    (700, 100, 100, 2000, True), (800, 100, 100, 2000, True),
+    (800, 100, 100, 800, False), (300, 100, 102, 2000, False),
+    (300, 301, 301, 2000, False),
+], ids=["disjoint", "below-selected", "equal-selected", "above-selected",
+        "explicit-still-fits", "overlaps-line-two", "over-budget"])
+def test_whole_file_disjoint_prefix_after_explicit_excerpt(
+    transport, monkeypatch, mixed, remaining, line_length, width, last_length, keep,
+):
     from colony import git_client
 
     client, repo, store, responses = transport
-    prefix, fact, oversized = "a" * line_length, "b" * 700, "c" * 2000
-    files = ["B" * 16000, "C" * 7000, "\n".join([prefix, fact, oversized, "x" * 14000])]
+    prefix, fact, last = "a" * line_length, "b" * 700, "c" * last_length
+    files = ["B" * 16000, "C" * (7300 - remaining), "\n".join([prefix, fact, last, "x" * 14000])]
     trail = publish(client, repo, git=True, file_texts=files)
     b, c, target = trail.sources
     peers = [dict(ref=s.ref, line=1, text=t, complete_file=True) for s, t in zip((b, c), files[:2], strict=True)]
     marker = dict(ref=target.ref, line=1, text="?" * width, complete_file=True)
     excerpts = [dict(ref=target.ref, line=line, text=text, complete_file=False)
-                for line, text in [(2, fact), (3, oversized)]]
+                for line, text in [(2, fact), (3, last)]]
     serve_citations(store, monkeypatch, evidence=[*peers, marker, *([] if mixed else excerpts)],
                     current_repository_reads=[_wire_read(s, target) for s in excerpts] if mixed else [],
                     evidence_scope="cited_files")
@@ -1380,7 +1391,10 @@ def test_whole_file_disjoint_prefix_after_explicit_excerpt(transport, monkeypatc
     monkeypatch.setattr(git_client, "_source_lines", loads)
     result = client.ask(trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True)
     fallback = dict(ref=target.ref, line=1, text=prefix, complete_file=False)
-    assert result["evidence"] == [*peers, *([fallback] if keep else []), excerpts[0]]
+    expected = [*peers, *([fallback] if keep else []), excerpts[0]]
+    if last_length <= remaining:
+        expected.append(excerpts[1])
+    assert result["evidence"] == expected
     assert result["complete_files"] == [b.ref, c.ref] and result["evidence_scope"] == "partial"
     assert [call.args[1].ref for call in loads.call_args_list] == [b.ref, c.ref, target.ref]
     assert len(responses) == 1 and "current_repository_reads" not in result

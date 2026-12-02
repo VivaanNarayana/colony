@@ -127,7 +127,7 @@ def _overlaps(occupied, ref, start, end):
     return any(r == ref and start <= last and end >= first for r, first, last in occupied)
 
 
-def _verified_hint_text(repo, source, starts, whole_file_limit, explicit_bounds, options):
+def _verified_hint_text(repo, source, starts, whole_file_limit, options):
     # Read a source once and retain only text that could be delivered.
     lines = _source_lines(repo, source, **options)
     if lines is None:
@@ -141,15 +141,13 @@ def _verified_hint_text(repo, source, starts, whole_file_limit, explicit_bounds,
                 break
         offset += len(line) + 1
     whole = file_text if whole_file_limit is not None and len(file_text) <= whole_file_limit else None
-    excerpts = (tails[line][:length] for line, length in explicit_bounds if line in tails)
-    shortest = min((len(text) for text in excerpts if text.strip()), default=None)
-    return whole, tails, shortest, len(file_text)
+    return whole, tails, len(file_text)
 
 
 def _fitting_read(hint, verified, budget):
     if verified is None:
         return None
-    whole, tails, shortest, file_length = verified
+    whole, tails, file_length = verified
     if hint.line not in tails:
         # A verified zero-byte file has no line to slice. Only its marker can cite it.
         if file_length == 0 and hint.kind != "excerpt":
@@ -164,8 +162,6 @@ def _fitting_read(hint, verified, budget):
     if hint.kind == "whole" or len(excerpt) > budget:
         return None
     if hint.kind == "prefix":
-        if shortest is not None and shortest <= budget:
-            return None
         # The local slice must reach EOF. A blank tail cut at the excerpt limit
         # looks identical to a whole blank file until compared with its full length.
         if len(excerpt) == file_length and not excerpt.strip():
@@ -175,11 +171,26 @@ def _fitting_read(hint, verified, budget):
     return hint.line, excerpt, False
 
 
+def _has_available_excerpt(excerpts, verified, budget, used, occupied):
+    for hint in excerpts:
+        if hint.slot in used:
+            continue
+        read = _fitting_read(hint, verified, budget)
+        if read is not None:
+            start, text, _ = read
+            if text.strip() and not _overlaps(occupied, hint.slot[0], start, start + text.count("\n")):
+                return True
+    return False
+
+
 def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
     candidates = hints.candidates(whole_files)
-    starts = {}
+    starts, explicit = {}, {}
     for hint in candidates:
-        starts.setdefault(hint.slot[0], set()).add(hint.line)
+        ref = hint.slot[0]
+        starts.setdefault(ref, set()).add(hint.line)
+        if whole_files and hint.kind == "excerpt":
+            explicit.setdefault(ref, []).append(hint)
 
     verified, used, occupied, selected = {}, set(), [], []
     complete_refs = set()
@@ -188,6 +199,7 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
     # delivery slots. A blank may fill a spare slot after all usable reads.
     for _ in range(limit):
         first_blank = None
+        defer_prefix = {}
         for hint in candidates:
             ref = hint.slot[0]
             if hint.slot in used or ref in complete_refs:
@@ -196,7 +208,7 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
                 marked = whole_files and ref in hints.marker_positions
                 verified[ref] = _verified_hint_text(
                     repo, by_ref[ref], starts[ref], min(16000, budget) if marked else None,
-                    hints.excerpts.get(ref, ()) if marked else (), options,
+                    options,
                 )
             read = _fitting_read(hint, verified[ref], budget)
             if read is None:
@@ -205,6 +217,12 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
             end = start + text.count("\n")
             if _overlaps(occupied, ref, start, end):
                 continue
+            if whole_files and hint.kind == "prefix":
+                if ref not in defer_prefix:
+                    defer_prefix[ref] = _has_available_excerpt(explicit.get(ref, ()), verified[ref],
+                                                               budget, used, occupied)
+                if defer_prefix[ref]:
+                    continue
             if text.strip() or (whole_files and complete):
                 break
             if first_blank is None or (complete and not first_blank[-1]):

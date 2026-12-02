@@ -105,6 +105,8 @@ _RECALL_TAIL = re.compile(
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless)"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
+    r"(?:\s+(?:in|inside|within|for)\s+(?:(?:the|a|an)\s+)?"
+    r"(?:(?!if\b|unless\b|only\b|and\b)[\w’….-]+\s+){0,2}(?:[\w’-]+s|…))?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
     r"|(?P<condition>(?<!\S)(?:if|unless)(?=\s)|,\s*(?:if|unless|when)\b)",
@@ -159,25 +161,29 @@ def _requests_repository_containment(question: str) -> bool:
     return False
 
 
-def _recall_has_prerequisite(tail: str) -> bool:
-    for marker in _RECALL_TAIL.finditer(tail):
-        if marker.lastgroup != "topic":
-            return marker.lastgroup == "condition"
-    return False
+def _unconditional_recall(sentence):
+    match = _RECALL_REQUEST.search(sentence)
+    if not match or _RECALL_CONDITION.search(sentence, 0, match.start()):
+        return False
+    # Stop at the next command. A prerequisite inside that command governs
+    # its own action, while "recall ... after reading" still governs recall.
+    end = len(sentence)
+    for marker in _RECALL_TAIL.finditer(sentence, match.end()):
+        if marker.lastgroup == "condition":
+            return False
+        if marker.lastgroup == "action":
+            end = marker.start()
+            break
+    return not _FILE_FIRST.search(sentence, 0, end)
 
 
 def _requests_saved_finding(question: str) -> bool:
     prose = _question_prose(question)
-    if _FILE_FIRST.search(prose):
-        return False
-    # Conditional instructions and examples do not request an unconditional first lookup.
-    sentences = re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose)
-    for sentence in sentences:
-        match = _RECALL_REQUEST.search(sentence)
-        if not match or _RECALL_CONDITION.search(sentence, 0, match.start()):
-            continue
-        if not _recall_has_prerequisite(sentence[match.end():]):
+    for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
+        if _unconditional_recall(sentence):
             return True
+        if _FILE_FIRST.search(sentence):
+            return False
     return False
 
 
