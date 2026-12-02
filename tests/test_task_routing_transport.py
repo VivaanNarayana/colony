@@ -127,6 +127,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("For this task, unless the files settle it, recall the saved finding.", source),
         ("Please, when the source check fails, recall the saved finding.", source),
         ("Consider this, for example, recall the saved finding.", source),
+        ("Recall the saved finding about the timeout only if settings.py is inconclusive.", source),
+        ("Trace the timeout, for example by checking settings.py, and report the saved finding.", recall),
         ("Please, recall the saved finding.", recall),
         ("Check if the timeout changed. Include the ID of the saved finding.", recall),
         ("If needed, inspect the settings; recall the saved finding.", recall),
@@ -161,7 +163,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
 def test_conditional_recall_preserves_source_wire_guidance(running_team, populated):
     _, homes, repo, _ = running_team
     if populated:
-        finding = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
+        finding = Trail(id="a" * 32, namespace="team", question="Please, recall the saved finding.",
                         content="Settings define the timeout.", sources=[snapshot(repo, "settings.py")])
         assert Client(homes["a"]).push(finding)["stored"]
 
@@ -173,7 +175,7 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
             instructions = (await session.initialize()).instructions
             catalog = (await session.list_tools()).model_dump_json()
             if lookup:
-                hit = await session.call_tool("research", {"query": "What sets the timeout?"})
+                hit = await session.call_tool("research", {})
                 assert json.loads(hit.content[0].text)["id"] == finding.id
             return instructions, catalog
 

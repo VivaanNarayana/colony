@@ -96,7 +96,7 @@ _RECALL_REQUEST = re.compile(
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
-_RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when|for example)\b", re.IGNORECASE)
+_RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when)\b|^\s*for example\b|,\s*for example\s*$", re.IGNORECASE)
 _FILE_FIRST = re.compile(
     r"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?(?:read|check|inspect|open)(?:ing)?\b"
     r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
@@ -150,7 +150,9 @@ def _requests_saved_finding(question: str) -> bool:
     sentences = re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose)
     for sentence in sentences:
         match = _RECALL_REQUEST.search(sentence)
-        if match and not _RECALL_CONDITION.search(sentence, 0, match.start()):
+        if not match or _RECALL_CONDITION.search(sentence, 0, match.start()):
+            continue
+        if not re.search(r"\bonly if\b|,\s*(?:if|unless|when)\b", sentence[match.end():], re.IGNORECASE):
             return True
     return False
 
