@@ -16,7 +16,7 @@ from test_integration import running_team as running_team
 from colony.client import Client
 from colony.models import Scope, Trail
 from colony.security import issue
-from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
+from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE, _requests_saved_finding
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
@@ -159,11 +159,30 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("topic,recall_first", [
+    ("the timeout if settings.py is inconclusive", False),
+    ("the timeout if `settings.py` is inconclusive", False),
+    ("the timeout if the config and docs disagree", False),
+    ("the timeout unless the source settles it", False),
+    ("what happens if the timeout expires", True),
+    ("how requests behave if the timeout expires", True),
+    ("the if statement", True),
+    ("what happens only if the source check fails", False),
+    ("what to do if the files disagree", True),
+    ("what happens if the timeout expires if the files disagree", False),
+    ("the timeout and check if settings.py changed", True),
+    ('the phrase "only if the source fails"', True),
+])
+def test_trailing_recall_condition(topic, recall_first):
+    assert _requests_saved_finding(f"Recall the saved finding about {topic}.") is recall_first
+
+
 @pytest.mark.parametrize("populated", [False, True])
 def test_conditional_recall_preserves_source_wire_guidance(running_team, populated):
     _, homes, repo, _ = running_team
+    topic = "Recall the saved finding about what happens if the timeout expires."
     if populated:
-        finding = Trail(id="a" * 32, namespace="team", question="Please, recall the saved finding.",
+        finding = Trail(id="a" * 32, namespace="team", question=topic,
                         content="Settings define the timeout.", sources=[snapshot(repo, "settings.py")])
         assert Client(homes["a"]).push(finding)["stored"]
 
@@ -182,9 +201,10 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
     async def check():
         ordinary = await opening("Check the source.")
         assert await opening("Please, if the source check fails, recall the saved finding.") == ordinary
+        assert await opening("Recall the saved finding about the timeout if settings.py is inconclusive.") == ordinary
         if populated:
             explicit = await opening("Recall the saved finding.")
-            assert await opening("Please, recall the saved finding.", lookup=True) == explicit
+            assert await opening(topic, lookup=True) == explicit
 
     asyncio.run(check())
 

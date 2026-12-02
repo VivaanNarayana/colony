@@ -97,6 +97,19 @@ _RECALL_REQUEST = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when)\b|^\s*for example\b|,\s*for example\s*$", re.IGNORECASE)
+# Scan the recall clause in order. A topic can itself contain a conditional,
+# and a coordinated command owns its own conditions.
+_RECALL_TAIL = re.compile(
+    r"(?P<action>\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
+    r"(?:check|inspect|verify|determine|test|read|explain|report|summarize|compare)\b)"
+    r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
+    r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’-]+)*?\s+(?:if|unless)"
+    r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
+    r"|(?P<condition>(?<!\S)(?:if|unless)(?=\s)|,\s*(?:if|unless|when)\b)",
+    re.IGNORECASE,
+)
+
+
 _FILE_FIRST = re.compile(
     r"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?(?:read|check|inspect|open)(?:ing)?\b"
     r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
@@ -142,6 +155,13 @@ def _requests_repository_containment(question: str) -> bool:
     return False
 
 
+def _recall_has_prerequisite(tail: str) -> bool:
+    for marker in _RECALL_TAIL.finditer(tail):
+        if marker.lastgroup != "topic":
+            return marker.lastgroup == "condition"
+    return False
+
+
 def _requests_saved_finding(question: str) -> bool:
     prose = _question_prose(question)
     if _FILE_FIRST.search(prose):
@@ -152,7 +172,7 @@ def _requests_saved_finding(question: str) -> bool:
         match = _RECALL_REQUEST.search(sentence)
         if not match or _RECALL_CONDITION.search(sentence, 0, match.start()):
             continue
-        if not re.search(r"\bonly if\b|,\s*(?:if|unless|when)\b", sentence[match.end():], re.IGNORECASE):
+        if not _recall_has_prerequisite(sentence[match.end():]):
             return True
     return False
 
