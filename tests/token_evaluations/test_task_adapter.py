@@ -295,7 +295,7 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
             init = await session.initialize()
             assert init.instructions.startswith('Read changes. List gaps. Batch caller + loop. Read listed defaults. Previously empty.')
             description = next(t.description for t in (await session.list_tools()).tools if t.name == 'read')
-            assert 'Use read(batch) alone within remaining units, one per path.' in description
+            assert 'If listing, chain read(batch) alone within remaining units, one per path.' in description
             assert 'Sources sufficient? Answer without a memory cross-check. Qualify unread scope.' in description
             listed = await session.call_tool('fixture_files', {})
             inventory = listed.content[0].text.splitlines()
@@ -415,7 +415,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                 'Batch config, caller and loop. Add needed docs or requested adapters. '
                 'Count at the requested interface. Uncaught errors end the caller loop.').replace(
                     'Batch needed paths alone within the latest remaining budget, one unit each.',
-                    'Use read(batch) alone within remaining units, one per path.')
+                    'If listing, chain read(batch) alone within remaining units, one per path.')
             first = await source.call_tool('read', {'path': config_path})
             assert not first.isError and json.loads(first.content[0].text)['complete_file']
             source_hit = json.loads((await source.call_tool('research', {})).content[0].text)
@@ -582,6 +582,8 @@ def assert_read_scope(description, *, containment):
         assert 'Cite a matching passage for a positive. A repository-wide negative needs complete reads of every listed file.' in description
         assert 'Full inventory read? Answer from files. Name denied, partial or unread files.' in description
         assert 'Batch config, caller and loop. Add needed docs or requested adapters.' not in description
+    elif 'selected adapter together.' in description:
+        assert 'Trace the first call to return or raise. Count only reached calls.' in description
     else:
         assert 'Batch config, caller and loop. Add needed docs or requested adapters.' in description
         assert 'Count at the requested interface. Uncaught errors end the caller loop.' in description
@@ -1028,6 +1030,9 @@ def test_queue_default_evidence_and_latest_batch_budget(bench_team, tmp_path, mo
     ('gateway', ['settings.py', 'handler.py', 'client.py', 'README.txt'],
      'The handler calls fetch once. In production, fetch makes up to three get calls at 1500 ms each.',
      'Gateway inventory'),
+    ('gateway', ['transport.py', 'client.py'],
+     'With RetryingTransport selected and send always raising, one get attempts two sends, '
+     'including one retry. The exception escapes fetch.', 'Selected gateway transport'),
 ])
 def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
     bench_team, tmp_path, workload, sources, finding, scope,
@@ -1036,6 +1041,9 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
     from mcp.client.stdio import stdio_client
 
     learn, _ = observed_source_server(bench_team, tmp_path, workload, 'cold_learning')
+    if scope == 'Selected gateway transport':
+        learn.args[learn.args.index('--question') + 1] = (
+            'Trace fetch with RetryingTransport selected when send always raises ConnectionError.')
     question = learn.args[learn.args.index('--question') + 1]
     # Listing and the supporting files exhaust the source budget before publication.
     learn.args[learn.args.index('--max-calls') + 1] = str(1 + len(sources))
@@ -1052,8 +1060,8 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             result = await session.call_tool('read', {'batch': [{'path': path} for path in sources]})
             batch = json.loads(result.content[0].text)
             cue = batch['publication_guidance']
-            assert cue.startswith('Behavior question? Before final publish(')
-            assert 'Skip duplicate lookup.' in cue
+            assert cue.startswith('Behavior established? Now publish(')
+            assert 'Save only the demonstrated rule.' in cue
             assert 'applicability=scope' in cue and 'Value question? Skip unless asked to remember.' in cue
             assert list(batch) == ['publication_guidance', 'results']
             assert json.loads(result.content[-1].text)['research_budget'] == {
@@ -1086,7 +1094,8 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
         async with stdio_client(reuse) as streams, ClientSession(*streams) as session:
             assert 'Read changes. List gaps. Batch caller + loop. Read listed defaults.' in (await session.initialize()).instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
-            assert catalog['research'].description.startswith('No query.') and 'publish' not in catalog
+            assert 'Use for requested memory or unresolved facts.' in catalog['research'].description
+            assert 'publish' not in catalog
             assert 'Sources sufficient? Answer without a memory cross-check.' in catalog['read'].description
             listed = await session.call_tool('fixture_files', {})
             paths = listed.content[0].text.splitlines()
@@ -1126,7 +1135,7 @@ def test_cold_gateway_publishes_existing_supporting_refs(bench_team, tmp_path, a
             assert set(paths) <= set(listing.content[0].text.splitlines())
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert payload['publication_guidance'].startswith('Behavior question? Before final publish(')
+            assert payload['publication_guidance'].startswith('Behavior established? Now publish(')
             pages = {p['path']: p for p in payload['results']}
             assert set(pages) == set(paths)
             last = batch
@@ -1172,8 +1181,8 @@ def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
             read = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
             batch = json.loads(read.content[0].text)
             cue = batch['publication_guidance']
-            assert cue == ('Behavior question? Before final publish(content=rule, applicability=scope, '
-                           'evidence_refs=supporting_refs). Skip duplicate lookup. Value question? Skip unless asked to remember.')
+            assert cue == ('Behavior established? Now publish(content=rule, applicability=scope, '
+                           'evidence_refs=supporting_refs). Save only the demonstrated rule. Value question? Skip unless asked to remember.')
             schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
             assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
             refs = [p['evidence_ref'] for p in batch['results']]
@@ -1846,7 +1855,9 @@ def test_queue_send_count_follows_reached_submissions(bench_team, tmp_path, monk
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             assert 'Wire counts require request and binding.' in (await session.initialize()).instructions[:247]
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert 'Count at the requested interface. Uncaught errors end the caller loop.' in tools['read'].description
+            expected_help = ('Count at the requested interface.' if outcome == 'unselected' else
+                             'Trace the first call to return or raise.')
+            assert expected_help in tools['read'].description
             reply = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             pages = json.loads(reply.content[0].text)['results']
             assert [page['path'] for page in pages] == paths
@@ -1909,7 +1920,7 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
             response = await session.call_tool('read', {'path': path})
             page = json.loads(response.content[0].text)
             assert next(iter(page)) == 'publication_guidance'
-            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'Behavior question? Before final publish')
+            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'Behavior established? Now publish')
             assert page['path'] == path and page['complete_file'] and page['evidence_ref']
             assert page['start_line'] == 1 and default in page['content'].splitlines()[0]
             assert 'publish' in {t.name for t in (await session.list_tools()).tools}
@@ -1955,16 +1966,21 @@ def test_changed_queue_policy_reads_current_sources_from_stale_refs(bench_team, 
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('selected', [False, True], ids=['caller-only', 'selected-adapter-raises'])
-def test_gateway_counts_at_requested_interface(bench_team, tmp_path, selected):
+@pytest.mark.parametrize('outcome', ['caller-only', 'raises', 'recovers'])
+def test_gateway_counts_at_requested_interface(bench_team, tmp_path, outcome):
     import importlib.util
     from types import SimpleNamespace
 
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
+    selected = outcome != 'caller-only'
     task = 'insufficient' if selected else 'useful_hit'
     params, _ = observed_source_server(bench_team, tmp_path, 'gateway', task)
+    if outcome == 'recovers':
+        params.args[params.args.index('--question') + 1] = (
+            'With RetryingTransport selected, how many sends occur if the first send raises '
+            'ConnectionError and the second returns 200?')
     paths = ['settings.py', 'handler.py', 'client.py']
     if selected:
         paths.append('transport.py')
@@ -1974,7 +1990,9 @@ def test_gateway_counts_at_requested_interface(bench_team, tmp_path, selected):
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             assert 'Batch caller + loop.' in (await session.initialize()).instructions
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            assert 'Count at the requested interface.' in tools['read'].description
+            expected_help = ('Batch definition, entry point, invoking loop and selected adapter together.'
+                             if outcome == 'raises' else 'Count at the requested interface.')
+            assert expected_help in tools['read'].description
             inventory = await session.call_tool('fixture_files', {})
             assert set(paths) <= set(inventory.content[0].text.splitlines())
             batch = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
@@ -1996,10 +2014,14 @@ def test_gateway_counts_at_requested_interface(bench_team, tmp_path, selected):
     fetch = load('client').fetch
     settings = load('settings').settings('production', {})
     if selected:
-        send = Mock(side_effect=ConnectionError)
+        ok = SimpleNamespace(status=200)
+        send = Mock(side_effect=ConnectionError if outcome == 'raises' else [ConnectionError(), ok])
         get = Mock(wraps=load('transport').RetryingTransport(send).get)
-        with pytest.raises(ConnectionError):
-            fetch(SimpleNamespace(get=get), **settings)
+        if outcome == 'raises':
+            with pytest.raises(ConnectionError):
+                fetch(SimpleNamespace(get=get), **settings)
+        else:
+            assert fetch(SimpleNamespace(get=get), **settings) is ok
         assert get.call_count == 1 and send.call_count == 2
     else:
         get = Mock(return_value=SimpleNamespace(status=503))

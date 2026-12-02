@@ -42,19 +42,19 @@ PUBLICATION_POLICY = (
     "publication status when requested."
 )
 
-RESEARCH_GUIDANCE = "No query. Stale? Batch needed refs. Recheck misses on request or save."
+RESEARCH_GUIDANCE = "No query. Use for requested memory or unresolved facts. Stale? Batch needed refs. Recheck misses on request or save."
 RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match on request or save."
 SOURCE_ROUTING = "Read changes. List gaps. Batch caller + loop. Read listed defaults. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
-    "before final. Use all supporting read refs. Skip known reuse and unrequested values. "
-    "Skip duplicate lookup."
+    "from supporting refs. Save only the demonstrated behavior. Skip known reuse and unrequested values. "
+    "Publish directly."
 )
 
 EMPTY_PUBLICATION_CUE = (
-    "Behavior question? Before final publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
-    "Skip duplicate lookup. Value question? Skip unless asked to remember."
+    "Behavior established? Now publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
+    "Save only the demonstrated rule. Value question? Skip unless asked to remember."
 )
 
 
@@ -406,6 +406,10 @@ class TaskMCP(FastMCP):
             if direct_path is not None or self._wants_saved_finding:
                 grounding = ("Read plain defaults at definition. Batch policy, caller and loop. "
                              "Unselected adapters give no wire bound. Responses can follow failed sends.")
+            elif re.search(r"\b(?:always\s+(?:rais(?:es?|ing)|throw(?:s|ing)?)|(?:uncaught|unhandled|escaping) (?:error|exception))\b",
+                           _question_prose(question), re.IGNORECASE):
+                grounding = ("Batch definition, entry point, invoking loop and selected adapter together. "
+                             "Trace the first call to return or raise. Count only reached calls.")
             else:
                 grounding = ("Batch config, caller and loop. Add needed docs or requested adapters. "
                              "Count at the requested interface. Uncaught errors end the caller loop.")
@@ -413,7 +417,7 @@ class TaskMCP(FastMCP):
         read.__doc__ = read_template.format(
             arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
                        else "Supply path or batch. Omit end for EOF (ranges clip)."),
-            batch=("Use read(batch) alone within remaining units, one per path." if ordinary_source else
+            batch=("If listing, chain read(batch) alone within remaining units, one per path." if ordinary_source else
                    "Batch needed paths alone within the latest remaining budget, one unit each."),
             grounding=grounding,
             coverage=coverage,
