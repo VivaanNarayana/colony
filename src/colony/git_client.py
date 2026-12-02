@@ -192,8 +192,6 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
             ref = hint.slot[0]
             if hint.slot in used or ref in complete_refs:
                 continue
-            if whole_files and hint.kind == "prefix" and any(r == ref for r, _, _ in occupied):
-                continue
             if ref not in verified:
                 marked = whole_files and ref in hints.marker_positions
                 verified[ref] = _verified_hint_text(

@@ -1358,6 +1358,34 @@ def test_whole_file_prefix_spends_budget_at_its_own_position(
     assert result["evidence_scope"] == "partial" and "current_repository_reads" not in result
 
 
+@pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
+@pytest.mark.parametrize("line_length,width,keep", [(100, 100, True), (100, 102, False), (301, 301, False)],
+                         ids=["disjoint", "overlaps-line-two", "over-budget"])
+def test_whole_file_disjoint_prefix_after_explicit_excerpt(transport, monkeypatch, mixed, line_length, width, keep):
+    from colony import git_client
+
+    client, repo, store, responses = transport
+    prefix, fact, oversized = "a" * line_length, "b" * 700, "c" * 2000
+    files = ["B" * 16000, "C" * 7000, "\n".join([prefix, fact, oversized, "x" * 14000])]
+    trail = publish(client, repo, git=True, file_texts=files)
+    b, c, target = trail.sources
+    peers = [dict(ref=s.ref, line=1, text=t, complete_file=True) for s, t in zip((b, c), files[:2], strict=True)]
+    marker = dict(ref=target.ref, line=1, text="?" * width, complete_file=True)
+    excerpts = [dict(ref=target.ref, line=line, text=text, complete_file=False)
+                for line, text in [(2, fact), (3, oversized)]]
+    serve_citations(store, monkeypatch, evidence=[*peers, marker, *([] if mixed else excerpts)],
+                    current_repository_reads=[_wire_read(s, target) for s in excerpts] if mixed else [],
+                    evidence_scope="cited_files")
+    loads = Mock(wraps=git_client._source_lines)
+    monkeypatch.setattr(git_client, "_source_lines", loads)
+    result = client.ask(trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True)
+    fallback = dict(ref=target.ref, line=1, text=prefix, complete_file=False)
+    assert result["evidence"] == [*peers, *([fallback] if keep else []), excerpts[0]]
+    assert result["complete_files"] == [b.ref, c.ref] and result["evidence_scope"] == "partial"
+    assert [call.args[1].ref for call in loads.call_args_list] == [b.ref, c.ref, target.ref]
+    assert len(responses) == 1 and "current_repository_reads" not in result
+
+
 @pytest.mark.parametrize("remaining", [1, 2], ids=["only-short-prefix-fits", "first-prefix-fits"])
 def test_whole_file_prefix_remains_available_when_later_excerpt_no_longer_fits(
     transport, monkeypatch, remaining
