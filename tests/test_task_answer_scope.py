@@ -32,7 +32,7 @@ def test_scope_guidance_preserves_failed_and_partial_evidence(identity, monkeypa
     async def check():
         tools = {t.name: t for t in await server.list_tools()}
         assert "Sources sufficient? Answer without a memory cross-check. Qualify unread scope." in tools["read"].description
-        assert "Use read(batch) alone within remaining units" in tools["read"].description
+        assert "If listing, chain read(batch) alone within remaining units" in tools["read"].description
         assert server.instructions.count(ANSWER_POLICY) == 1
         assert server.instructions.count(SOURCE_ROUTING) == 1
         assert "Trace relevant wiring." in server.instructions
