@@ -49,12 +49,12 @@ READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
     "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
     "from supporting refs. Save only the demonstrated behavior. Skip known reuse and unrequested values. "
-    "Publish directly."
+    "Publish before answering, even at zero source units."
 )
 
 EMPTY_PUBLICATION_CUE = (
     "Behavior established? Now publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
-    "Save only the demonstrated rule. Value question? Skip unless asked to remember."
+    "Publish before answering, even at zero source units. Value question? Skip unless asked to remember."
 )
 
 
@@ -411,9 +411,10 @@ class TaskMCP(FastMCP):
                 grounding = ("Batch definition, entry point, invoking loop and selected adapter together. "
                              "Trace the first call to return or raise. Count only reached calls.")
             else:
-                grounding = ("Batch config, caller and loop. Add needed docs or requested adapters. "
-                             "Count at the requested interface. Uncaught errors end the caller loop.")
-            coverage = "Sources sufficient? Answer without a memory cross-check. Qualify unread scope."
+                grounding = ("Plain default? Read its definition. Batch config, caller and invoking loop. "
+                             "Count at the requested interface. Inner limits need selected wiring. Uncaught errors end the caller loop.")
+            coverage = ("Publish new behavior before answering. Qualify unread scope." if self._may_publish else
+                        "Sources sufficient? Answer without a memory cross-check. Qualify unread scope.")
         read.__doc__ = read_template.format(
             arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
                        else "Supply path or batch. Omit end for EOF (ranges clip)."),
