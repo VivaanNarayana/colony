@@ -104,9 +104,11 @@ _RECALL_TAIL = re.compile(
     r"(?:check|inspect|verify|determine|test|read|explain|report|summarize|compare)\b)"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless)"
+    # A named or quoted technology can introduce a qualified syntax topic.
+    # Consume the keyword phrase alone so a later conditional remains visible.
+    r"|(?:about|on|for)\s+(?:(?:(?-i:[A-Z])[\w.+#-]*|…)\s+)?if\s+statements?"
+    r"(?=\s+(?:in|inside|within|for)\s+)"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
-    r"(?:\s+(?:in|inside|within|for)\s+(?:(?:the|a|an)\s+)?"
-    r"(?:(?!if\b|unless\b|only\b|and\b)[\w’….-]+\s+){0,2}(?:[\w’-]+s|…))?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
     r"|(?P<condition>(?<!\S)(?:if|unless)(?=\s)|,\s*(?:if|unless|when)\b)",
@@ -179,12 +181,16 @@ def _unconditional_recall(sentence):
 
 def _requests_saved_finding(question: str) -> bool:
     prose = _question_prose(question)
+    requested = False
     for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
         if _unconditional_recall(sentence):
-            return True
-        if _FILE_FIRST.search(sentence):
-            return False
-    return False
+            requested = True
+        elif _FILE_FIRST.search(sentence):
+            # "Before doing so, read X first" can qualify an earlier recall.
+            # "Then read X before looking up Y" explicitly follows it.
+            if not (requested and re.match(r"\s*(?:and\s+)?then\b", sentence, re.IGNORECASE)):
+                return False
+    return requested
 
 
 def _task_lookup_spans(evidence, reads, sources):

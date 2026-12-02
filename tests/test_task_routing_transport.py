@@ -149,6 +149,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("Once we’ve read settings.py, recall the saved finding.", source),
         ("Once you've checked settings.py, recall the saved finding.", source),
         ("Once again, recall the saved finding.", recall),
+        ("Recall the saved finding. Before doing so, read settings.py first.", source),
+        ("Recall the saved finding. Then read settings.py before looking up the current default.", recall),
         ("Read settings.py first. Summarize the saved finding.", source),
         ("Summarize the saved finding after reading settings.py.", source),
     ]
@@ -174,6 +176,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     ("the if statement", True),
     ("Python if statements", True),
     ("Python if statements in request handlers", True),
+    ("Python if statements in the request handler", True),
+    ("retries if statements in the migration pass", False),
     ("Python if statements in request handlers if the files disagree", False),
     ("Python if statements if the files disagree", False),
     ("the timeout if statements in the logs conflict", False),
