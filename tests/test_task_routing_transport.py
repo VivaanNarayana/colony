@@ -144,6 +144,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ('Explain this example “Trace the timeout. Summarize the saved finding.”', source),
         ("Does the help text say `Include the ID of the saved finding`?", source),
         ("Do not include the ID of the saved finding. Trace the timeout.", source),
+        ("Once you have read settings.py, recall the saved finding about the timeout.", source),
+        ("Once again, recall the saved finding.", recall),
         ("Read settings.py first. Summarize the saved finding.", source),
         ("Summarize the saved finding after reading settings.py.", source),
     ]
@@ -168,6 +170,7 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     ("how requests behave if the timeout expires", True),
     ("the if statement", True),
     ("what happens only if the source check fails", False),
+    ("what `send()` does if the timeout expires", True),
     ("what to do if the files disagree", True),
     ("what happens if the timeout expires if the files disagree", False),
     ("the timeout and check if settings.py changed", True),

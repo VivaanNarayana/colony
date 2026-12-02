@@ -103,7 +103,7 @@ _RECALL_TAIL = re.compile(
     r"(?P<action>\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
     r"(?:check|inspect|verify|determine|test|read|explain|report|summarize|compare)\b)"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
-    r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’-]+)*?\s+(?:if|unless)"
+    r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
     r"|(?P<condition>(?<!\S)(?:if|unless)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.IGNORECASE,
@@ -112,6 +112,8 @@ _RECALL_TAIL = re.compile(
 
 _FILE_FIRST = re.compile(
     r"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?(?:read|check|inspect|open)(?:ing)?\b"
+    r"|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once\s+(?:you\s+)?(?:have\s+)?"
+    r"(?:read|check(?:ed)?|inspect(?:ed)?|open(?:ed)?)\b"
     r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
     r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
     re.IGNORECASE,
