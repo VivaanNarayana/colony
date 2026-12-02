@@ -123,6 +123,14 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),
+        ("Please, if the source check fails, recall the saved finding.", source),
+        ("For this task, unless the files settle it, recall the saved finding.", source),
+        ("Please, when the source check fails, recall the saved finding.", source),
+        ("Consider this, for example, recall the saved finding.", source),
+        ("Please, recall the saved finding.", recall),
+        ("Check if the timeout changed. Include the ID of the saved finding.", recall),
+        ("If needed, inspect the settings; recall the saved finding.", recall),
+        ("Recall the saved finding about what happens if the timeout expires.", recall),
         ("What did the saved timeout finding say?", recall),
         ("What is the saved finding's ID?", recall),
         ("Trace the timeout and include the ID of the saved finding.", recall),
@@ -145,6 +153,36 @@ def test_populated_startup_routes_only_requested_recall(running_team):
                 "--ns", "team", "--question", question, "--read-only"])
             async with stdio_client(params) as streams, ClientSession(*streams) as session:
                 assert (await session.initialize()).instructions.startswith(lead), question
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("populated", [False, True])
+def test_conditional_recall_preserves_source_wire_guidance(running_team, populated):
+    _, homes, repo, _ = running_team
+    if populated:
+        finding = Trail(id="a" * 32, namespace="team", question="What sets the timeout?",
+                        content="Settings define the timeout.", sources=[snapshot(repo, "settings.py")])
+        assert Client(homes["a"]).push(finding)["stored"]
+
+    async def opening(question, *, lookup=False):
+        params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
+            "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
+            "--ns", "team", "--question", question, "--read-only"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            catalog = (await session.list_tools()).model_dump_json()
+            if lookup:
+                hit = await session.call_tool("research", {"query": "What sets the timeout?"})
+                assert json.loads(hit.content[0].text)["id"] == finding.id
+            return instructions, catalog
+
+    async def check():
+        ordinary = await opening("Check the source.")
+        assert await opening("Please, if the source check fails, recall the saved finding.") == ordinary
+        if populated:
+            explicit = await opening("Recall the saved finding.")
+            assert await opening("Please, recall the saved finding.", lookup=True) == explicit
 
     asyncio.run(check())
 

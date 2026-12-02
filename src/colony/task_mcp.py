@@ -96,6 +96,7 @@ _RECALL_REQUEST = re.compile(
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
+_RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when|for example)\b", re.IGNORECASE)
 _FILE_FIRST = re.compile(
     r"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?(?:read|check|inspect|open)(?:ing)?\b"
     r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
@@ -146,12 +147,12 @@ def _requests_saved_finding(question: str) -> bool:
     if _FILE_FIRST.search(prose):
         return False
     # Conditional instructions and examples do not request an unconditional first lookup.
-    sentences = re.split(r"(?<=[.!?;])\s+|\n+", prose)
-    return any(
-        _RECALL_REQUEST.search(sentence)
-        for sentence in sentences
-        if not re.match(r"\s*(?:if|unless|when|for example)\b", sentence, re.IGNORECASE)
-    )
+    sentences = re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose)
+    for sentence in sentences:
+        match = _RECALL_REQUEST.search(sentence)
+        if match and not _RECALL_CONDITION.search(sentence, 0, match.start()):
+            return True
+    return False
 
 
 def _task_lookup_spans(evidence, reads, sources):
