@@ -97,17 +97,30 @@ _RECALL_REQUEST = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when)\b|^\s*for example\b|,\s*for example\s*$", re.IGNORECASE)
+_FILE_ACTION = r"(?:read|check|inspect|open)"
+_ORDERED_ACTION = (
+    r"\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
+    rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
+)
+# Recognize a location, including a qualified code noun ("request handler").
+# Compound locations often end in a plural noun. Exclude misleading endings
+# such as "pass" and "focus", and require a boundary after the location.
+_SYNTAX_PLACE = (
+    r"(?:(?:the|an?|our|my|your|this|these|those)\s+)?"
+    r"(?:(?:async|[\w-]+(?:ed|ing))\s+)?"
+    r"(?:[\w./…-]+|[\w-]+\s+(?:[\w-]+(?:(?<![siu])s|tion|ment)|code|bytecode|script|handler|"
+    r"parser|generator|listener|callback|method|module|class|loop|block|file|queue))"
+)
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
-    r"(?P<action>\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
-    r"(?:check|inspect|verify|determine|test|read|explain|report|summarize|compare)\b)"
+    rf"(?P<action>{_ORDERED_ACTION})"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless)"
-    # A named or quoted technology can introduce a qualified syntax topic.
-    # Consume the keyword phrase alone so a later conditional remains visible.
-    r"|(?:about|on|for)\s+(?:(?:(?-i:[A-Z])[\w.+#-]*|…)\s+)?if\s+statements?"
-    r"(?=\s+(?:in|inside|within|for)\s+)"
+    r"|(?:about|on|for)\s+if\s+statements?"
+    r"|(?:about|on|for)\s+(?:(?-i:[A-Z])[\w.+#-]*|…)\s+if\s+statements?"
+    rf"(?=\s+(?:in|inside|within|for)\s+{_SYNTAX_PLACE}"
+    rf"\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if)\b|{_ORDERED_ACTION}))"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
@@ -117,11 +130,11 @@ _RECALL_TAIL = re.compile(
 
 
 _FILE_FIRST = re.compile(
-    r"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?(?:read|check|inspect|open)(?:ing)?\b"
+    rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?{_FILE_ACTION}(?:ing)?\b"
     r"|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once\s+(?:(?:we|you)(?:[’']ve|\s+have)?\s+|have\s+)?"
     r"(?:read|check(?:ed)?|inspect(?:ed)?|open(?:ed)?)\b"
-    r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
-    r"|\b(?:read|check|inspect|open)\b[^!?;\n]{0,100}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
+    rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
+    rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
     re.IGNORECASE,
 )
 
@@ -185,11 +198,12 @@ def _requests_saved_finding(question: str) -> bool:
     for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
         if _unconditional_recall(sentence):
             requested = True
-        elif _FILE_FIRST.search(sentence):
-            # "Before doing so, read X first" can qualify an earlier recall.
-            # "Then read X before looking up Y" explicitly follows it.
-            if not (requested and re.match(r"\s*(?:and\s+)?then\b", sentence, re.IGNORECASE)):
-                return False
+        # "Before doing so, read X first" can qualify an earlier recall.
+        # "Then read X before looking up Y" explicitly follows it.
+        elif _FILE_FIRST.search(sentence) and not (
+            requested and re.match(r"\s*(?:and\s+)?then\b", sentence, re.IGNORECASE)
+        ):
+            return False
     return requested
 
 
@@ -268,7 +282,8 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
     evidence = rendered.get("evidence", [])
     if evidence is None:
         evidence = []
-    if evidence or reads:
+    # Only valid empty wire shapes can bypass span validation.
+    if evidence != [] or reads not in (None, []):
         evidence = rendered["evidence"] = _task_lookup_spans(evidence, reads, result.get("sources"))
     if "complete_files" in rendered or "evidence_scope" in rendered:
         complete = list(dict.fromkeys(span["ref"] for span in evidence if span.get("complete_file")))

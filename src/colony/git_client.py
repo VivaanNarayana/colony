@@ -123,6 +123,11 @@ class _UnbudgetedHints:
         )
 
 
+def _occupied_end(start, text):
+    """A terminating newline occupies its own line, up to the next line's start."""
+    return start + text.count("\n") - text.endswith("\n")
+
+
 def _overlaps(occupied, ref, start, end):
     return any(r == ref and start <= last and end >= first for r, first, last in occupied)
 
@@ -178,7 +183,7 @@ def _has_available_excerpt(excerpts, verified, budget, used, occupied):
         read = _fitting_read(hint, verified, budget)
         if read is not None:
             start, text, _ = read
-            if text.strip() and not _overlaps(occupied, hint.slot[0], start, start + text.count("\n")):
+            if text.strip() and not _overlaps(occupied, hint.slot[0], start, _occupied_end(start, text)):
                 return True
     return False
 
@@ -214,7 +219,7 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
             if read is None:
                 continue
             start, text, complete = read
-            end = start + text.count("\n")
+            end = _occupied_end(start, text)
             if _overlaps(occupied, ref, start, end):
                 continue
             if whole_files and hint.kind == "prefix":

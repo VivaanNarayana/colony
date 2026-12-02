@@ -526,6 +526,30 @@ def test_task_recall_preserves_other_answer_provenance(transport, monkeypatch, p
     assert json.loads(block.text) == raw
 
 
+@pytest.mark.parametrize("fields,valid", [
+    ({}, True),
+    ({"evidence": None, "current_repository_reads": None}, True),
+    ({"evidence": [], "current_repository_reads": []}, True),
+    ({"evidence": {}, "current_repository_reads": []}, False),
+    ({"evidence": [], "current_repository_reads": {}}, False),
+    ({"evidence": False}, False),
+    ({"current_repository_reads": ""}, False),
+], ids=["omitted", "null", "empty-lists", "evidence-object", "reads-object", "boolean", "string"])
+def test_task_answer_validates_empty_citation_fields(transport, monkeypatch, fields, valid):
+    client, repo, store, responses = transport
+    trail = publish(client, repo, file_texts=["TIMEOUT = 30"], content="Stored finding")
+    serve_citations(store, monkeypatch, match_kind="answer", content=trail.content, **fields)
+    task = TaskMCP(Workflow(client, "team", repo), trail.question)
+    block, = asyncio.run(task.call_tool("research", {}))
+    raw, = responses
+    assert all(raw[key] == value for key, value in fields.items())
+    expected = raw.copy()
+    expected.pop("current_repository_reads", None)
+    if not valid:
+        expected = {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
+    assert json.loads(block.text) == expected
+
+
 @pytest.mark.parametrize("git", [False, True], ids=["remote", "git"])
 @pytest.mark.parametrize("with_fact", [False, True], ids=["only-whitespace", "with-fact"])
 def test_task_rejects_only_whitespace_partial_evidence(transport, monkeypatch, git, with_fact):
@@ -1362,16 +1386,16 @@ def test_whole_file_prefix_spends_budget_at_its_own_position(
     assert result["evidence_scope"] == "partial" and "current_repository_reads" not in result
 
 
-@pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
+@pytest.mark.parametrize("layout", ["legacy", "marker-first", "excerpt-first"])
 @pytest.mark.parametrize("remaining,line_length,width,last_length,keep", [
     (300, 100, 100, 2000, True), (699, 100, 100, 2000, True),
     (700, 100, 100, 2000, True), (800, 100, 100, 2000, True),
     (800, 100, 100, 800, False), (300, 100, 102, 2000, False),
-    (300, 301, 301, 2000, False),
+    (300, 301, 301, 2000, False), (300, 100, 101, 2000, True), (100, 100, 101, 2000, False),
 ], ids=["disjoint", "below-selected", "equal-selected", "above-selected",
-        "explicit-still-fits", "overlaps-line-two", "over-budget"])
+        "explicit-still-fits", "overlaps-line-two", "over-budget", "ends-at-newline", "newline-over-budget"])
 def test_whole_file_disjoint_prefix_after_explicit_excerpt(
-    transport, monkeypatch, mixed, remaining, line_length, width, last_length, keep,
+    transport, monkeypatch, layout, remaining, line_length, width, last_length, keep,
 ):
     from colony import git_client
 
@@ -1384,20 +1408,45 @@ def test_whole_file_disjoint_prefix_after_explicit_excerpt(
     marker = dict(ref=target.ref, line=1, text="?" * width, complete_file=True)
     excerpts = [dict(ref=target.ref, line=line, text=text, complete_file=False)
                 for line, text in [(2, fact), (3, last)]]
-    serve_citations(store, monkeypatch, evidence=[*peers, marker, *([] if mixed else excerpts)],
-                    current_repository_reads=[_wire_read(s, target) for s in excerpts] if mixed else [],
+    legacy, reads = [marker, *excerpts], []
+    if layout == "marker-first":
+        legacy, reads = [marker], excerpts
+    elif layout == "excerpt-first":
+        legacy, reads = excerpts, [marker]
+    serve_citations(store, monkeypatch, evidence=[*peers, *legacy],
+                    current_repository_reads=[_wire_read(s, target) for s in reads],
                     evidence_scope="cited_files")
     loads = Mock(wraps=git_client._source_lines)
     monkeypatch.setattr(git_client, "_source_lines", loads)
     result = client.ask(trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True)
-    fallback = dict(ref=target.ref, line=1, text=prefix, complete_file=False)
-    expected = [*peers, *([fallback] if keep else []), excerpts[0]]
+    expected = [*peers, excerpts[0]]
     if last_length <= remaining:
         expected.append(excerpts[1])
+    if keep:
+        fallback = dict(ref=target.ref, line=1, text=files[2][:width], complete_file=False)
+        expected.insert(len(expected) if layout == "excerpt-first" else len(peers), fallback)
     assert result["evidence"] == expected
     assert result["complete_files"] == [b.ref, c.ref] and result["evidence_scope"] == "partial"
     assert [call.args[1].ref for call in loads.call_args_list] == [b.ref, c.ref, target.ref]
     assert len(responses) == 1 and "current_repository_reads" not in result
+
+
+@pytest.mark.parametrize("overlap", [False, True], ids=["ends-at-newline", "enters-occupied-line"])
+def test_newline_at_explicit_excerpt_end_controls_last_git_slot(transport, monkeypatch, overlap):
+    client, repo, store, responses = transport
+    files = ["A", "B", "prefix\nFACT\nMORE\n" + "#" * 16_000]
+    trail = publish(client, repo, git=True, file_texts=files)
+    a, b, target = trail.sources
+    peers = [dict(ref=s.ref, line=1, text=t, complete_file=True)
+             for s, t in zip((a, b), files[:2], strict=True)]
+    occupied = dict(ref=target.ref, line=3, text="MORE", complete_file=False)
+    marker = dict(ref=target.ref, line=1, text="??????", complete_file=True)
+    explicit = {**occupied, "line": 2, "text": "FACT\nM" if overlap else "FACT\n"}
+    serve_citations(store, monkeypatch, evidence=[*peers, occupied, marker],
+                    current_repository_reads=[_wire_read(explicit, target)])
+    result = client.ask(trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True)
+    fallback = {**marker, "text": "prefix", "complete_file": False}
+    assert len(responses) == 1 and result["evidence"] == [*peers, occupied, fallback if overlap else explicit]
 
 
 @pytest.mark.parametrize("remaining", [1, 2], ids=["only-short-prefix-fits", "first-prefix-fits"])
