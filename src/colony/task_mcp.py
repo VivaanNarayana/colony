@@ -116,7 +116,7 @@ _SYNTAX_PLACE = (
 _RECALL_TAIL = re.compile(
     rf"(?P<action>{_ORDERED_ACTION})"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
-    r"(?:\s+(?!if\b|unless\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless)"
+    r"(?:\s+(?!if\b|unless\b|after\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|after)"
     r"|(?:about|on|for)\s+if\s+statements?"
     r"|(?:about|on|for)\s+(?:(?-i:[A-Z])[\w.+#-]*|…)\s+if\s+statements?"
     rf"(?=\s+(?:in|inside|within|for)\s+{_SYNTAX_PLACE}"
@@ -124,15 +124,16 @@ _RECALL_TAIL = re.compile(
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
-    r"|(?P<condition>(?<!\S)(?:if|unless)(?=\s)|,\s*(?:if|unless|when)\b)",
+    r"|(?P<condition>(?<!\S)(?:if|unless|only\s+when)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.IGNORECASE,
 )
 
 
 _FILE_FIRST = re.compile(
-    rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+|\bafter\s+)(?:you\s+)?{_FILE_ACTION}(?:ing)?\b"
-    r"|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once\s+(?:(?:we|you)(?:[’']ve|\s+have)?\s+|have\s+)?"
-    r"(?:read|check(?:ed)?|inspect(?:ed)?|open(?:ed)?)\b"
+    rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+)(?:you\s+)?{_FILE_ACTION}(?:ing)?\b"
+    r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
+    r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?"
+    r"(?:read(?:ing)?|(?:check|inspect|open)(?:ed|ing)?)\b"
     rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
     rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
     re.IGNORECASE,
@@ -182,14 +183,18 @@ def _unconditional_recall(sentence):
         return False
     # Stop at the next command. A prerequisite inside that command governs
     # its own action, while "recall ... after reading" still governs recall.
-    end = len(sentence)
+    start, end = 0, len(sentence)
     for marker in _RECALL_TAIL.finditer(sentence, match.end()):
         if marker.lastgroup == "condition":
             return False
         if marker.lastgroup == "action":
             end = marker.start()
             break
-    return not _FILE_FIRST.search(sentence, 0, end)
+        if _FILE_FIRST.search(sentence, start, marker.start()):
+            return False
+        # A prerequisite inside the named topic describes the finding itself.
+        start = marker.end()
+    return not _FILE_FIRST.search(sentence, start, end)
 
 
 def _requests_saved_finding(question: str) -> bool:
@@ -237,8 +242,6 @@ def _suggested_recall_path(rendered: dict, evidence: list[dict]) -> str | None:
 
 
 def _guide_explicit_recall(rendered: dict, *, complete_recall: bool) -> dict:
-    for span in rendered["evidence"]:
-        span["end_line"] = span["line"] + span["text"].count("\n")
     rendered.pop("sources_without_excerpts", None)
     evidence = rendered["evidence"]
     # Only the trailing whole file matching the original hint fulfills it.
@@ -295,6 +298,17 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
 
     status = result.get("status")
     usable_refs = {span["ref"] for span in evidence if span.get("complete_file") or span["text"].strip()}
+    guide_answer = (
+        status == "validated" and result.get("match_kind") == "answer" and usable_refs
+        and rendered.get("content") and rendered.get("provenance") == SAVED_ANSWER_PROVENANCE
+    )
+    for span in evidence:
+        blank = span.pop("trailing_blank_line", False) is True
+        if "end_line" in span or (guide_answer and recall_first):
+            end = span["line"] + span["text"].count("\n")
+            if span["text"].endswith("\n") and not (blank or span.get("complete_file")):
+                end -= 1
+            span["end_line"] = end
     if status in ("stale", "unverified"):
         if "content" in rendered:
             rendered["content_withheld"] = status
@@ -302,10 +316,7 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
         if status != "validated" or not usable_refs:
             raise ValueError("Missing validated lookup evidence")
     else:
-        if (
-            status == "validated" and result.get("match_kind") == "answer" and usable_refs
-            and rendered.get("content") and rendered.get("provenance") == SAVED_ANSWER_PROVENANCE
-        ):
+        if guide_answer:
             if recall_first:
                 return _guide_explicit_recall(rendered, complete_recall=complete_recall)
             else:
@@ -421,6 +432,8 @@ class TaskMCP(FastMCP):
                 complete_recall = self._recall_first and workflow.read_only and workflow.repository_id is None
                 if complete_recall:
                     options["complete_recall"] = True
+                elif self._recall_first and workflow.repository_id is None:
+                    options["recall_bounds"] = True
                 result = workflow.client.ask(self.question, workflow.namespace, **options)
                 result = _render_unbudgeted_lookup(
                     result, recall_first=self._recall_first, complete_recall=complete_recall,

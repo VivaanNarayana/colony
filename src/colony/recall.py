@@ -5,6 +5,7 @@ import ast
 from pydantic_core import to_json
 
 RECALL_PREFERENCE = "colony-recall-dependency"
+RECALL_BOUNDS_PREFERENCE = "colony-recall-bounds"
 MAX_RECALL_BYTES = 512
 
 

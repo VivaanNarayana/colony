@@ -166,13 +166,11 @@ def _fitting_read(hint, verified, budget):
         return 1, whole, True
     if hint.kind == "whole" or len(excerpt) > budget:
         return None
-    if hint.kind == "prefix":
-        # The local slice must reach EOF. A blank tail cut at the excerpt limit
-        # looks identical to a whole blank file until compared with its full length.
-        if len(excerpt) == file_length and not excerpt.strip():
+    if hint.kind == "prefix" and not excerpt.strip():
+        # Only reaching the verified EOF makes a whitespace-only marker usable.
+        if len(excerpt) == file_length:
             return 1, excerpt, True
-        if not hint.length:
-            return None
+        return None
     return hint.line, excerpt, False
 
 
@@ -381,6 +379,11 @@ def verify_lookup(
         ):
             # Every advertised adaptive core is required; a partial saved-answer
             # hit must not survive one failed local span or source check.
+            raise ValueError()
+        if (context_budget is None and result.get("match_kind") != "evidence"
+                and not any(item["complete_file"] or item["text"].strip() for item in evidence)):
+            # A second wire representation of a blank prefix may be an explicit
+            # partial excerpt. It cannot by itself release a saved Git answer.
             raise ValueError()
         if not evidence or capture(repo, context.repository_id) != context:
             raise ValueError()

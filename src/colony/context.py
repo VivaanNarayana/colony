@@ -456,6 +456,7 @@ def excerpts(
     compact_bundle: bool = False,
     expand_first_file: bool = False,
     complete_recall: bool = False,
+    recall_bounds: bool = False,
 ) -> list[dict]:
     unique = {s.ref: s for s in sources}
     if (
@@ -558,9 +559,17 @@ def excerpts(
             text = "\n".join(cache[ref][line - 1 : line + 31])
         text = text[:limit]
         end = start + text.count("\n")
+        # Only a source line actually known to be empty can be cited after the
+        # final separator. A character cap can stop just before a nonempty line.
+        item = {"ref": ref, "line": start, "text": text, "complete_file": False}
+        if (complete_recall or recall_bounds) and text.endswith("\n"):
+            if cache[ref][end - 1]:
+                end -= 1
+            else:
+                item["trailing_blank_line"] = True
         if any(r == ref and start <= b and end >= a for r, a, b in occupied):
             continue
-        selected.append({"ref": ref, "line": start, "text": text, "complete_file": False})
+        selected.append(item)
         occupied.append((ref, start, end))
         budget -= len(text)
     if adaptive and len(selected) == 2 and selected[0]["ref"] == selected[1]["ref"]:

@@ -19,7 +19,7 @@ from colony.models import (
     MemoryInspect,
     Trail,
 )
-from colony.recall import RECALL_PREFERENCE
+from colony.recall import RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
 from colony.security import verify
 from colony.store import Store
 
@@ -128,6 +128,8 @@ def create_app(
         options = {}
         if prefer == RECALL_PREFERENCE:
             options["complete_recall"] = True
+        elif prefer == RECALL_BOUNDS_PREFERENCE:
+            options["recall_bounds"] = True
         if query.context_budget is not None:
             from colony.context_budget import (
                 ContextBudgetError,

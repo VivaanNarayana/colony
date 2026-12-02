@@ -527,6 +527,99 @@ def _wire_read(span, source):
     }
 
 
+@pytest.mark.parametrize("shape", ["legacy", "reads", "mirrored"])
+@pytest.mark.parametrize("local,width,hit", [
+    ("   \nFACT = 7", 1, False), (" \t", 1, False), (" \t", 2, True), ("", 0, True),
+])
+def test_saved_git_answer_requires_more_than_an_abbreviated_blank_prefix(
+    transport, monkeypatch, shape, local, width, hit,
+):
+    client, repo, store, responses = transport
+    trail = publish(client, repo, git=True, file_texts=[local], content="Authored rule.")
+    source, = trail.sources
+    marker = {"ref": source.ref, "line": 1, "text": "?" * width, "complete_file": True}
+    fields = {"evidence": [marker]} if shape == "legacy" else {"current_repository_reads": [_wire_read(marker, source)]}
+    if shape == "mirrored":
+        fields["evidence"] = [{**marker, "complete_file": False}]
+    serve_citations(store, monkeypatch, match_kind="answer", **fields)
+    server = TaskMCP(Workflow(client, "team", repo, repository_id="project"), trail.question)
+    block, = asyncio.run(server.call_tool("research", {}))
+    result = json.loads(block.text)
+    raw, = responses
+    assert raw["hit"] and raw["content"] == trail.content and result["hit"] is hit
+    if hit:
+        assert result["content"] == trail.content and result["evidence"] == [{**marker, "text": local}]
+    else:
+        assert "content" not in result and "evidence" not in result
+
+
+async def recall_block(task, monkeypatch):
+    async with create_client_server_memory_streams() as (client_streams, server_streams):
+        monkeypatch.setattr("colony.task_mcp.stdio_server", lambda: nullcontext(server_streams))
+        async with anyio.create_task_group() as group:
+            group.start_soon(task.run_stdio_async)
+            async with ClientSession(*client_streams) as session:
+                assert (await session.initialize()).instructions.startswith("Call research() first.")
+                reply = await session.call_tool("research", {})
+                assert not reply.isError
+                block, = reply.content
+            group.cancel_scope.cancel()
+    return block
+
+
+@pytest.mark.parametrize("read_only", [True, False], ids=["read-only", "writable"])
+@pytest.mark.parametrize("first_length,second,expected_end,legacy", [
+    (2399, "LIMIT = 7", 1, False), (2398, "LIMIT = 7", 2, False), (2399, "", 2, False),
+    (2399, "LIMIT = 7", 1, True),
+], ids=["ends-at-newline", "enters-next-line", "verified-empty-next-line", "legacy-server"])
+def test_real_recall_citation_ends_at_displayed_source(
+    transport, monkeypatch, first_length, second, expected_end, legacy, read_only,
+):
+    import httpx
+
+    client, repo, _, responses = transport
+    question = "Recall the saved finding about limits."
+    first = "#" * first_length
+    (repo / "settings.py").write_bytes(f"{first}\n{second}\n".encode())
+    trail = Trail(id="b" * 32, namespace="team", question=question, content="The saved rule.",
+                  sources=[snapshot(repo, "settings.py")])
+    assert client.push(trail)["stored"]
+    if legacy:
+        post = httpx.post
+
+        def ignore_preference(url, **kwargs):
+            kwargs["headers"] = {k: v for k, v in kwargs["headers"].items() if k != "Prefer"}
+            return post(url, **kwargs)
+
+        monkeypatch.setattr(httpx, "post", ignore_preference)
+    task = TaskMCP(Workflow(client, "team", repo, read_only=read_only), question)
+
+    block = asyncio.run(recall_block(task, monkeypatch))
+    result = json.loads(block.text)
+    assert result["id"] == trail.id and len(responses) == 1
+    span, = result["evidence"]
+    assert span["line"] == 1 and span["end_line"] == expected_end
+    assert span["text"] == (first + "\n" + second)[:2400]
+    assert "trailing_blank_line" not in span and block.text.count(first) == 1
+
+
+def test_writable_recall_preserves_stale_fallback(transport, monkeypatch):
+    client, repo, _, responses = transport
+    question = "Recall the saved finding about limits."
+    path = repo / "settings.py"
+    path.write_bytes(b"LIMIT = 7")
+    trail = Trail(id="c" * 32, namespace="team", question=question, content="The saved rule.",
+                  sources=[snapshot(repo, path.name)])
+    assert client.push(trail)["stored"]
+    path.write_bytes(b"LIMIT = 3")
+    task = TaskMCP(Workflow(client, "team", repo), question)
+    block = asyncio.run(recall_block(task, monkeypatch))
+    result = json.loads(block.text)
+    raw, = responses
+    assert raw["status"] == result["content_withheld"] == "stale"
+    assert result["id"] == trail.id and "content" not in result
+
+
 @pytest.mark.parametrize(("provenance", "text"), [
     ("Caller-supplied provenance with additional restrictions.", "TIMEOUT = 30"),
     (SAVED_ANSWER_PROVENANCE, None),
@@ -542,24 +635,12 @@ def test_task_recall_preserves_other_answer_provenance(transport, monkeypatch, p
     monkeypatch.setattr("colony.task_mcp._render_unbudgeted_lookup", renderer)
     task = TaskMCP(Workflow(client, "team", repo), "Recall the saved finding about the configured values.")
 
-    async def check():
-        async with create_client_server_memory_streams() as (client_streams, server_streams):
-            monkeypatch.setattr("colony.task_mcp.stdio_server", lambda: nullcontext(server_streams))
-            async with anyio.create_task_group() as group:
-                group.start_soon(task.run_stdio_async)
-                async with ClientSession(*client_streams) as session:
-                    assert (await session.initialize()).instructions.startswith("Call research() first.")
-                    reply = await session.call_tool("research", {})
-                    assert not reply.isError
-                    block, = reply.content
-                    raw, = responses
-                    renderer.assert_called_once()
-                    assert renderer.call_args.kwargs["recall_first"] is True
-                    assert raw["hit"] and raw["provenance"] == provenance
-                    assert json.loads(block.text) == raw
-                group.cancel_scope.cancel()
-
-    asyncio.run(check())
+    block = asyncio.run(recall_block(task, monkeypatch))
+    raw, = responses
+    renderer.assert_called_once()
+    assert renderer.call_args.kwargs["recall_first"] is True
+    assert raw["hit"] and raw["provenance"] == provenance
+    assert json.loads(block.text) == raw
 
 
 @pytest.mark.parametrize("fields,valid", [

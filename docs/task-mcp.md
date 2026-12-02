@@ -36,7 +36,7 @@ Usable marker prefixes can fill any remaining slots. The first selected excerpt
 for a file can appear at its earlier marker position in the response.
 A focused lookup keeps a blank file marked complete when its bounded prefix
 covers the entire locally verified, newline-normalized file, including an empty file.
-An abbreviated blank prefix alone yields a miss.
+An abbreviated blank prefix alone yields a miss, including on a saved-answer hit.
 Locally blank partial excerpts retain their coordinates when a read slot and
 enough characters remain after usable evidence has been selected.
 For whole-file requests, a complete hint in either format can expand an earlier
@@ -224,7 +224,9 @@ Stale, unverified and unrelated active memories conservatively count as present.
 After a lookup, reuse the current excerpts for claims they support and read missing
 evidence directly by path when known. For ordinary validated saved answers on the
 recall-first route, `evidence[].end_line` identifies the last displayed line, which
-can be partial. `complete_file` records verified whole-file coverage.
+can be partial. A separator at the character limit ends the preceding line.
+The lookup can still cite a trailing empty line when the source confirms it.
+`complete_file` records verified whole-file coverage.
 A read-only recall hit can include a small dependency already verified during lookup.
 When it does, each ranked excerpt that exactly matches its complete cached file also
 carries `complete_file: true`. If every delivered span is whole, the task response
