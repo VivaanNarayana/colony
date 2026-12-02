@@ -1125,13 +1125,13 @@ def test_git_groups_whole_markers_with_different_lengths(
         trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True
     )
     if target_fits:
-        expected = {**markers[0], "text": target_text}
-    elif explicit:
-        expected = excerpt
+        expected = [{**markers[0], "text": target_text}]
     else:
-        expected = {**excerpt, "line": 1, "text": first_line[:8]}
+        expected = [{**excerpt, "line": 1, "text": first_line[:8]}]
+        if explicit:
+            expected.append(excerpt)
     assert len(responses) == 1 and result["git"]["compatibility"] == "matched"
-    assert result["evidence"] == [expected, peer_span]
+    assert result["evidence"] == [*expected, peer_span]
     assert result["complete_files"] == ([target.ref, peer.ref] if target_fits else [peer.ref])
     assert result["evidence_scope"] == ("cited_files" if target_fits else "partial")
     assert "current_repository_reads" not in result
