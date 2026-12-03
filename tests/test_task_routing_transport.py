@@ -139,6 +139,13 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("Summarize the saved finding. Inspect settings.py before answering.", recall),
         ("Before recalling the saved finding, read settings.py. Include the ID of the saved finding.", source),
         ("First, please read settings.py. Recall the saved finding.", source),
+        ("First read settings.py about the saved finding. Include the ID of the saved finding.", source),
+        ("Before reading the saved finding, inspect settings.py. Include the ID of the saved finding.", source),
+        ("First, please read the saved finding.md. Recall the saved finding.", source),
+        ("First, please read the saved finding from settings.py. Recall the saved finding.", source),
+        ("If settings.py is inconclusive, read the saved finding.", source),
+        ('Explain the example "Read the saved finding."', source),
+        ("Do not read the saved finding.", source),
         ("Before you look up the saved finding about timeouts, check settings.py. Recall the saved finding.", source),
         ("Does the same timeout apply when memory is low?", source),
         ("Describe how the code stores saved findings. Save a new finding about it.", source),
@@ -174,6 +181,39 @@ def test_populated_startup_routes_only_requested_recall(running_team):
                 assert (await session.initialize()).instructions.startswith(lead), question
 
     asyncio.run(check())
+
+
+def test_read_saved_finding_uses_one_lookup_and_keeps_read_allowance(running_team):
+    _, homes, repo, _ = running_team
+    canonical = "Include the ID of the saved finding."
+    questions = (canonical, "Read the saved finding.", "First, please read the saved finding. " + canonical)
+    saved = Trail(id="b" * 32, namespace="team", question=questions[-1],
+                  content="Read the saved finding for the timeout rule.",
+                  sources=[snapshot(repo, "settings.py")])
+    assert Client(homes["a"]).push(saved)["stored"]
+
+    async def exercise(question):
+        params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
+            "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
+            "--ns", "team", "--question", question, "--read-only", "--trace-reads", "--read-unit-limit", "1"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            startup = (await session.initialize()).instructions
+            assert startup.startswith("Call research() first.")
+            catalog = await session.list_tools()
+            reply = await session.call_tool("research", {})
+            hit = json.loads(reply.content[0].text)
+            assert hit["id"] == saved.id and hit["content"] == saved.content
+            span, = hit["evidence"]
+            assert (span["ref"], span["line"], span["end_line"]) == ("settings.py", 1, 1)
+            assert span["text"] == (repo / "settings.py").read_text().rstrip("\n")
+            read = await session.call_tool("read", {"path": "settings.py"})
+            assert not read.isError and json.loads(read.content[0].text)["complete_file"]
+            assert (await session.call_tool("read", {"path": "settings.py"})).isError
+            return startup, catalog
+
+    expected = asyncio.run(exercise(canonical))
+    for question in questions[1:]:
+        assert asyncio.run(exercise(question)) == expected
 
 
 @pytest.mark.parametrize("topic,recall_first", [

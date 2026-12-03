@@ -228,6 +228,8 @@ can be partial. A separator at the character limit ends the preceding line.
 The lookup can still cite a trailing empty line when the source confirms it.
 `complete_file` records verified whole-file coverage.
 A read-only recall hit can include a small dependency already verified during lookup.
+A same-name Python package takes precedence over a flat module. Colony checks
+local package metadata before attaching or suggesting the flat module during recall.
 When it does, each ranked excerpt that exactly matches its complete cached file also
 carries `complete_file: true`. If every delivered span is whole, the task response
 places current citations before the saved finding and its attachment metadata.

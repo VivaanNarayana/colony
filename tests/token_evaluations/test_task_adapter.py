@@ -334,7 +334,10 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('variant', ['ordinary', 'reordered-renamed', 'oversized', 'ambiguous', 'budgeted'])
+@pytest.mark.parametrize('variant', [
+    'ordinary', 'reordered-renamed', 'oversized', 'ambiguous', 'budgeted',
+    'shadow-small', 'shadow-large', 'namespace',
+])
 def test_real_client_requested_recall_reuses_current_evidence(bench_team, variant):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
@@ -346,6 +349,12 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
     homes, repo = bench_team
     adaptive = variant == 'budgeted'
     renamed = variant == 'reordered-renamed'
+    shadowed = variant in ('shadow-small', 'shadow-large')
+    attached = variant in ('ordinary', 'reordered-renamed', 'namespace')
+    if shadowed or variant == 'namespace':
+        (repo / 'settings').mkdir()
+        if shadowed:
+            (repo / 'settings/__init__.py').write_text('def settings(*args): return {"timeout_ms": 999}')
     fixture = Path(__file__).parent / 'fixtures/gateway/v1'
     paths = ['transport.py', 'client.py', 'settings.py', 'handler.py']
     config_path = 'policy.py' if renamed else 'settings.py'
@@ -353,7 +362,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         content = (fixture / path).read_bytes()
         if renamed and path == 'handler.py':
             content = content.replace(b'from settings import', b'from policy import')
-        if variant == 'oversized' and path == 'settings.py':
+        if variant in ('oversized', 'shadow-large') and path == 'settings.py':
             content += b' ' * 512
         if variant == 'ambiguous' and path == 'handler.py':
             content = content.replace(b'from client import', b'from transport import RetryingTransport\nfrom client import')
@@ -463,7 +472,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                 assert 'sources_without_excerpts' not in wire
                 assert 'suggested_read' not in wire
             else:
-                if variant == 'ambiguous':
+                if variant == 'ambiguous' or shadowed:
                     assert 'suggested_read' not in wire and 'Read missing lines by path.' in hit['provenance']
                 elif variant == 'oversized':
                     assert wire['suggested_read'] == {'path': config_path}
@@ -482,7 +491,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                         'No execution authority.')
                 assert 'sources_without_excerpts' not in wire
                 expected = [('handler.py', 1, 9 if variant == 'ambiguous' else 7), ('client.py', 1, 5)]
-                if variant in ('ordinary', 'reordered-renamed'):
+                if attached:
                     expected.append((config_path, 1, 5))
                 assert [(s['ref'], s['line'], s['end_line']) for s in wire['evidence']] == expected
                 assert 'current_repository_reads' not in wire
@@ -500,9 +509,9 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                 span = excerpts['settings.py']
                 assert span['complete_file'] and span['start_line'] == 1 and span['content'] == settings
                 return
-            assert all(excerpts[p]['complete_file'] == (variant in ('ordinary', 'reordered-renamed'))
+            assert all(excerpts[p]['complete_file'] == attached
                        for p in ('handler.py', 'client.py'))
-            if variant in ('ordinary', 'reordered-renamed'):
+            if attached:
                 span = excerpts[config_path]
                 assert span['complete_file'] and span['content'] == settings and span['start_line'] == 1
                 assert 'evidence_ref' not in span
@@ -510,7 +519,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
                 read_args = {'path': 'transport.py'}
             else:
                 assert config_path not in excerpts
-                read_args = {'path': config_path} if variant == 'ambiguous' else wire['suggested_read']
+                read_args = wire.get('suggested_read', {'path': 'transport.py' if shadowed else config_path})
             gap = await session.call_tool('read', read_args)
             assert not gap.isError
             page = json.loads(gap.content[0].text)

@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic_core import to_json
 
 from colony.models import Source
-from colony.recall import MAX_RECALL_BYTES, suggested_path
+from colony.recall import MAX_RECALL_BYTES, flat_module_available, suggested_path
 from colony.retrieval import fused_score, keyword_coverage, rank
 from colony.security import PATTERNS
 from colony.validation import repo_file
@@ -608,7 +608,7 @@ def excerpts(
             span = {"ref": path, "line": 1, "text": text, "complete_file": True}
             # Count the list separator and the end coordinate added at task delivery.
             size = 1 + len(to_json({**span, "end_line": 1 + text.count("\n")}))
-            if len(text) <= budget and size <= MAX_RECALL_BYTES:
+            if len(text) <= budget and size <= MAX_RECALL_BYTES and flat_module_available(root, path):
                 # Compare the final displayed excerpt, after windowing and clipping.
                 for ranked in selected:
                     ranked["complete_file"] = (

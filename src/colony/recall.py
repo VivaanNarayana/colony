@@ -1,6 +1,8 @@
 """Bounded source selection for explicit saved-finding recall."""
 
 import ast
+import stat
+from importlib.machinery import all_suffixes
 
 from pydantic_core import to_json
 
@@ -56,6 +58,42 @@ def _called_import_paths(span):
                 if name in imports and name not in local:
                     paths.add(imports[name])
     return paths
+
+
+def flat_module_available(root, path, path_allowed=None):
+    """Check this candidate without reading code or following package-directory links."""
+    if root is None:
+        return False
+    package = path.removesuffix(".py")
+    try:
+        if path_allowed is not None and (
+            path_allowed(path) is not True or path_allowed(package) is not True
+        ):
+            return False
+        if not stat.S_ISREG((root / path).lstat().st_mode):
+            return False
+        try:
+            directory = (root / package).lstat()
+        except FileNotFoundError:
+            return True
+        if stat.S_ISLNK(directory.st_mode) or (
+            getattr(directory, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            return False
+        if stat.S_ISDIR(directory.st_mode):
+            for suffix in all_suffixes():
+                ref = f"{package}/__init__{suffix}"
+                if path_allowed is not None and path_allowed(ref) is not True:
+                    return False
+                try:
+                    (root / ref).lstat()
+                except FileNotFoundError:
+                    continue
+                return False
+        return True
+    except Exception:
+        # Filesystem and host-policy failures only disable optional enrichment.
+        return False
 
 
 def suggested_path(evidence, refs, validated):

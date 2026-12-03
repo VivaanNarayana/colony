@@ -73,36 +73,39 @@ def test_recall_hint_uses_deduplicated_bound_evidence():
      ["policy.py", "other.py"], None),
     ("from policy import pick\ndef caller():\n    return impl()", ["policy.py"], None),
 ])
-def test_recall_suggests_one_validated_called_dependency(source, targets, expected):
-    assert_recall_suggestion(source, targets, expected)
+def test_recall_suggests_one_validated_called_dependency(tmp_path, source, targets, expected):
+    assert_recall_suggestion(tmp_path, source, targets, expected)
 
 
-def assert_recall_suggestion(source, targets, expected):
+def assert_recall_suggestion(root, source, targets, expected):
+    for target in targets:
+        if "/" not in target:
+            (root / target).touch()
     refs = ["entry.py", *targets]
     raw = {"hit": True, "status": "validated", "match_kind": "answer", "content": "Saved rule.",
            "provenance": SAVED_ANSWER_PROVENANCE, "checks": [{"ref": r, "result": "validated"} for r in refs],
            "sources": [{"ref": r, "content_hash": "a" * 64} for r in refs],
            "evidence": [{"ref": refs[0], "line": 1, "text": source}]}
-    result = _render_unbudgeted_lookup(raw, recall_first=True)
+    result = _render_unbudgeted_lookup(raw, recall_first=True, root=root)
     if expected:
         assert result["suggested_read"] == {"path": expected}
         for check in raw["checks"]:
             check["result"] = "unverified"
-            assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True)
+            assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True, root=root)
             check["result"] = "validated"
     else:
         assert "suggested_read" not in result
 
 
 @pytest.mark.parametrize("expected_bytes", [128, 129])
-def test_recall_hint_respects_serialized_byte_limit(expected_bytes):
+def test_recall_hint_respects_serialized_byte_limit(tmp_path, expected_bytes):
     # One ASCII character changes the wire size by one byte. The module name
     # is a valid multibyte Python identifier on both sides of the limit.
     module = "é" * 47 + "a" * (expected_bytes - 127)
     target = module + ".py"
     source = f"from {module} import pick\ndef caller():\n    return pick()"
     assert len(to_json({"suggested_read": {"path": target}})) == expected_bytes
-    assert_recall_suggestion(source, [target], target if expected_bytes == 128 else None)
+    assert_recall_suggestion(tmp_path, source, [target], target if expected_bytes == 128 else None)
 
 
 @pytest.mark.parametrize("checks", [None, "validated", [{"ref": "policy.py", "result": "unverified"}]])
@@ -121,7 +124,7 @@ def test_unsupported_recall_checks_preserve_the_saved_answer(checks):
 
 @pytest.mark.parametrize("case", [
     "complete", "older-server", "denied-path", "stale", "raw-size", "wire-size",
-    "blank", "outside-scan", "remaining-budget",
+    "blank", "outside-scan", "remaining-budget", "metadata-denied", "ranked-shadow", "client-shadow",
 ])
 def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     import httpx
@@ -133,6 +136,8 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     caller = "from policy import select\ndef caller():\n    return select()"
     dependency = "from other import load\r\ndef select():\r\n    return load()\r\n# password=privatevalue"
     files = {"caller.py": caller, "peer.py": "# peer", "other.py": "def load(): return 42"}
+    if case == "ranked-shadow":
+        dependency = "def select(): return 42"
     if case == "raw-size":
         dependency += "x" * 513  # The raw secret exceeds the cap even after scrubbing makes it small.
     if case == "wire-size":
@@ -147,6 +152,10 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     files["policy.py"] = dependency
     for ref, text in files.items():
         (repo / ref).write_bytes(text.encode())
+    if case in {"metadata-denied", "ranked-shadow"}:
+        (repo / "policy").mkdir()
+        if case == "ranked-shadow":
+            (repo / "policy/__init__.py").write_text("def select(): return 999")
     question = "Recall the saved finding about policy selection."
     sources = [snapshot(repo, ref) for ref in files]
     finding = Trail(id="b" * 32, namespace="team", question=question, content="Selection rule.", sources=sources)
@@ -155,7 +164,8 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
         (repo / "policy.py").write_bytes(b"# changed")
     # Pin only the retrieval scores. The actual reads, validation, selection and wire delivery run.
     monkeypatch.setattr(context, "keyword_coverage", lambda q, texts: [
-        float("def caller" in text or "# peer" in text) for text in texts])
+        float("def caller" in text or ("def select" if case == "ranked-shadow" else "# peer") in text)
+        for text in texts])
     visited = []
     read_bytes = Path.read_bytes
 
@@ -173,13 +183,25 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     def forward(url, **kwargs):
         requests.append((url, kwargs["json"].copy(), kwargs["headers"].get("Prefer")))
-        if case == "older-server":
+        if case in {"older-server", "metadata-denied"}:
             kwargs["headers"] = {k: v for k, v in kwargs["headers"].items() if k != "Prefer"}
         return post(url, **kwargs)
 
     monkeypatch.setattr(httpx, "post", forward)
-    task = TaskMCP(Workflow(client, "team", repo, read_only=True), question,
-                   read_path_allowed=lambda ref: case != "denied-path" or ref != "policy.py")
+    def allowed(ref):
+        if case == "metadata-denied" and ref == "policy/__init__.py":
+            raise PermissionError(ref)
+        return case != "denied-path" or ref != "policy.py"
+
+    working_repo = repo
+    if case == "client-shadow":
+        working_repo = repo.parent / "client-checkout"
+        working_repo.mkdir()
+        for ref, text in files.items():
+            (working_repo / ref).write_bytes(text.encode())
+        (working_repo / "policy").mkdir()
+        (working_repo / "policy/__init__.py").touch()
+    task = TaskMCP(Workflow(client, "team", working_repo, read_only=True), question, read_path_allowed=allowed)
     task._recall_first = True  # The stdio regression exercises populated-store startup.
     wire = json.loads(asyncio.run(task.call_tool("research", {}))[0].text)
     assert requests == [(client.url + "/ask", {"question": question, "namespace": "team"}, RECALL_PREFERENCE)]
@@ -194,6 +216,18 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     assert ordinary["id"] == wire["id"] == finding.id and wire["content"] == finding.content
     assert wire["checks"] == ordinary["checks"] and wire["sources"] == ordinary["sources"]
+    if case == "client-shadow":
+        assert [s["ref"] for s in wire["evidence"]] == ["caller.py", "peer.py", "policy.py"]
+        assert wire["evidence"][-1]["complete_file"] and "def select" in wire["evidence"][-1]["text"]
+        assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
+        return
+    if case in {"metadata-denied", "ranked-shadow"}:
+        assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
+        assert all(span["text"] == original["text"] and span["ref"] == original["ref"]
+                   for span, original in zip(wire["evidence"], ordinary["evidence"], strict=True))
+        refs = [e["ref"] for e in wire["evidence"]]
+        assert refs == ["caller.py", "policy.py" if case == "ranked-shadow" else "peer.py"]
+        return
     assert [e["ref"] for e in ordinary["evidence"]] == ["caller.py", "peer.py"]
     if case == "complete":
         assert responses[-1]["evidence"][:2] == [
