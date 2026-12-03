@@ -405,7 +405,7 @@ class Client:
                     return finish({"hit": False, "reason": "git_context_unsupported"})
                 payload["git_context"] = context.model_dump()
             preference = {"prefer": RECALL_PREFERENCE} if complete_recall else {}
-            if recall_bounds and not complete_recall:
+            if recall_bounds and not complete_recall and context is None:
                 preference["prefer"] = RECALL_BOUNDS_PREFERENCE
             result = self.request("/ask", payload, **preference)
             expected_profile = response_profile if negotiated_profile else None
@@ -436,6 +436,8 @@ class Client:
                 options = {"context_budget": budget} if budget is not None else {}
                 if path_allowed is not None:
                     options["path_allowed"] = path_allowed
+                if recall_bounds and budget is None:
+                    options["recall_bounds"] = True
                 result = verify_lookup(
                     result, repo, context, whole_files=include_evidence_files, **options
                 )

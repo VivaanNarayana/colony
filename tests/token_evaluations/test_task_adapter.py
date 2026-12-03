@@ -336,9 +336,11 @@ def test_real_client_batches_within_remaining_units(bench_team, searches, oversi
 
 @pytest.mark.parametrize('variant', [
     'ordinary', 'reordered-renamed', 'oversized', 'ambiguous', 'budgeted',
-    'shadow-small', 'shadow-large', 'namespace',
+    'shadow-small', 'shadow-large', 'extension-small', 'extension-large', 'namespace',
 ])
 def test_real_client_requested_recall_reuses_current_evidence(bench_team, variant):
+    from importlib.machinery import EXTENSION_SUFFIXES
+
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -349,9 +351,11 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
     homes, repo = bench_team
     adaptive = variant == 'budgeted'
     renamed = variant == 'reordered-renamed'
-    shadowed = variant in ('shadow-small', 'shadow-large')
+    shadowed = variant in ('shadow-small', 'shadow-large', 'extension-small', 'extension-large')
     attached = variant in ('ordinary', 'reordered-renamed', 'namespace')
-    if shadowed or variant == 'namespace':
+    if variant.startswith('extension-'):
+        (repo / ('settings' + EXTENSION_SUFFIXES[0])).touch()
+    elif shadowed or variant == 'namespace':
         (repo / 'settings').mkdir()
         if shadowed:
             (repo / 'settings/__init__.py').write_text('def settings(*args): return {"timeout_ms": 999}')
@@ -362,7 +366,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
         content = (fixture / path).read_bytes()
         if renamed and path == 'handler.py':
             content = content.replace(b'from settings import', b'from policy import')
-        if variant in ('oversized', 'shadow-large') and path == 'settings.py':
+        if variant in ('oversized', 'shadow-large', 'extension-large') and path == 'settings.py':
             content += b' ' * 512
         if variant == 'ambiguous' and path == 'handler.py':
             content = content.replace(b'from client import', b'from transport import RetryingTransport\nfrom client import')

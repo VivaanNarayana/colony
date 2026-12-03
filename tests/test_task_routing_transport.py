@@ -50,7 +50,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             "--ns",
             "team",
             "--question",
-            "What is the timeout?" if route == "present" else "Summarize the finding we saved earlier.",
+            "What is the timeout?" if route == "present" else "Retrieve the finding we saved earlier.",
             "--trace-reads",
             "--read-only",
             "--read-unit-limit",
@@ -139,6 +139,13 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("Summarize the saved finding. Inspect settings.py before answering.", recall),
         ("Before recalling the saved finding, read settings.py. Include the ID of the saved finding.", source),
         ("First, please read settings.py. Recall the saved finding.", source),
+        ("Read settings.py, then retrieve the saved finding and report its ID.", source),
+        ("Look up the saved finding, but first read settings.py.", source),
+        ("If the timeout changed, retrieve the saved finding.", source),
+        ('Explain the example "Look up the saved finding and report its ID."', source),
+        ("Look up the timeout in settings.py.", source),
+        ("Look up the timeout in settings.py first. Retrieve the ID of the saved finding.", source),
+        ("Retrieve the ID of the saved finding.", recall),
         ("Recall the saved finding, but first read `settings.py`.", source),
         ("Read the saved finding but first read settings.py.", source),
         ("Read the saved finding, then inspect settings.py.", recall),
@@ -189,7 +196,9 @@ def test_populated_startup_routes_only_requested_recall(running_team):
 def test_read_saved_finding_uses_one_lookup_and_keeps_read_allowance(running_team):
     _, homes, repo, _ = running_team
     canonical = "Include the ID of the saved finding."
-    questions = (canonical, "Read the saved finding.", "First, please read the saved finding. " + canonical)
+    questions = (canonical, "Recall the saved finding and report its ID.",
+                 "Look up the saved finding and report its ID.", "Retrieve the saved finding and report its ID.",
+                 "Read the saved finding.", "First, please read the saved finding. " + canonical)
     saved = Trail(id="b" * 32, namespace="team", question=questions[-1],
                   content="Read the saved finding for the timeout rule.",
                   sources=[snapshot(repo, "settings.py")])

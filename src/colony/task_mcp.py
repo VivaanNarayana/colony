@@ -88,8 +88,10 @@ _FINDING_END = (
     r"(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b|\s+(?:about|for|from|on|and|after|earlier|first)\b"
     r"|\s*[.!?;,]|\s*$)"
 )
-_READ_FINDING = re.compile(
-    rf"\bread(ing)?(?=\s+{_FINDING}(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+)){_FINDING_END})",
+_FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
+_RECALL_ALIAS = re.compile(
+    rf"\b(?:read(ing)?|look\s+up|retrieve)(?=\s+{_FINDING_DETAIL}{_FINDING}"
+    rf"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+)){_FINDING_END})",
     re.IGNORECASE,
 )
 _RECALL_REQUEST = re.compile(
@@ -97,7 +99,7 @@ _RECALL_REQUEST = re.compile(
     (?:(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|report|recall|summarize|describe|quote)\s+
-        (?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?{_FINDING}{_FINDING_END}
+        {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
       | what\s+(?:is|was)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |{_FINDING}(?:[’']s)?\s+(?:id|identifier|content|rule)\b)
       | what\s+did\s+(?:{_FINDING}\s+say\b|(?:we|you|I)\s+(?:save|store)
@@ -106,7 +108,7 @@ _RECALL_REQUEST = re.compile(
     re.IGNORECASE | re.VERBOSE,
 )
 _RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when)\b|^\s*for example\b|,\s*for example\s*$", re.IGNORECASE)
-_FILE_ACTION = r"(?:read|check|inspect|open)"
+_FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _ORDERED_ACTION = (
     r"\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
     rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
@@ -210,7 +212,7 @@ def _unconditional_recall(sentence):
 
 def _requests_saved_finding(question: str) -> bool:
     # Classify the direct object before checking the order of source and recall actions.
-    prose = _READ_FINDING.sub(r"recall\g<1>", _question_prose(question))
+    prose = _RECALL_ALIAS.sub(r"recall\g<1>", _question_prose(question))
     requested = False
     for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
         if _unconditional_recall(sentence):
@@ -457,7 +459,7 @@ class TaskMCP(FastMCP):
                 complete_recall = self._recall_first and workflow.read_only and workflow.repository_id is None
                 if complete_recall:
                     options["complete_recall"] = True
-                elif self._recall_first and workflow.repository_id is None:
+                elif self._recall_first:
                     options["recall_bounds"] = True
                 result = workflow.client.ask(self.question, workflow.namespace, **options)
                 result = _render_unbudgeted_lookup(

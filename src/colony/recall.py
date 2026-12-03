@@ -2,7 +2,7 @@
 
 import ast
 import stat
-from importlib.machinery import BuiltinImporter, FrozenImporter, all_suffixes
+from importlib.machinery import EXTENSION_SUFFIXES, BuiltinImporter, FrozenImporter, all_suffixes
 
 from pydantic_core import to_json
 
@@ -60,6 +60,19 @@ def _called_import_paths(span):
     return paths
 
 
+def _can_rule_out_file(root, ref, path_allowed):
+    if path_allowed is not None and path_allowed(ref) is not True:
+        return False
+    try:
+        entry = (root / ref).lstat()
+    except FileNotFoundError:
+        return True
+    # A plain directory cannot load as a file. A link or reparse point is ambiguous.
+    return stat.S_ISDIR(entry.st_mode) and not (
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
 def flat_module_available(root, path, path_allowed=None):
     """Check this candidate without reading code or following package-directory links."""
     if root is None:
@@ -75,6 +88,9 @@ def flat_module_available(root, path, path_allowed=None):
             return False
         if not stat.S_ISREG((root / path).lstat().st_mode):
             return False
+        # FileFinder tries extension loaders before the source loader.
+        if not all(_can_rule_out_file(root, package + suffix, path_allowed) for suffix in EXTENSION_SUFFIXES):
+            return False
         try:
             directory = (root / package).lstat()
         except FileNotFoundError:
@@ -84,15 +100,8 @@ def flat_module_available(root, path, path_allowed=None):
         ):
             return False
         if stat.S_ISDIR(directory.st_mode):
-            for suffix in all_suffixes():
-                ref = f"{package}/__init__{suffix}"
-                if path_allowed is not None and path_allowed(ref) is not True:
-                    return False
-                try:
-                    (root / ref).lstat()
-                except FileNotFoundError:
-                    continue
-                return False
+            return all(_can_rule_out_file(root, f"{package}/__init__{suffix}", path_allowed)
+                       for suffix in all_suffixes())
         return True
     except Exception:
         # Filesystem and host-policy failures only disable optional enrichment.

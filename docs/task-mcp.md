@@ -222,14 +222,14 @@ namespace, configured repository identity and `empty`/`present` state. Only a
 zero active-row result in the authorized namespace enables the confirmed-empty hint.
 Stale, unverified and unrelated active memories conservatively count as present.
 After a lookup, reuse the current excerpts for claims they support and read missing
-evidence directly by path when known. For ordinary validated saved answers on the
+evidence directly by path when known. For ordinary validated saved answers and matched Git saved answers on the
 recall-first route, `evidence[].end_line` identifies the last displayed line, which
 can be partial. A separator at the character limit ends the preceding line.
 The lookup can still cite a trailing empty line when the source confirms it.
 `complete_file` records verified whole-file coverage.
 A read-only recall hit can include a small dependency already verified during lookup.
-A same-name Python package takes precedence over a flat module. Colony checks
-local package metadata before attaching or suggesting the flat module during recall.
+A same-name package or native extension can take precedence over a flat Python module.
+Colony checks local metadata before attaching or suggesting the flat module during recall.
 When it does, each ranked excerpt that exactly matches its complete cached file also
 carries `complete_file: true`. If every delivered span is whole, the task response
 places current citations before the saved finding and its attachment metadata.

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import permutations
 from pathlib import Path
 from unittest.mock import Mock
@@ -125,7 +126,7 @@ def test_unsupported_recall_checks_preserve_the_saved_answer(checks):
 @pytest.mark.parametrize("case", [
     "complete", "older-server", "denied-path", "stale", "raw-size", "wire-size",
     "blank", "outside-scan", "remaining-budget", "metadata-denied", "ranked-shadow", "client-shadow",
-    "builtin-small", "builtin-large",
+    "builtin-small", "builtin-large", "extension-small", "extension-large", "extension-denied", "client-extension",
 ])
 def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     import httpx
@@ -139,7 +140,10 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     files = {"caller.py": caller, "peer.py": "# peer", "other.py": "def load(): return 42"}
     if case == "ranked-shadow":
         dependency = "def select(): return 42"
-    if case == "raw-size":
+    extension = "policy" + EXTENSION_SUFFIXES[-1]
+    if case in {"extension-small", "extension-large"}:
+        (repo / extension).touch()
+    if case in {"raw-size", "extension-large"}:
         dependency += "x" * 513  # The raw secret exceeds the cap even after scrubbing makes it small.
     if case == "wire-size":
         dependency = "#" + '"' * 250
@@ -188,24 +192,28 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     def forward(url, **kwargs):
         requests.append((url, kwargs["json"].copy(), kwargs["headers"].get("Prefer")))
-        if case in {"older-server", "metadata-denied"}:
+        if case in {"older-server", "metadata-denied", "extension-denied"}:
             kwargs["headers"] = {k: v for k, v in kwargs["headers"].items() if k != "Prefer"}
         return post(url, **kwargs)
 
     monkeypatch.setattr(httpx, "post", forward)
     def allowed(ref):
-        if case == "metadata-denied" and ref == "policy/__init__.py":
+        if ((case == "metadata-denied" and ref == "policy/__init__.py")
+                or (case == "extension-denied" and ref == extension)):
             raise PermissionError(ref)
         return case != "denied-path" or ref != "policy.py"
 
     working_repo = repo
-    if case == "client-shadow":
+    if case in {"client-shadow", "client-extension"}:
         working_repo = repo.parent / "client-checkout"
         working_repo.mkdir()
         for ref, text in files.items():
             (working_repo / ref).write_bytes(text.encode())
-        (working_repo / "policy").mkdir()
-        (working_repo / "policy/__init__.py").touch()
+        if case == "client-extension":
+            (working_repo / extension).touch()
+        else:
+            (working_repo / "policy").mkdir()
+            (working_repo / "policy/__init__.py").touch()
     task = TaskMCP(Workflow(client, "team", working_repo, read_only=True), question, read_path_allowed=allowed)
     task._recall_first = True  # The stdio regression exercises populated-store startup.
     wire = json.loads(asyncio.run(task.call_tool("research", {}))[0].text)
@@ -221,12 +229,13 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     assert ordinary["id"] == wire["id"] == finding.id and wire["content"] == finding.content
     assert wire["checks"] == ordinary["checks"] and wire["sources"] == ordinary["sources"]
-    if case == "client-shadow":
+    if case in {"client-shadow", "client-extension"}:
         assert [s["ref"] for s in wire["evidence"]] == ["caller.py", "peer.py", "policy.py"]
         assert wire["evidence"][-1]["complete_file"] and "def select" in wire["evidence"][-1]["text"]
         assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
         return
-    if case in {"metadata-denied", "ranked-shadow", "builtin-small", "builtin-large"}:
+    if case in {"metadata-denied", "ranked-shadow", "builtin-small", "builtin-large",
+                "extension-denied", "extension-small", "extension-large"}:
         assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
         assert all(span["text"] == original["text"] and span["ref"] == original["ref"]
                    for span, original in zip(wire["evidence"], ordinary["evidence"], strict=True))
@@ -640,6 +649,53 @@ def test_real_recall_citation_ends_at_displayed_source(
     assert span["line"] == 1 and span["end_line"] == expected_end
     assert span["text"] == (first + "\n" + second)[:2400]
     assert "trailing_blank_line" not in span and block.text.count(first) == 1
+
+
+@pytest.mark.parametrize("first,second,width,end", [
+    ("x" * 2399, "NEXT", 2400, 2),
+    ("x" * 2398, "NEXT", 2400, 3),
+    ("x" * 2399, "", 2400, 3),
+    ("first", "second", 12, 3),
+], ids=["clipped-separator", "clipped-next-line", "verified-blank", "multiline"])
+def test_matched_git_recall_bounds_use_one_local_slice(transport, monkeypatch, first, second, width, end):
+    client, repo, store, responses = transport
+    local = "header\n" + first + "\n" + second + "\n"
+    trail = publish(client, repo, git=True, file_texts=[local], content="The saved rule.")
+    source, = trail.sources
+    question = "Recall the saved finding about configured values."
+    hint = {"ref": source.ref, "line": 2, "text": "?" * width, "end_line": 999,
+            "trailing_blank_line": True}
+    page = repo / source.ref
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def observe(path):
+        if path == page:
+            reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", observe)
+    task = TaskMCP(Workflow(client, "team", repo, repository_id="project", read_only=True), question)
+    with monkeypatch.context() as responses_patch:
+        serve_citations(store, responses_patch, match_kind="answer", evidence=[hint])
+        ordinary = client.ask(question, "team", repo=repo, repository_id="project")
+        assert "end_line" not in ordinary["evidence"][0] and reads
+        original_reads = reads.copy()
+        reads.clear()
+        block = asyncio.run(recall_block(task, responses_patch))
+    result = json.loads(block.text)
+    assert len(responses) == 2 and reads == original_reads
+    assert result["id"] == trail.id and result["content"] == trail.content
+    assert result["sources"][0]["content_hash"] == source.content_hash
+    assert result["provenance"] == ordinary["provenance"] and result["git"]["compatibility"] == "matched"
+    expected = (first + "\n" + second)[:width]
+    assert result["evidence"] == [{"ref": source.ref, "line": 2, "text": expected,
+                                   "complete_file": False, "end_line": end}]
+    assert "current_repository_reads" not in result and block.text.count('"end_line"') == 1
+    if end == 2:
+        page.write_text("changed", encoding="utf-8")
+        stale = client.ask(question, "team", repo=repo, repository_id="project", recall_bounds=True)
+        assert "content" not in stale and "evidence" not in stale
 
 
 def test_writable_recall_preserves_stale_fallback(transport, monkeypatch):
