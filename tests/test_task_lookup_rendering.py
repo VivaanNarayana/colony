@@ -626,12 +626,12 @@ async def recall_block(task, monkeypatch):
 
 
 @pytest.fixture
-def saved_dependency(transport, monkeypatch):
+def saved_dependency(transport, monkeypatch, request):
     from colony import context
 
     client, repo, _, _ = transport
     files = {"caller.py": "from policy import pick\ndef caller():\n    return pick()",
-             "peer.py": "# peer", "policy.py": "def pick(): return 7"}
+             "peer.py": "# peer", "policy.py": "def pick(): return 7" + " " * getattr(request, "param", 0)}
     for ref, body in files.items():
         (repo / ref).write_text(body, encoding="utf-8")
     finding = Trail(id="a" * 32, namespace="team", question="Recall the saved finding.",
@@ -702,7 +702,8 @@ def test_recall_binds_optional_occurrence_before_merging(
     assert "recall_attachment" not in json.dumps(wire)
 
 
-@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("read_only,saved_dependency", [(True, 0), (True, 513), (False, 0)],
+                         indirect=["saved_dependency"])
 def test_two_argument_transport_preserves_recall_wire(transport, saved_dependency, monkeypatch, read_only):
     import httpx
 
@@ -719,7 +720,7 @@ def test_two_argument_transport_preserves_recall_wire(transport, saved_dependenc
 
     class LoggingClient(Client):
         def request(self, route, payload):
-            return super().request(route, payload)
+            return super().request(route, payload.copy())
 
     class PreferenceClient(Client):
         def request(self, route, payload, *, prefer=None):
@@ -734,9 +735,11 @@ def test_two_argument_transport_preserves_recall_wire(transport, saved_dependenc
 
     native = recall(client)
     assert json.loads(native)["id"] == saved_dependency.id
-    if read_only:
+    if read_only and (repo / "policy.py").stat().st_size <= 512:
         assert json.loads(native)["evidence"][-1]["ref"] == "policy.py"
         assert "suggested_read" not in json.loads(native)
+    elif read_only:
+        assert json.loads(native)["suggested_read"] == {"path": "policy.py"}
     assert recall(LoggingClient(client.home)) == native
     assert recall(PreferenceClient(client.home)) == native
     assert calls == [({"question": saved_dependency.question, "namespace": "team"}, expected)] * 3
@@ -782,10 +785,13 @@ def test_forwarded_preference_is_local_to_its_request(transport, saved_dependenc
 
     class Host(Client):
         def request(self, route, payload):
+            if saved_payload:
+                return super().request(route, payload)
             saved_payload.append(payload)
             nested.request(route, payload)
             super().request(route, {**payload, "question": "Another lookup"})
-            super().request(route, payload)
+            self.ask(payload["question"], payload["namespace"])
+            super().request(route, payload.copy())
             raise TypeError("after forwarding")
 
     host = Host(client.home)
@@ -793,7 +799,7 @@ def test_forwarded_preference_is_local_to_its_request(transport, saved_dependenc
         host.ask(saved_dependency.question, "team", complete_recall=True)
     payload, = saved_payload
     Client.request(host, "/ask", payload)
-    assert preferences == [None, None, RECALL_PREFERENCE, None]
+    assert preferences == [None, None, None, RECALL_PREFERENCE, None]
 
 
 @pytest.mark.parametrize("read_only", [True, False], ids=["read-only", "writable"])

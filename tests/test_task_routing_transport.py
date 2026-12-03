@@ -190,6 +190,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("Recall the saved finding about what happens when the source files disagree.", recall),
         ("Recall the saved finding about what happens after you have read settings.py.", recall),
         ("Look up the saved finding about what happens after first reading settings.py.", recall),
+        ("Retrieve the saved finding after first reading `settings.py`.", source),
+        ("Once you've first inspected settings.py, recall the saved finding.", source),
         ("Retrieve the saved finding, then read settings.py first.", recall),
         ("Recall the saved finding about what happens after startup only after you've checked settings.py.", source),
         ("Recall the saved finding, then report only when the source files disagree.", recall),

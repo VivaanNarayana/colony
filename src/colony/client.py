@@ -273,7 +273,7 @@ class Client:
     def request(self, route: str, payload: dict, *, prefer: str | None = None):
         forwarded = _forwarded_preference.get()
         if (prefer is None and route == "/ask" and forwarded is not None
-                and forwarded[0] is self and forwarded[1] is payload):
+                and forwarded[0] is self and forwarded[1] == payload):
             prefer = forwarded[2]
         headers = {**self.headers, "Prefer": prefer} if prefer else self.headers
         response = httpx.post(self.url + route, json=payload, headers=headers, timeout=5)
@@ -288,18 +288,23 @@ class Client:
 
     def _ask_request(self, payload, prefer):
         request = self.request
-        if prefer is None:
+        if prefer is None and _forwarded_preference.get() is None:
             return request("/ask", payload)
-        # Bind before dispatch so an exception inside a host hook never resends /ask.
-        try:
-            signature(request).bind("/ask", payload, prefer=prefer)
-        except (TypeError, ValueError):
-            token = _forwarded_preference.set((self, payload, prefer))
+        if prefer is not None:
+            # Bind before dispatch so an exception inside a host hook never resends /ask.
             try:
-                return request("/ask", payload)
-            finally:
-                _forwarded_preference.reset(token)
-        return request("/ask", payload, prefer=prefer)
+                signature(request).bind("/ask", payload, prefer=prefer)
+            except (TypeError, ValueError):
+                pass  # Original two-argument host, or an opaque callable.
+            else:
+                return request("/ask", payload, prefer=prefer)
+        # A forwarding hook may copy the JSON. Nested lookups with the same
+        # payload get their own preference, including ordinary lookups with none.
+        token = _forwarded_preference.set((self, payload, prefer))
+        try:
+            return request("/ask", payload)
+        finally:
+            _forwarded_preference.reset(token)
 
     def memory_availability(self, namespace: str, repository_id: str | None = None) -> str:
         """A fresh scoped hint, never a cached answer or evidence of relevance/absence."""
