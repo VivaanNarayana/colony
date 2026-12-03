@@ -85,13 +85,13 @@ _FINDING = (
     r"|findings?\s+(?:that\s+)?(?:we|you|I)\s+(?:saved|stored))"
 )
 _FILE_GERUND = r"(?:reading|checking|inspecting|opening|looking\s+up|retrieving)"
-_SOURCE_STEP = (
-    r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:first\s+)?"
-    rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
-)
+_SOURCE_SUBJECT = r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:first\s+)?"
+_SOURCE_VERB = rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
+_SOURCE_STEP = _SOURCE_SUBJECT + _SOURCE_VERB
+_RECALL_SOURCE_STEP = _SOURCE_SUBJECT + rf"(?:finish(?:ed|ing)?\s+{_FILE_GERUND}\b|{_SOURCE_VERB})"
 _FINDING_END = (
     r"(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b|\s+(?:about|for|from|on|and|after|earlier|first)\b"
-    rf"|\s+once\s+{_SOURCE_STEP}|\s*[.!?;,]|\s*$)"
+    rf"|\s+once\s+{_RECALL_SOURCE_STEP}|\s*[.!?;,]|\s*$)"
 )
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
@@ -101,11 +101,12 @@ _RECALL_ALIAS = re.compile(
     re.IGNORECASE,
 )
 _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
+_ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|report|summarize|describe|quote)"
 _RECALL_REQUEST = re.compile(
     rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?
     (?:(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
-        (?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|report|recall|summarize|describe|quote)\s+
+        (?:{_ANSWER_ACTION}|recall)\s+
         {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
       | what\s+(?:is|was)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |{_FINDING}(?:[’']s)?\s+(?:id|identifier|content|rule)\b)
@@ -121,11 +122,18 @@ _RECALL_PREFIX_GUARD = re.compile(
 )
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
+_COMMAND = rf"(?:{_NEXT_ACTION}|{_ANSWER_ACTION}|recall|trace|run|list|search|write)(?=[.!?]?(?:\s|$))"
 _ORDERED_ACTION = (
-    rf"(?:\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?{_NEXT_ACTION}"
-    rf"|\bthen\s*,?\s*(?:after|once)\s+{_SOURCE_STEP}"
-    rf"|\band\s+(?:after|once)\s+{_SOURCE_STEP}[^!?;\n]*?,\s*(?:please\s+)?{_NEXT_ACTION})"
+    rf"(?:\band\s+(?:{_NEXT_ACTION}(?=\s)|please\s+{_COMMAND}"
+    rf"|{_ANSWER_ACTION}\s+(?:me|us|the|an?|this|that|its?|their|both)\b)"
+    rf"|(?:,\s*and|\bthen)\s+(?:please\s+)?{_COMMAND}"
+    rf"|\bthen\s*,?\s*(?:after|once)\s+{_RECALL_SOURCE_STEP}"
+    rf"|\band\s+(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?:please\s+)?{_COMMAND})"
 )
+_COMMAND_START = re.compile(
+    rf"\s*(?:(?:and\s+)?(?:then|next)[, ]+|(?:(?:can|could)\s+you\s+|please\s+)|{_COMMAND})", re.I
+)
+_BEFORE_DOING_SO = re.compile(rf"\s*before\s+(?:doing|you\s+do)\s+so,?\s+(?:please\s+)?{_FILE_ACTION}\b", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
 # Compound locations often end in a plural noun. Exclude misleading endings
 # such as "pass" and "focus", and require a boundary after the location.
@@ -148,21 +156,26 @@ _RECALL_TAIL = re.compile(
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless|when)|what[- ]if)\b)"
-    rf"|(?P<condition>\bonce\s+{_SOURCE_STEP}|(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
+    rf"|(?P<condition>\bonce\s+{_RECALL_SOURCE_STEP}|(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.IGNORECASE,
 )
 
 
-_FILE_FIRST = re.compile(
-    rf"(?:(?:(?:^|[.!?;,\n])\s*|\bbut\s+)first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?(?:{_FILE_ACTION}|{_FILE_GERUND})\b"
-    rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
-    rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
-    r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
-    rf"{_SOURCE_STEP}"
-    rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:(?:you\s+)?(?:recall|look|research|retriev|summari)|(?:doing|you\s+do)\s+so\b))"
-    rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
-    re.IGNORECASE,
-)
+def _file_first_pattern(source_step):
+    return re.compile(
+        rf"(?:(?:(?:^|[.!?;,\n])\s*|\bbut\s+)first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?(?:{_FILE_ACTION}|{_FILE_GERUND})\b"
+        rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
+        rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
+        r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
+        rf"{source_step}"
+        rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:(?:you\s+)?(?:recall|look|research|retriev|summari)|(?:doing|you\s+do)\s+so\b))"
+        rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
+        re.IGNORECASE,
+    )
+
+
+_FILE_FIRST = _file_first_pattern(_SOURCE_STEP)
+_RECALL_FILE_FIRST = _file_first_pattern(_RECALL_SOURCE_STEP)
 
 
 _REPOSITORY = r"(?:(?:this|the|our)\s+)?(?:current\s+)?(?:repo(?:sitory)?|codebase)"
@@ -202,39 +215,49 @@ def _requests_repository_containment(question: str) -> bool:
     return False
 
 
-def _unconditional_recall(sentence):
+def _unconditional_recall_end(sentence):
+    """Return the end of an affirmative recall clause, or None if the request is qualified."""
     match = _RECALL_REQUEST.search(sentence)
     if not match or _RECALL_PREFIX_GUARD.search(sentence, 0, match.start()):
-        return False
+        return None
     # Stop at the next command. A prerequisite inside that command governs
     # its own action, while "recall ... after reading" still governs recall.
     start, end = 0, len(sentence)
     for marker in _RECALL_TAIL.finditer(sentence, match.end()):
         if marker.lastgroup == "condition":
-            return False
+            return None
         if marker.lastgroup == "action":
             end = marker.start()
             break
-        if _FILE_FIRST.search(sentence, start, marker.start()):
-            return False
+        if _RECALL_FILE_FIRST.search(sentence, start, marker.start()):
+            return None
         # A prerequisite inside the named topic describes the finding itself.
         start = marker.end()
-    return not _FILE_FIRST.search(sentence, start, end)
+    return None if _RECALL_FILE_FIRST.search(sentence, start, end) else end
 
 
 def _requests_saved_finding(question: str) -> bool:
     # Classify the direct object before checking the order of source and recall actions.
     prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], _question_prose(question))
     requested = False
+    recall_is_antecedent = False
     for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
-        if _unconditional_recall(sentence):
+        if requested and _BEFORE_DOING_SO.match(sentence):
+            # A prerequisite of a later command cannot move that read ahead of recall.
+            if recall_is_antecedent:
+                return False
+            continue
+        recall_end = _unconditional_recall_end(sentence)
+        if recall_end is not None:
             requested = True
-        # "Before doing so, read X first" can qualify an earlier recall.
+            recall_is_antecedent = recall_end == len(sentence)
         # "Then read X before looking up Y" explicitly follows it.
-        elif _FILE_FIRST.search(sentence) and not (
+        elif _RECALL_FILE_FIRST.search(sentence) and not (
             requested and re.match(r"\s*(?:and\s+)?then\b", sentence, re.IGNORECASE)
         ):
             return False
+        elif _COMMAND_START.match(sentence):
+            recall_is_antecedent = False
     return requested
 
 
