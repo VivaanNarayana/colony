@@ -17,7 +17,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic_core import to_json
 
-from colony.client import Client
+from colony.client import Client, accepts_recall_option
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession
 from colony.models import ContextBudget
@@ -84,9 +84,14 @@ _FINDING = (
     r"(?:(?:previously\s+)?(?:saved|stored|prior|previous)\s+(?:[\w-]+\s+){0,2}findings?"
     r"|findings?\s+(?:that\s+)?(?:we|you|I)\s+(?:saved|stored))"
 )
+_FILE_GERUND = r"(?:reading|checking|inspecting|opening|looking\s+up|retrieving)"
+_SOURCE_STEP = (
+    r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:first\s+)?"
+    rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
+)
 _FINDING_END = (
     r"(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b|\s+(?:about|for|from|on|and|after|earlier|first)\b"
-    r"|\s*[.!?;,]|\s*$)"
+    rf"|\s+once\s+{_SOURCE_STEP}|\s*[.!?;,]|\s*$)"
 )
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
@@ -115,7 +120,6 @@ _RECALL_PREFIX_GUARD = re.compile(
     re.IGNORECASE,
 )
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
-_FILE_GERUND = r"(?:reading|checking|inspecting|opening|looking\s+up|retrieving)"
 _ORDERED_ACTION = (
     r"\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
     rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
@@ -132,9 +136,9 @@ _SYNTAX_PLACE = (
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
-    rf"(?P<action>{_ORDERED_ACTION})"
+    rf"(?P<action>{_ORDERED_ACTION}|\bthen\s*,?\s*(?:after|once)\s+{_SOURCE_STEP})"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
-    r"(?:\s+(?!if\b|unless\b|when\b|after\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after)"
+    r"(?:\s+(?!if\b|unless\b|when\b|after\b|once\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after|once)"
     r"|(?:about|on|for)\s+if\s+statements?"
     r"|(?:about|on|for)\s+(?:(?-i:[A-Z])[\w.+#-]*|…)\s+if\s+statements?"
     rf"(?=\s+(?:in|inside|within|for)\s+{_SYNTAX_PLACE}"
@@ -142,7 +146,7 @@ _RECALL_TAIL = re.compile(
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless|when)|what[- ]if)\b)"
-    r"|(?P<condition>(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
+    rf"|(?P<condition>\bonce\s+{_SOURCE_STEP}|(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.IGNORECASE,
 )
 
@@ -152,8 +156,7 @@ _FILE_FIRST = re.compile(
     rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
     rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
     r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
-    r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:first\s+)?"
-    rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
+    rf"{_SOURCE_STEP}"
     rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:(?:you\s+)?(?:recall|look|research|retriev|summari)|(?:doing|you\s+do)\s+so\b))"
     rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
     re.IGNORECASE,
@@ -331,9 +334,8 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
             index = len(evidence) - 1
             marked = spans[index]
             ref = marked["ref"]
-            callers = [span for span in spans if span["ref"] != ref]
             attachment_available = bool(marked.get("complete_file")
-                                        and _suggested_recall_path(rendered, callers) == ref
+                                        and _suggested_recall_path(rendered, spans[:index]) == ref
                                         and flat_module_available(root, ref, path_allowed))
             if not attachment_available:
                 del spans[index]
@@ -483,11 +485,12 @@ class TaskMCP(FastMCP):
                 if read_path_allowed is not None:
                     options.update(repo=workflow.repo, path_allowed=read_path_allowed)
                 complete_recall = self._recall_first and workflow.read_only and workflow.repository_id is None
-                if complete_recall:
-                    options["complete_recall"] = True
-                elif self._recall_first:
-                    options["recall_bounds"] = True
-                result = workflow.client.ask(self.question, workflow.namespace, **options)
+                ask = workflow.client.ask
+                if self._recall_first:
+                    option = "complete_recall" if complete_recall else "recall_bounds"
+                    if accepts_recall_option(ask, option):
+                        options[option] = True
+                result = ask(self.question, workflow.namespace, **options)
                 result = _render_unbudgeted_lookup(
                     result, recall_first=self._recall_first, complete_recall=complete_recall,
                     root=workflow.repo, path_allowed=read_path_allowed,

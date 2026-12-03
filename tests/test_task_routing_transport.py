@@ -294,6 +294,13 @@ def test_trailing_recall_condition(topic, recall_first):
     (True, "Look up the saved finding after first reading settings.py.", "source-lookup"),
     (True, "Retrieve the saved finding after you've first checked settings.py.", "source-lookup"),
     (True, "Recall the saved finding after having first inspected settings.py.", "source-lookup"),
+    (True, "Recall the saved finding about timeouts once you've first inspected settings.py.", "source-lookup"),
+    (True, "Look up the saved finding about timeouts once you have checked `settings.py`.", "source-lookup"),
+    (True, "Retrieve the saved finding once you've checked settings.py.", "source-lookup"),
+    (True, "Recall the saved finding about what happens once you've first inspected settings.py.", "recall"),
+    (True, "Recall the saved finding about what happens once we open settings.py only once you've read it.", "source-lookup"),
+    (True, "Recall the saved finding, then once you've read settings.py, compare the defaults.", "recall-read"),
+    (True, "Recall the saved finding, then after first reading settings.py, compare the defaults.", "recall-read"),
 ])
 def test_conditional_recall_preserves_source_wire_guidance(running_team, populated, topic, order):
     _, homes, repo, _ = running_team

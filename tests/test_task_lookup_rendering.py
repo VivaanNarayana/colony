@@ -23,7 +23,7 @@ from test_workflow import identity as identity
 
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE
-from colony.models import Trail
+from colony.models import ContextBudget, Trail
 from colony.task_mcp import TaskMCP, _render_unbudgeted_lookup
 from colony.validation import snapshot
 from colony.workflow import Workflow
@@ -627,11 +627,17 @@ async def recall_block(task, monkeypatch):
 
 @pytest.fixture
 def saved_dependency(transport, monkeypatch, request):
+    return publish_dependency(transport, monkeypatch, padding=getattr(request, "param", 0))
+
+
+def publish_dependency(transport, monkeypatch, *, padding=0, extra_files=None):
     from colony import context
 
     client, repo, _, _ = transport
     files = {"caller.py": "from policy import pick\ndef caller():\n    return pick()",
-             "peer.py": "# peer", "policy.py": "def pick(): return 7" + " " * getattr(request, "param", 0)}
+             "peer.py": "# peer", "policy.py": "def pick(): return 7" + " " * padding}
+    if extra_files:
+        files.update(extra_files)
     for ref, body in files.items():
         (repo / ref).write_text(body, encoding="utf-8")
     finding = Trail(id="a" * 32, namespace="team", question="Recall the saved finding.",
@@ -702,9 +708,106 @@ def test_recall_binds_optional_occurrence_before_merging(
     assert "recall_attachment" not in json.dumps(wire)
 
 
+@pytest.mark.parametrize("reads_first", [False, True])
+@pytest.mark.parametrize("independent_import", [False, True], ids=["control", "second-import"])
+def test_attachment_keeps_its_selecting_caller(transport, monkeypatch, reads_first, independent_import):
+    client, repo, store, responses = transport
+    saved = publish_dependency(transport, monkeypatch, extra_files={
+        "alt.py": "from other import load\ndef alternate():\n    return load()",
+        "other.py": "def load(): return 8",
+    })
+    original = store.ask
+    src = next(s for s in saved.sources if s.ref == "alt.py")
+    text = (repo / src.ref).read_text()
+    line, body = (1, text) if independent_import else (2, text.splitlines()[1])
+
+    def both_formats(*args, **kwargs):
+        result = original(*args, **kwargs)
+        evidence = result.pop("evidence")
+        assert evidence[-1]["ref"] == "policy.py" and evidence[-1]["recall_attachment"]
+        read = {"path": src.ref, "sha256": src.content_hash, "start_line": line,
+                "content": body, "complete_file": False}
+        fields = {"current_repository_reads": [read], "evidence": evidence}
+        if not reads_first:
+            fields = dict(reversed(fields.items()))
+        return {**result, **fields, "complete_files": [], "evidence_scope": "partial"}
+
+    monkeypatch.setattr(store, "ask", both_formats)
+    task = TaskMCP(Workflow(client, "team", repo, read_only=True), saved.question)
+    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert len(responses) == 1 and hit["id"] == saved.id
+    assert [s["ref"] for s in hit["evidence"]] == ["caller.py", "peer.py", "policy.py", "alt.py"]
+    assert hit["evidence"][2]["complete_file"] and hit["evidence"][2]["text"] == "def pick(): return 7"
+    assert hit["evidence"][-1]["text"] == body and hit["evidence"][-1]["line"] == line
+    assert hit["complete_files"] == ["caller.py", "peer.py", "policy.py"]
+    assert hit["evidence_scope"] == "partial" and "suggested_read" not in hit
+
+
+@pytest.mark.parametrize("read_only", [True, False], ids=["complete", "bounds"])
+def test_task_honors_the_original_host_ask_contract(transport, saved_dependency, monkeypatch, read_only):
+    client, repo, _, responses = transport
+    calls = []
+
+    class Classic(Client):
+        def ask(self, question, namespace=None, *, include_evidence_files=False, repo=None,
+                repository_id=None, context_budget=None, response_profile=None, path_allowed=None):
+            calls.append((question, namespace))
+            return super().ask(question, namespace, include_evidence_files=include_evidence_files,
+                               repo=repo, repository_id=repository_id, context_budget=context_budget,
+                               response_profile=response_profile, path_allowed=path_allowed)
+
+    task = TaskMCP(Workflow(Classic(client.home), "team", repo, read_only=read_only), saved_dependency.question)
+    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert calls == [(saved_dependency.question, "team")], hit
+    assert len(responses) == 1 and hit["id"] == saved_dependency.id and hit["status"] == "validated"
+    assert hit["content"] == saved_dependency.content and hit["evidence"]
+
+
+@pytest.mark.parametrize("handles_scope", [True, False], ids=["accepts-policy", "cannot-enforce-policy"])
+def test_ask_fallback_keeps_required_source_policy(transport, saved_dependency, monkeypatch, handles_scope):
+    client, repo, _, responses = transport
+    calls = []
+    def allowed(ref):
+        return ref != "policy.py"
+
+    class Scoped(Client):
+        def ask(self, question, namespace=None, *, repo, path_allowed):
+            calls.append((repo, path_allowed))
+            return super().ask(question, namespace, repo=repo, path_allowed=path_allowed)
+
+    class Narrow(Client):
+        def ask(self, question, namespace=None):
+            calls.append((None, None))
+            return super().ask(question, namespace)
+
+    host = (Scoped if handles_scope else Narrow)(client.home)
+    task = TaskMCP(Workflow(host, "team", repo, read_only=True), saved_dependency.question,
+                   read_path_allowed=allowed)
+    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert not hit["hit"] and "content" not in hit and "evidence" not in hit
+    assert calls == ([(repo, allowed)] if handles_scope else [])
+    assert len(responses) == int(handles_scope)
+
+
+def test_preference_aware_ask_is_never_retried_after_dispatch(transport, saved_dependency, monkeypatch):
+    client, repo, _, responses = transport
+    flags = []
+
+    class Raising(Client):
+        def ask(self, question, namespace=None, *, complete_recall=False):
+            flags.append(complete_recall)
+            super().ask(question, namespace, complete_recall=complete_recall)
+            raise TypeError("host failed after the HTTP request")
+
+    task = TaskMCP(Workflow(Raising(client.home), "team", repo, read_only=True), saved_dependency.question)
+    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert not hit["hit"] and "content" not in hit
+    assert flags == [True] and len(responses) == 1
+
+
 @pytest.mark.parametrize("read_only,saved_dependency", [(True, 0), (True, 513), (False, 0)],
                          indirect=["saved_dependency"])
-def test_two_argument_transport_preserves_recall_wire(transport, saved_dependency, monkeypatch, read_only):
+def test_only_explicit_transport_forwards_recall_preference(transport, saved_dependency, monkeypatch, read_only):
     import httpx
 
     from colony.recall import RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
@@ -740,9 +843,14 @@ def test_two_argument_transport_preserves_recall_wire(transport, saved_dependenc
         assert "suggested_read" not in json.loads(native)
     elif read_only:
         assert json.loads(native)["suggested_read"] == {"path": "policy.py"}
-    assert recall(LoggingClient(client.home)) == native
+    ordinary = json.loads(recall(LoggingClient(client.home)))
+    assert ordinary["id"] == saved_dependency.id and ordinary["content"] == saved_dependency.content
+    if read_only:
+        assert ordinary["suggested_read"] == {"path": "policy.py"}
+        assert [s["ref"] for s in ordinary["evidence"]] == ["caller.py", "peer.py"]
     assert recall(PreferenceClient(client.home)) == native
-    assert calls == [({"question": saved_dependency.question, "namespace": "team"}, expected)] * 3
+    payload = {"question": saved_dependency.question, "namespace": "team"}
+    assert calls == [(payload, expected), (payload, None), (payload, expected)]
 
 
 def test_two_argument_hook_owns_response_and_failure(transport, saved_dependency, monkeypatch):
@@ -768,7 +876,10 @@ def test_two_argument_hook_owns_response_and_failure(transport, saved_dependency
     assert calls == ["/ask", "/ask"] and len(responses) == 1
 
 
-def test_forwarded_preference_is_local_to_its_request(transport, saved_dependency, monkeypatch):
+@pytest.mark.parametrize("kind", ["legacy", "variadic", "decorated", "explicit"])
+def test_forwarded_preference_is_local_to_its_request(transport, saved_dependency, monkeypatch, kind):
+    from functools import wraps
+
     import httpx
 
     from colony.recall import RECALL_PREFERENCE
@@ -783,23 +894,39 @@ def test_forwarded_preference_is_local_to_its_request(transport, saved_dependenc
     nested = Client(client.home)
     saved_payload = []
 
-    class Host(Client):
-        def request(self, route, payload):
-            if saved_payload:
-                return super().request(route, payload)
-            saved_payload.append(payload)
-            nested.request(route, payload)
-            super().request(route, {**payload, "question": "Another lookup"})
-            self.ask(payload["question"], payload["namespace"])
-            super().request(route, payload.copy())
-            raise TypeError("after forwarding")
+    def dispatch(host, route, payload, prefer=None):
+        if saved_payload:
+            return Client.request(host, route, payload)
+        saved_payload.append(payload)
+        nested.request(route, payload)
+        Client.request(host, route, dict(payload))
+        host.ask(payload["question"], payload["namespace"])
+        Client.request(host, route, payload.copy(), prefer=prefer)
+        Client.request(host, route, dict(payload))
+        raise TypeError("after forwarding")
 
-    host = Host(client.home)
+    class Legacy(Client):
+        def request(self, route, payload):
+            return dispatch(self, route, payload)
+
+    class Variadic(Legacy):
+        def request(self, *args, **kwargs):
+            return super().request(*args, **kwargs)
+
+    class Decorated(Legacy):
+        @wraps(Client.request)
+        def request(self, route, payload):
+            return super().request(route, payload)
+
+    class Explicit(Client):
+        request = dispatch
+
+    host = {"legacy": Legacy, "variadic": Variadic, "decorated": Decorated, "explicit": Explicit}[kind](client.home)
     with pytest.raises(TypeError, match="after forwarding"):
         host.ask(saved_dependency.question, "team", complete_recall=True)
     payload, = saved_payload
     Client.request(host, "/ask", payload)
-    assert preferences == [None, None, None, RECALL_PREFERENCE, None]
+    assert preferences == [None, None, None, RECALL_PREFERENCE if kind == "explicit" else None, None, None]
 
 
 @pytest.mark.parametrize("read_only", [True, False], ids=["read-only", "writable"])
@@ -844,7 +971,8 @@ def test_real_recall_citation_ends_at_displayed_source(
     ("x" * 2399, "", 2400, 3),
     ("first", "second", 12, 3),
 ], ids=["clipped-separator", "clipped-next-line", "verified-blank", "multiline"])
-def test_matched_git_recall_bounds_use_one_local_slice(transport, monkeypatch, first, second, width, end):
+@pytest.mark.parametrize("legacy_ask", [False, True], ids=["native", "legacy-host"])
+def test_matched_git_recall_bounds_use_one_local_slice(transport, monkeypatch, first, second, width, end, legacy_ask):
     client, repo, store, responses = transport
     local = "header\n" + first + "\n" + second + "\n"
     trail = publish(client, repo, git=True, file_texts=[local], content="The saved rule.")
@@ -862,7 +990,12 @@ def test_matched_git_recall_bounds_use_one_local_slice(transport, monkeypatch, f
         return read_bytes(path)
 
     monkeypatch.setattr(Path, "read_bytes", observe)
-    task = TaskMCP(Workflow(client, "team", repo, repository_id="project", read_only=True), question)
+    class GitHost(Client):
+        def ask(self, question, namespace, *, repo, repository_id):
+            return super().ask(question, namespace, repo=repo, repository_id=repository_id)
+
+    task = TaskMCP(Workflow(GitHost(client.home) if legacy_ask else client, "team", repo,
+                            repository_id="project", read_only=True), question)
     with monkeypatch.context() as responses_patch:
         serve_citations(store, responses_patch, match_kind="answer", evidence=[hint])
         ordinary = client.ask(question, "team", repo=repo, repository_id="project")
@@ -876,13 +1009,27 @@ def test_matched_git_recall_bounds_use_one_local_slice(transport, monkeypatch, f
     assert result["sources"][0]["content_hash"] == source.content_hash
     assert result["provenance"] == ordinary["provenance"] and result["git"]["compatibility"] == "matched"
     expected = (first + "\n" + second)[:width]
-    assert result["evidence"] == [{"ref": source.ref, "line": 2, "text": expected,
-                                   "complete_file": False, "end_line": end}]
-    assert "current_repository_reads" not in result and block.text.count('"end_line"') == 1
+    span = {"ref": source.ref, "line": 2, "text": expected, "complete_file": False}
+    if not legacy_ask:
+        span["end_line"] = end
+    assert result["evidence"] == [span]
+    assert "current_repository_reads" not in result and block.text.count('"end_line"') == int(not legacy_ask)
     if end == 2:
         page.write_text("changed", encoding="utf-8")
         stale = client.ask(question, "team", repo=repo, repository_id="project", recall_bounds=True)
         assert "content" not in stale and "evidence" not in stale
+
+
+def test_populated_adaptive_recall_keeps_its_budget_receipt(transport, saved_dependency, monkeypatch):
+    from colony.context_budget import count_response
+
+    client, repo, _, responses = transport
+    budget = ContextBudget(max_tokens=4096, encoding="utf8_bytes")
+    task = TaskMCP(Workflow(client, "team", repo, read_only=True), saved_dependency.question, context_budget=budget)
+    block = asyncio.run(recall_block(task, monkeypatch))
+    hit = json.loads(block.text)
+    assert len(responses) == 1 and hit["id"] == saved_dependency.id
+    assert hit["context_budget"]["used"] == count_response(hit, budget) <= budget.max_tokens
 
 
 def test_writable_recall_preserves_stale_fallback(transport, monkeypatch):

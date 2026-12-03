@@ -228,6 +228,10 @@ can be partial. A separator at the character limit ends the preceding line.
 The lookup can still cite a trailing empty line when the source confirms it.
 `complete_file` records verified whole-file coverage.
 A read-only recall hit can include a small dependency already verified during lookup.
+Embedded hosts opt into recall enrichment by declaring the applicable keyword on their
+`Client.ask` override (`complete_recall` or `recall_bounds`). A `Client.request` override
+can declare `prefer` and forward it on the intended HTTP call. Legacy hooks receive
+ordinary lookups. Repository and path restrictions apply to both routes.
 A same-name package or native extension can take precedence over a flat Python module.
 The server identifies its optional attachment so the task client can omit a module shadowed
 in the caller’s checkout. Independently ranked excerpts retain their citations.

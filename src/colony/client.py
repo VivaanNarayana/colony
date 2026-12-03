@@ -5,9 +5,8 @@ import sys
 import time
 import uuid
 from contextlib import suppress
-from contextvars import ContextVar
 from functools import wraps
-from inspect import signature
+from inspect import Parameter, signature
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -31,7 +30,17 @@ from colony.security import fingerprint, private_write, scrub, token, verify
 from colony.usage import UsageJournal
 from colony.validation import PinnedSourcePaths, repo_file
 
-_forwarded_preference = ContextVar("colony_forwarded_preference", default=None)
+
+def accepts_recall_option(hook, name: str) -> bool:
+    """Opt in only through a named keyword on the host hook."""
+    try:
+        param = signature(hook).parameters.get(name)
+        if hasattr(hook, "__wrapped__"):
+            # wraps() can advertise the base signature on a two-argument wrapper.
+            signature(hook, follow_wrapped=False).bind_partial(**{name: True})
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
 
 
 def _usage_outcome(operation, result, error):
@@ -271,10 +280,6 @@ class Client:
         return response.json()
 
     def request(self, route: str, payload: dict, *, prefer: str | None = None):
-        forwarded = _forwarded_preference.get()
-        if (prefer is None and route == "/ask" and forwarded is not None
-                and forwarded[0] is self and forwarded[1] == payload):
-            prefer = forwarded[2]
         headers = {**self.headers, "Prefer": prefer} if prefer else self.headers
         response = httpx.post(self.url + route, json=payload, headers=headers, timeout=5)
         if response.status_code >= 500:
@@ -285,26 +290,6 @@ class Client:
                 and response.headers.get(RECALL_ATTACHMENT_HEADER) == "last"):
             result["recall_attachment"] = True
         return result
-
-    def _ask_request(self, payload, prefer):
-        request = self.request
-        if prefer is None and _forwarded_preference.get() is None:
-            return request("/ask", payload)
-        if prefer is not None:
-            # Bind before dispatch so an exception inside a host hook never resends /ask.
-            try:
-                signature(request).bind("/ask", payload, prefer=prefer)
-            except (TypeError, ValueError):
-                pass  # Original two-argument host, or an opaque callable.
-            else:
-                return request("/ask", payload, prefer=prefer)
-        # A forwarding hook may copy the JSON. Nested lookups with the same
-        # payload get their own preference, including ordinary lookups with none.
-        token = _forwarded_preference.set((self, payload, prefer))
-        try:
-            return request("/ask", payload)
-        finally:
-            _forwarded_preference.reset(token)
 
     def memory_availability(self, namespace: str, repository_id: str | None = None) -> str:
         """A fresh scoped hint, never a cached answer or evidence of relevance/absence."""
@@ -439,7 +424,11 @@ class Client:
             preference = RECALL_PREFERENCE if complete_recall else None
             if recall_bounds and not complete_recall and context is None:
                 preference = RECALL_BOUNDS_PREFERENCE
-            result = self._ask_request(payload, preference)
+            request = self.request
+            if preference and accepts_recall_option(request, "prefer"):
+                result = request("/ask", payload, prefer=preference)
+            else:
+                result = request("/ask", payload)
             expected_profile = response_profile if negotiated_profile else None
             if (
                 (negotiated_profile and not isinstance(result, dict))
