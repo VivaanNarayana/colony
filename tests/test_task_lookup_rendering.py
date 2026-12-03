@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from functools import wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import permutations
 from pathlib import Path
@@ -763,6 +764,39 @@ def test_task_honors_the_original_host_ask_contract(transport, saved_dependency,
     assert hit["content"] == saved_dependency.content and hit["evidence"]
 
 
+@pytest.mark.parametrize("shadowed", [False, True])
+def test_decorated_ask_checks_marked_attachment_with_host_provenance(transport, saved_dependency, monkeypatch, shadowed):
+    client, repo, _, responses = transport
+    working = repo.parent / "host-checkout"
+    working.mkdir()
+    for source in saved_dependency.sources:
+        (working / source.ref).write_bytes((repo / source.ref).read_bytes())
+    if shadowed:
+        (working / "policy").mkdir()
+        (working / "policy/__init__.py").touch()
+    calls = []
+    provenance = SAVED_ANSWER_PROVENANCE + " Checked by host."
+
+    class Classic(Client):
+        def ask(self, question, namespace):
+            return super().ask(question, namespace)
+
+    class Annotated(Classic):
+        @wraps(Classic.ask)
+        def ask(self, question, namespace, *, complete_recall=False):
+            calls.append(complete_recall)
+            result = Client.ask(self, question, namespace, complete_recall=complete_recall)
+            return {**result, "provenance": provenance}
+
+    task = TaskMCP(Workflow(Annotated(client.home), "team", working, read_only=True), saved_dependency.question)
+    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert calls == [True] and len(responses) == 1
+    assert responses[0]["evidence"][-1]["ref"] == "policy.py"
+    assert hit["id"] == saved_dependency.id and hit["provenance"] == provenance
+    assert [s["ref"] for s in hit["evidence"]] == ["caller.py", "peer.py"] + ([] if shadowed else ["policy.py"])
+    assert "suggested_read" not in hit and "recall_attachment" not in hit
+
+
 @pytest.mark.parametrize("handles_scope", [True, False], ids=["accepts-policy", "cannot-enforce-policy"])
 def test_ask_fallback_keeps_required_source_policy(transport, saved_dependency, monkeypatch, handles_scope):
     client, repo, _, responses = transport
@@ -876,10 +910,8 @@ def test_two_argument_hook_owns_response_and_failure(transport, saved_dependency
     assert calls == ["/ask", "/ask"] and len(responses) == 1
 
 
-@pytest.mark.parametrize("kind", ["legacy", "variadic", "decorated", "explicit"])
+@pytest.mark.parametrize("kind", ["legacy", "variadic", "decorated", "decorated-variadic", "explicit"])
 def test_forwarded_preference_is_local_to_its_request(transport, saved_dependency, monkeypatch, kind):
-    from functools import wraps
-
     import httpx
 
     from colony.recall import RECALL_PREFERENCE
@@ -918,10 +950,17 @@ def test_forwarded_preference_is_local_to_its_request(transport, saved_dependenc
         def request(self, route, payload):
             return super().request(route, payload)
 
+    class DecoratedVariadic(Legacy):
+        @wraps(Client.request)
+        def request(self, *args, **kwargs):
+            return super().request(*args, **kwargs)
+
     class Explicit(Client):
         request = dispatch
 
-    host = {"legacy": Legacy, "variadic": Variadic, "decorated": Decorated, "explicit": Explicit}[kind](client.home)
+    hosts = {"legacy": Legacy, "variadic": Variadic, "decorated": Decorated,
+             "decorated-variadic": DecoratedVariadic, "explicit": Explicit}
+    host = hosts[kind](client.home)
     with pytest.raises(TypeError, match="after forwarding"):
         host.ask(saved_dependency.question, "team", complete_recall=True)
     payload, = saved_payload

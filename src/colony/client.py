@@ -34,10 +34,8 @@ from colony.validation import PinnedSourcePaths, repo_file
 def accepts_recall_option(hook, name: str) -> bool:
     """Opt in only through a named keyword on the host hook."""
     try:
-        param = signature(hook).parameters.get(name)
-        if hasattr(hook, "__wrapped__"):
-            # wraps() can advertise the base signature on a two-argument wrapper.
-            signature(hook, follow_wrapped=False).bind_partial(**{name: True})
+        native = getattr(hook, "__func__", None) is _OBSERVED_ASK
+        param = signature(hook, follow_wrapped=native).parameters.get(name)
     except (TypeError, ValueError):
         return False
     return param is not None and param.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
@@ -713,3 +711,7 @@ class Client:
             path.unlink()
             sent += 1
         return {"sent": sent, "pending": False}
+
+
+# Only our own usage wrapper is known to forward the whole decorated signature.
+_OBSERVED_ASK = Client.ask

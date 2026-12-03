@@ -300,6 +300,8 @@ def test_trailing_recall_condition(topic, recall_first):
     (True, "Recall the saved finding about what happens once you've first inspected settings.py.", "recall"),
     (True, "Recall the saved finding about what happens once we open settings.py only once you've read it.", "source-lookup"),
     (True, "Recall the saved finding, then once you've read settings.py, compare the defaults.", "recall-read"),
+    (True, "Recall the saved finding, and once you've read settings.py, compare the defaults.", "recall-read"),
+    (True, "Look up the saved finding and after first checking settings.py, please report the defaults.", "recall-read"),
     (True, "Recall the saved finding, then after first reading settings.py, compare the defaults.", "recall-read"),
 ])
 def test_conditional_recall_preserves_source_wire_guidance(running_team, populated, topic, order):

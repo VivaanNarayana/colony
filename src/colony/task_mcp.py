@@ -120,9 +120,11 @@ _RECALL_PREFIX_GUARD = re.compile(
     re.IGNORECASE,
 )
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
+_NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
 _ORDERED_ACTION = (
-    r"\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
-    rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
+    rf"(?:\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?{_NEXT_ACTION}"
+    rf"|\bthen\s*,?\s*(?:after|once)\s+{_SOURCE_STEP}"
+    rf"|\band\s+(?:after|once)\s+{_SOURCE_STEP}[^!?;\n]*?,\s*(?:please\s+)?{_NEXT_ACTION})"
 )
 # Recognize a location, including a qualified code noun ("request handler").
 # Compound locations often end in a plural noun. Exclude misleading endings
@@ -136,7 +138,7 @@ _SYNTAX_PLACE = (
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
-    rf"(?P<action>{_ORDERED_ACTION}|\bthen\s*,?\s*(?:after|once)\s+{_SOURCE_STEP})"
+    rf"(?P<action>{_ORDERED_ACTION})"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|when\b|after\b|once\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after|once)"
     r"|(?:about|on|for)\s+if\s+statements?"
@@ -321,20 +323,20 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
     if evidence is None:
         evidence = []
     status = result.get("status")
-    guide_answer = (status == "validated" and result.get("match_kind") == "answer"
-                    and rendered.get("content") and rendered.get("provenance") == SAVED_ANSWER_PROVENANCE)
+    saved_answer = status == "validated" and result.get("match_kind") == "answer" and rendered.get("content")
+    guide_answer = saved_answer and rendered.get("provenance") == SAVED_ANSWER_PROVENANCE
     attachment_available = None
     # Only valid empty wire shapes can bypass span validation.
     if evidence != [] or reads not in (None, []):
         spans = bound_lookup_spans(evidence, reads, result.get("sources"))
-        if optional_attachment and complete_recall and recall_first and guide_answer and evidence:
+        if optional_attachment and complete_recall and recall_first and evidence:
             # The header marks the last *wire evidence* occurrence. Independent
             # reads can follow it or duplicate its bytes with different coverage.
             spans = list(spans)
             index = len(evidence) - 1
             marked = spans[index]
             ref = marked["ref"]
-            attachment_available = bool(marked.get("complete_file")
+            attachment_available = bool(saved_answer and marked.get("complete_file")
                                         and _suggested_recall_path(rendered, spans[:index]) == ref
                                         and flat_module_available(root, ref, path_allowed))
             if not attachment_available:

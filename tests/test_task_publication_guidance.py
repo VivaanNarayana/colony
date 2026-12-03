@@ -13,8 +13,8 @@ from test_workflow import identity as identity
 from colony.task_mcp import (
     ANSWER_POLICY,
     PUBLICATION_CUE,
-    REMEMBER_CUE,
     PUBLICATION_POLICY,
+    REMEMBER_CUE,
     SOURCE_ROUTING,
     TaskMCP,
 )
