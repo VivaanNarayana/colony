@@ -625,6 +625,177 @@ async def recall_block(task, monkeypatch):
     return block
 
 
+@pytest.fixture
+def saved_dependency(transport, monkeypatch):
+    from colony import context
+
+    client, repo, _, _ = transport
+    files = {"caller.py": "from policy import pick\ndef caller():\n    return pick()",
+             "peer.py": "# peer", "policy.py": "def pick(): return 7"}
+    for ref, body in files.items():
+        (repo / ref).write_text(body, encoding="utf-8")
+    finding = Trail(id="a" * 32, namespace="team", question="Recall the saved finding.",
+                    content="The caller delegates.", sources=[snapshot(repo, ref) for ref in files])
+    assert client.push(finding)["stored"]
+    monkeypatch.setattr(context, "keyword_coverage", lambda q, texts: [
+        float("def caller" in text or "# peer" in text) for text in texts])
+    return finding
+
+
+@pytest.mark.parametrize("reads_first", [False, True])
+@pytest.mark.parametrize("shadow,duplicate", [
+    ("extension", None), ("denied", False), ("extension", True), ("none", None), ("none", False),
+    ("bad-hash", None),
+])
+def test_recall_binds_optional_occurrence_before_merging(
+    transport, saved_dependency, monkeypatch, reads_first, shadow, duplicate,
+):
+    client, repo, store, responses = transport
+    caller, _, policy = saved_dependency.sources
+    working = repo.parent / "checkout"
+    working.mkdir()
+    for src in saved_dependency.sources:
+        (working / src.ref).write_bytes((repo / src.ref).read_bytes())
+    extension = "policy" + EXTENSION_SUFFIXES[-1]
+    if shadow == "extension":
+        (working / extension).touch()
+    ask = store.ask
+
+    def mixed(*args, **kwargs):
+        result = ask(*args, **kwargs)
+        evidence = result.pop("evidence")
+        assert evidence[-1]["recall_attachment"] and evidence[-1]["ref"] == policy.ref
+        reads = []
+        if duplicate is not None:
+            reads.append(_wire_read({**evidence[-1], "complete_file": duplicate}, policy))
+        reads.append(_wire_read({"line": 2, "text": "def caller():", "complete_file": False}, caller))
+        if shadow == "bad-hash":
+            reads[-1]["sha256"] = "0" * 64
+        fields = {"current_repository_reads": reads, "evidence": evidence}
+        if not reads_first:
+            fields = dict(reversed(fields.items()))
+        return {**result, **fields, "complete_files": [], "evidence_scope": "partial"}
+
+    monkeypatch.setattr(store, "ask", mixed)
+    def allowed(ref):
+        return shadow != "denied" or ref != extension
+
+    task = TaskMCP(Workflow(client, "team", working, read_only=True), saved_dependency.question,
+                   read_path_allowed=allowed)
+    wire = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert len(responses) == 1
+    if shadow == "bad-hash":
+        assert wire == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
+        return
+    assert wire["id"] == saved_dependency.id and "suggested_read" not in wire
+    retained = shadow == "none" or duplicate is not None
+    complete = shadow == "none" or duplicate is True
+    expected = [("caller.py", 1, 3), ("peer.py", 1, 1)]
+    if retained:
+        expected.append(("policy.py", 1, 1))
+    expected.append(("caller.py", 2, 2))
+    assert [(s["ref"], s["line"], s["end_line"]) for s in wire["evidence"]] == expected
+    if retained:
+        assert wire["evidence"][2]["complete_file"] is complete
+    assert wire["complete_files"] == ["caller.py", "peer.py"] + (["policy.py"] if complete else [])
+    assert wire["evidence_scope"] == ("cited_files" if complete else "partial")
+    assert "recall_attachment" not in json.dumps(wire)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+def test_two_argument_transport_preserves_recall_wire(transport, saved_dependency, monkeypatch, read_only):
+    import httpx
+
+    from colony.recall import RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
+
+    client, repo, _, _ = transport
+    calls = []
+    post = httpx.post
+    def record(url, **kwargs):
+        if url.endswith("/ask"):
+            calls.append((kwargs["json"].copy(), kwargs["headers"].get("Prefer")))
+        return post(url, **kwargs)
+    monkeypatch.setattr(httpx, "post", record)
+
+    class LoggingClient(Client):
+        def request(self, route, payload):
+            return super().request(route, payload)
+
+    class PreferenceClient(Client):
+        def request(self, route, payload, *, prefer=None):
+            if route == "/ask":
+                assert prefer == expected
+            return super().request(route, payload, prefer=prefer)
+
+    expected = RECALL_PREFERENCE if read_only else RECALL_BOUNDS_PREFERENCE
+    def recall(host):
+        task = TaskMCP(Workflow(host, "team", repo, read_only=read_only), saved_dependency.question)
+        return asyncio.run(recall_block(task, monkeypatch)).text
+
+    native = recall(client)
+    assert json.loads(native)["id"] == saved_dependency.id
+    if read_only:
+        assert json.loads(native)["evidence"][-1]["ref"] == "policy.py"
+        assert "suggested_read" not in json.loads(native)
+    assert recall(LoggingClient(client.home)) == native
+    assert recall(PreferenceClient(client.home)) == native
+    assert calls == [({"question": saved_dependency.question, "namespace": "team"}, expected)] * 3
+
+
+def test_two_argument_hook_owns_response_and_failure(transport, saved_dependency, monkeypatch):
+    client, repo, _, responses = transport
+    ordinary = client.ask(saved_dependency.question, "team")
+    calls = []
+    def host(route, payload):
+        calls.append(route)
+        return ordinary
+
+    monkeypatch.setattr(client, "request", host)
+    task = TaskMCP(Workflow(client, "team", repo, read_only=True), saved_dependency.question)
+    wire = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
+    assert wire["id"] == saved_dependency.id and calls == ["/ask"] and len(responses) == 1
+
+    def broken(route, payload):
+        calls.append(route)
+        raise TypeError("failure inside the host transport")
+
+    monkeypatch.setattr(client, "request", broken)
+    with pytest.raises(TypeError, match="inside the host"):
+        client.ask(saved_dependency.question, "team", complete_recall=True)
+    assert calls == ["/ask", "/ask"] and len(responses) == 1
+
+
+def test_forwarded_preference_is_local_to_its_request(transport, saved_dependency, monkeypatch):
+    import httpx
+
+    from colony.recall import RECALL_PREFERENCE
+
+    client, _, _, _ = transport
+    post = httpx.post
+    preferences = []
+    def record(url, **kwargs):
+        preferences.append(kwargs["headers"].get("Prefer"))
+        return post(url, **kwargs)
+    monkeypatch.setattr(httpx, "post", record)
+    nested = Client(client.home)
+    saved_payload = []
+
+    class Host(Client):
+        def request(self, route, payload):
+            saved_payload.append(payload)
+            nested.request(route, payload)
+            super().request(route, {**payload, "question": "Another lookup"})
+            super().request(route, payload)
+            raise TypeError("after forwarding")
+
+    host = Host(client.home)
+    with pytest.raises(TypeError, match="after forwarding"):
+        host.ask(saved_dependency.question, "team", complete_recall=True)
+    payload, = saved_payload
+    Client.request(host, "/ask", payload)
+    assert preferences == [None, None, RECALL_PREFERENCE, None]
+
+
 @pytest.mark.parametrize("read_only", [True, False], ids=["read-only", "writable"])
 @pytest.mark.parametrize("first_length,second,expected_end,legacy", [
     (2399, "LIMIT = 7", 1, False), (2398, "LIMIT = 7", 2, False), (2399, "", 2, False),

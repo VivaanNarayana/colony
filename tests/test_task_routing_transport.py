@@ -189,6 +189,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("Recall the saved finding about retries after we’ve inspected settings.py.", source),
         ("Recall the saved finding about what happens when the source files disagree.", recall),
         ("Recall the saved finding about what happens after you have read settings.py.", recall),
+        ("Look up the saved finding about what happens after first reading settings.py.", recall),
+        ("Retrieve the saved finding, then read settings.py first.", recall),
         ("Recall the saved finding about what happens after startup only after you've checked settings.py.", source),
         ("Recall the saved finding, then report only when the source files disagree.", recall),
         ("Recall the saved finding. Before doing so, read settings.py first.", source),
@@ -287,6 +289,9 @@ def test_trailing_recall_condition(topic, recall_first):
     (True, "Recall the saved finding, then read settings.py before looking up the current default.", "recall-read"),
     (True, "Recall the saved finding, then open settings.py before looking up the current default.", "recall-read"),
     (True, "Open settings.py first, then recall the saved finding.", "source"),
+    (True, "Look up the saved finding after first reading settings.py.", "source-lookup"),
+    (True, "Retrieve the saved finding after you've first checked settings.py.", "source-lookup"),
+    (True, "Recall the saved finding after having first inspected settings.py.", "source-lookup"),
 ])
 def test_conditional_recall_preserves_source_wire_guidance(running_team, populated, topic, order):
     _, homes, repo, _ = running_team
@@ -308,7 +313,7 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
             if lookup:
                 hit = await session.call_tool("research", {})
                 assert not hit.isError
-                if not read_first:
+                if question == topic or not read_first:
                     assert json.loads(hit.content[0].text)["id"] == finding.id
             if read_after:
                 page = await session.call_tool("read", {"path": "settings.py"})
@@ -321,6 +326,8 @@ def test_conditional_recall_preserves_source_wire_guidance(running_team, populat
         assert await opening("Recall the saved finding about the timeout if settings.py is inconclusive.") == ordinary
         if order == "source":
             assert await opening(topic, read_first=True) == ordinary
+        elif order == "source-lookup":
+            assert await opening(topic, read_first=True, lookup=True) == ordinary
         else:
             explicit = await opening("Recall the saved finding.")
             assert await opening(topic, lookup=True, read_after=order == "recall-read") == explicit
