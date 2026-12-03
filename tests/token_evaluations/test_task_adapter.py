@@ -1948,6 +1948,9 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
 
 @pytest.mark.parametrize('question,direct,remember,route,eligible', [
     ('What is the default retry delay? Read policy.py for this value.', True, False, 'direct', False),
+    ("What's the default retry delay?", False, False, 'value', False),
+    ('What’s the default delay in `policy.py`?', False, False, 'value', False),
+    ('What is the default delay in policy.py? Also explain its precedence.', False, False, 'source', True),
     ('What is the default retry delay?', False, True, 'value', True),
     ('What is the default retry delay? Then trace the caller and its waits.', False, False, 'source', True),
     ('What is the default retry delay when the backend always raises?', False, False, 'source', True),
@@ -1977,6 +1980,10 @@ def test_plain_default_preserves_other_deliverables(bench_team, tmp_path, questi
             assert json.loads(response.content[-1].text)['research_budget']['remaining'] == 5
             assert ('publication_guidance' in page) == eligible
             assert ('publish' in {t.name for t in (await session.list_tools()).tools}) == eligible
+            if not eligible:
+                denied = await session.call_tool('publish', {'content': '100 ms', 'applicability': 'Default delay',
+                                                            'evidence_refs': [page['evidence_ref']]})
+                assert json.loads(denied.content[0].text) == {'stored': False, 'reason': 'publication_not_eligible'}
             if remember:
                 saved = await session.call_tool('publish', {'content': '100 ms', 'applicability': 'Default delay',
                                                            'kind': 'value', 'evidence_refs': [page['evidence_ref']]})

@@ -56,8 +56,9 @@ REMEMBER_CUE = "Save the requested finding with its supporting refs. Use kind=va
 _SCALAR = (r"(?:[\w-]+\s+)?(?:timeout|delay|interval|duration|size|length|limit|count|port|"
            r"rate|threshold|level|mode|encoding|value)")
 _PLAIN_DEFAULT = re.compile(
-    rf"what\s+(?:is\s+the\s+default\s+{_SCALAR}|{_SCALAR}\s+applies\s+by\s+default)"
-    r"(?:\s+before\s+(?:[\w-]+\s+)?(?:(?:and|or)\s+[\w-]+\s+)?(?:policy\s+)?overrides)?[?.]?",
+    rf"what(?:(?:\s+is|['’]s)\s+(?:the\s+)?default\s+{_SCALAR}|\s+{_SCALAR}\s+applies\s+by\s+default)"
+    r"(?:\s+before\s+(?:[\w-]+\s+)?(?:(?:and|or)\s+[\w-]+\s+)?(?:policy\s+)?overrides)?"
+    r"(?:\s+(?:in|from)\s+(?P<quote>`?)[\w./-]+\.\w+(?P=quote))?[?.]?",
     re.IGNORECASE,
 )
 
@@ -134,7 +135,7 @@ _RECALL_TAIL = re.compile(
 
 
 _FILE_FIRST = re.compile(
-    rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+)(?:you\s+)?{_FILE_ACTION}(?:ing)?\b"
+    rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?{_FILE_ACTION}(?:ing)?\b"
     rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
     rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
     r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
