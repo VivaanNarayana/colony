@@ -229,8 +229,9 @@ The lookup can still cite a trailing empty line when the source confirms it.
 `complete_file` records verified whole-file coverage.
 A read-only recall hit can include a small dependency already verified during lookup.
 A same-name package or native extension can take precedence over a flat Python module.
-Colony checks local metadata before attaching or suggesting the flat module during recall.
-When it does, each ranked excerpt that exactly matches its complete cached file also
+The server identifies its optional attachment so the task client can omit a module shadowed
+in the caller’s checkout. Independently ranked excerpts retain their citations.
+When the server attaches a dependency, each ranked excerpt that exactly matches its complete cached file also
 carries `complete_file: true`. If every delivered span is whole, the task response
 places current citations before the saved finding and its attachment metadata.
 An optional `suggested_read` gives arguments for one ordinary read when a visible

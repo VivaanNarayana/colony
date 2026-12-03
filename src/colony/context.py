@@ -614,5 +614,6 @@ def excerpts(
                     ranked["complete_file"] = (
                         ranked["line"] == 1 and ranked["text"] == small_files.get(ranked["ref"])
                     )
+                span["recall_attachment"] = True
                 selected.append(span)
     return selected

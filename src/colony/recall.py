@@ -8,6 +8,7 @@ from pydantic_core import to_json
 
 RECALL_PREFERENCE = "colony-recall-dependency"
 RECALL_BOUNDS_PREFERENCE = "colony-recall-bounds"
+RECALL_ATTACHMENT_HEADER = "Colony-Recall-Attachment"
 MAX_RECALL_BYTES = 512
 
 

@@ -126,7 +126,7 @@ def test_unsupported_recall_checks_preserve_the_saved_answer(checks):
 @pytest.mark.parametrize("case", [
     "complete", "older-server", "denied-path", "stale", "raw-size", "wire-size",
     "blank", "outside-scan", "remaining-budget", "metadata-denied", "ranked-shadow", "client-shadow",
-    "builtin-small", "builtin-large", "extension-small", "extension-large", "extension-denied", "client-extension",
+    "builtin-small", "builtin-large", "extension-small", "extension-large", "extension-denied", "client-extension", "legacy-client-shadow",
 ])
 def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     import httpx
@@ -194,7 +194,11 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
         requests.append((url, kwargs["json"].copy(), kwargs["headers"].get("Prefer")))
         if case in {"older-server", "metadata-denied", "extension-denied"}:
             kwargs["headers"] = {k: v for k, v in kwargs["headers"].items() if k != "Prefer"}
-        return post(url, **kwargs)
+        reply = post(url, **kwargs)
+        if case == "legacy-client-shadow":
+            from colony.recall import RECALL_ATTACHMENT_HEADER
+            reply.headers.pop(RECALL_ATTACHMENT_HEADER, None)
+        return reply
 
     monkeypatch.setattr(httpx, "post", forward)
     def allowed(ref):
@@ -204,7 +208,7 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
         return case != "denied-path" or ref != "policy.py"
 
     working_repo = repo
-    if case in {"client-shadow", "client-extension"}:
+    if case in {"client-shadow", "client-extension", "legacy-client-shadow"}:
         working_repo = repo.parent / "client-checkout"
         working_repo.mkdir()
         for ref, text in files.items():
@@ -229,7 +233,13 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     assert ordinary["id"] == wire["id"] == finding.id and wire["content"] == finding.content
     assert wire["checks"] == ordinary["checks"] and wire["sources"] == ordinary["sources"]
+    assert "recall_attachment" not in wire and all("recall_attachment" not in s for s in wire["evidence"])
     if case in {"client-shadow", "client-extension"}:
+        assert responses[-1]["evidence"][-1]["ref"] == "policy.py"
+        assert [s["ref"] for s in wire["evidence"]] == ["caller.py", "peer.py"]
+        assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
+        return
+    if case == "legacy-client-shadow":
         assert [s["ref"] for s in wire["evidence"]] == ["caller.py", "peer.py", "policy.py"]
         assert wire["evidence"][-1]["complete_file"] and "def select" in wire["evidence"][-1]["text"]
         assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]

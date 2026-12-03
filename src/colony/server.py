@@ -19,7 +19,7 @@ from colony.models import (
     MemoryInspect,
     Trail,
 )
-from colony.recall import RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
+from colony.recall import RECALL_ATTACHMENT_HEADER, RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
 from colony.security import verify
 from colony.store import Store
 
@@ -119,7 +119,7 @@ def create_app(
             raise HTTPException(409, "Trail ID conflict") from None
 
     @app.post("/ask")
-    def ask(query: Ask, grant: Annotated[Grant, Depends(member)], prefer: str = Header(default="")):
+    def ask(query: Ask, response: Response, grant: Annotated[Grant, Depends(member)], prefer: str = Header(default="")):
         namespaces = [s.namespace for s in grant.scopes if s.pull]
         if query.namespace is not None:
             if query.namespace not in namespaces:
@@ -158,6 +158,12 @@ def create_app(
             raise
         if query.context_budget is not None:
             return Response(content=serialize_response(result), media_type="application/json")
+        if prefer == RECALL_PREFERENCE:
+            evidence = result.get("evidence")
+            if (isinstance(evidence, list) and evidence and isinstance(evidence[-1], dict)
+                    and evidence[-1].pop("recall_attachment", False) is True):
+                # Keep transport metadata out of the JSON consumed by older task renderers.
+                response.headers[RECALL_ATTACHMENT_HEADER] = "last"
         return result
 
     @app.post("/memory/availability")

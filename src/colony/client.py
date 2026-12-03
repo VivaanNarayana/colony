@@ -24,7 +24,7 @@ from colony.models import (
     Source,
     Trail,
 )
-from colony.recall import RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
+from colony.recall import RECALL_ATTACHMENT_HEADER, RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
 from colony.security import fingerprint, private_write, scrub, token, verify
 from colony.usage import UsageJournal
 from colony.validation import PinnedSourcePaths, repo_file
@@ -272,7 +272,11 @@ class Client:
         if response.status_code >= 500:
             raise httpx.ConnectError("Colony unavailable")
         response.raise_for_status()
-        return response.json()
+        result = response.json()
+        if (prefer == RECALL_PREFERENCE and isinstance(result, dict) and result.get("hit")
+                and response.headers.get(RECALL_ATTACHMENT_HEADER) == "last"):
+            result["recall_attachment"] = True
+        return result
 
     def memory_availability(self, namespace: str, repository_id: str | None = None) -> str:
         """A fresh scoped hint, never a cached answer or evidence of relevance/absence."""
