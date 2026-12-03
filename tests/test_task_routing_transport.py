@@ -137,6 +137,8 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ("What is the saved finding's ID?", recall),
         ("Trace the timeout and include the ID of the saved finding.", recall),
         ("Summarize the saved finding. Inspect settings.py before answering.", recall),
+        ("Before recalling the saved finding, read settings.py. Include the ID of the saved finding.", source),
+        ("Before you look up the saved finding about timeouts, check settings.py. Recall the saved finding.", source),
         ("Does the same timeout apply when memory is low?", source),
         ("Describe how the code stores saved findings. Save a new finding about it.", source),
         ("Describe the saved finding's serialization schema.", source),

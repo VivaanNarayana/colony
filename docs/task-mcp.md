@@ -142,9 +142,9 @@ do not configure both ordinary and task MCP for the same operations. Read-only
 and Git repository bindings are supported. Each process must serve one task and
 one principal; restart for another task. No cross-task evidence references persist.
 
-Publication is conditional. For a research task (no `--direct-path`), successful
-reads with references make `publish` discoverable. A direct task keeps publication
-unavailable unless the host passes `--remember` for an explicit user request.
+On writable behavior tasks, successful reads with references make `publish`
+discoverable. Direct reads and questions asking only for a scalar default require
+an explicit host `--remember` request to publish.
 Lookup-only reuse never unlocks publication. The host must not classify a broad
 research task as direct merely because it mentions a filename.
 
@@ -152,9 +152,9 @@ The first successful eligible read also returns a short `publication_guidance` f
 alongside the read result, or alongside `results` for a batch. This constant adapter
 cue is separate from source content and is not evidence. It shows how to call
 `publish` with all supporting read references when the task establishes new reusable behavior.
-The first eligible response puts the cue before the source pages. When memory was
-last observed empty, the cue gives the publish arguments for a behavior question.
-For a value question, it directs the worker to skip publication unless asked to remember. It appears at most once per task.
+The first eligible response puts the cue before the source pages. For an explicit
+remember request, it explains how to save an isolated value. Each task receives
+at most one cue.
 Failed reads and reads without evidence references do not consume the cue. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
 attempt publication, add a tool call, reserve source capacity, or gate the final answer.

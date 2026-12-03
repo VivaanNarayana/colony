@@ -135,6 +135,8 @@ _RECALL_TAIL = re.compile(
 
 _FILE_FIRST = re.compile(
     rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+)(?:you\s+)?{_FILE_ACTION}(?:ing)?\b"
+    rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
+    rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
     r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
     r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?"
     r"(?:read(?:ing)?|(?:check|inspect|open)(?:ed|ing)?)\b"
@@ -478,7 +480,7 @@ class TaskMCP(FastMCP):
         read_template = read.__doc__ or ""
         if self._plain_default:
             grounding = "Read the defining assignment. Search if unclear."
-            coverage = "Save the requested value before answering." if self._remember else "Answer once established."
+            coverage = "Save the requested value before answering." if self._may_publish else "Answer once established."
         elif self._containment:
             grounding = ("Cite a matching passage for a positive. "
                          "A repository-wide negative needs complete reads of every listed file.")
@@ -637,7 +639,7 @@ class TaskMCP(FastMCP):
                     + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "Chain listing to read(batch) before search. Gaps leave absence unknown."
+            lead = "List. Batch if all fit. Otherwise search. Gaps leave absence unknown."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
