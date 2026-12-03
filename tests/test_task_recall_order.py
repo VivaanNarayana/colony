@@ -73,6 +73,20 @@ CASES = [
                  RECALL, id="separate-imperative"),
     pytest.param("Recall the saved finding. The tests were slow. Before doing so, read settings.py.",
                  SOURCE, id="intervening-statement"),
+    pytest.param("Recall the saved finding. Calculate the total. Before doing so, read settings.py.",
+                 RECALL, id="standalone-calculation"),
+    pytest.param("Recall the saved finding. Multiply these values. Before doing so, read settings.py first.",
+                 RECALL, id="standalone-transitive-command"),
+    pytest.param("Recall the saved finding. For the record, the previous run was slow. Before doing so, read settings.py.",
+                 SOURCE, id="intervening-note"),
+    pytest.param("Recall the saved finding. After you finish reading settings.py, compare the defaults.",
+                 RECALL, id="prerequisite-of-later-sentence"),
+    pytest.param("Recall the saved finding. Once you've finished inspecting settings.py, please show me the default.",
+                 RECALL, id="prerequisite-of-later-deliverable"),
+    pytest.param("Recall the saved finding. After you finish reading settings.py, recall the saved finding.",
+                 SOURCE, id="separate-explicit-recall-prerequisite"),
+    pytest.param("Recall the saved finding. After you finish reading settings.py, read README.md before recalling it.",
+                 SOURCE, id="later-command-explicitly-constrains-recall"),
 ]
 
 

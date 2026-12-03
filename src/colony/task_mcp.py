@@ -123,15 +123,23 @@ _RECALL_PREFIX_GUARD = re.compile(
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
 _COMMAND = rf"(?:{_NEXT_ACTION}|{_ANSWER_ACTION}|recall|trace|run|list|search|write)(?=[.!?]?(?:\s|$))"
+_SOURCE_BEFORE_COMMAND = rf"(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?:please\s+)?(?={_COMMAND})"
 _ORDERED_ACTION = (
     rf"(?:\band\s+(?:{_NEXT_ACTION}(?=\s)|please\s+{_COMMAND}"
     rf"|{_ANSWER_ACTION}\s+(?:me|us|the|an?|this|that|its?|their|both)\b)"
     rf"|(?:,\s*and|\bthen)\s+(?:please\s+)?{_COMMAND}"
     rf"|\bthen\s*,?\s*(?:after|once)\s+{_RECALL_SOURCE_STEP}"
-    rf"|\band\s+(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?:please\s+)?{_COMMAND})"
+    rf"|\band\s+{_SOURCE_BEFORE_COMMAND})"
+)
+_LEADING_SOURCE_COMMAND = re.compile(rf"\s*{_SOURCE_BEFORE_COMMAND}", re.I)
+# A standalone transitive imperative can introduce a new task even when its verb
+# isn't a research tool ("calculate the total"). Exclude introductory modifiers.
+_IMPERATIVE_OBJECT = (
+    r"(?!(?:for|in|on|at|by|with|without|from|to|of|as|before|after|since|until|if|when|while|"
+    r"given|despite|regarding|unlike|like|because|although|only|even)\b)[a-z]+\s+(?:the|an?|this|these|those|our|your|both)\b"
 )
 _COMMAND_START = re.compile(
-    rf"\s*(?:(?:and\s+)?(?:then|next)[, ]+|(?:(?:can|could)\s+you\s+|please\s+)|{_COMMAND})", re.I
+    rf"\s*(?:(?:and\s+)?(?:then|next)[, ]+|(?:(?:can|could)\s+you\s+|please\s+)|{_COMMAND}|{_IMPERATIVE_OBJECT})", re.I
 )
 _BEFORE_DOING_SO = re.compile(rf"\s*before\s+(?:doing|you\s+do)\s+so,?\s+(?:please\s+)?{_FILE_ACTION}\b", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
@@ -247,6 +255,10 @@ def _requests_saved_finding(question: str) -> bool:
             if recall_is_antecedent:
                 return False
             continue
+        if requested and (lead := _LEADING_SOURCE_COMMAND.match(sentence)) and not _RECALL_REQUEST.search(sentence):
+            # The leading read belongs to this command. Its own trailing
+            # "before recalling" can still explicitly constrain the earlier recall.
+            sentence = sentence[lead.end():]
         recall_end = _unconditional_recall_end(sentence)
         if recall_end is not None:
             requested = True
