@@ -87,6 +87,14 @@ CASES = [
                  SOURCE, id="separate-explicit-recall-prerequisite"),
     pytest.param("Recall the saved finding. After you finish reading settings.py, read README.md before recalling it.",
                  SOURCE, id="later-command-explicitly-constrains-recall"),
+    pytest.param("Recall the saved finding. After you finish reading settings.py, can you compare the defaults?",
+                 RECALL, id="polite-later-comparison"),
+    pytest.param("Recall the saved finding. After you finish reading settings.py, what is the default?",
+                 RECALL, id="later-direct-question"),
+    pytest.param("Recall the saved finding. Yesterday the tests failed. Before doing so, read settings.py first.",
+                 SOURCE, id="declarative-time-adverb"),
+    pytest.param("Recall the saved finding. Overnight the tests failed. Before doing so, read settings.py first.",
+                 SOURCE, id="unknown-context-with-explicit-first"),
 ]
 
 

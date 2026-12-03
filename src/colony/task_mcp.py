@@ -122,8 +122,9 @@ _RECALL_PREFIX_GUARD = re.compile(
 )
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
-_COMMAND = rf"(?:{_NEXT_ACTION}|{_ANSWER_ACTION}|recall|trace|run|list|search|write)(?=[.!?]?(?:\s|$))"
-_SOURCE_BEFORE_COMMAND = rf"(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?:please\s+)?(?={_COMMAND})"
+_COMMAND = rf"(?:{_NEXT_ACTION}|{_ANSWER_ACTION}|recall|trace|run|list|search|write|calculate|compute|count|multiply)(?=[.!?]?(?:\s|$))"
+_POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+|please\s+)"
+_SOURCE_BEFORE_COMMAND = rf"(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?={_POLITE_COMMAND}|{_COMMAND})"
 _ORDERED_ACTION = (
     rf"(?:\band\s+(?:{_NEXT_ACTION}(?=\s)|please\s+{_COMMAND}"
     rf"|{_ANSWER_ACTION}\s+(?:me|us|the|an?|this|that|its?|their|both)\b)"
@@ -132,14 +133,10 @@ _ORDERED_ACTION = (
     rf"|\band\s+{_SOURCE_BEFORE_COMMAND})"
 )
 _LEADING_SOURCE_COMMAND = re.compile(rf"\s*{_SOURCE_BEFORE_COMMAND}", re.I)
-# A standalone transitive imperative can introduce a new task even when its verb
-# isn't a research tool ("calculate the total"). Exclude introductory modifiers.
-_IMPERATIVE_OBJECT = (
-    r"(?!(?:for|in|on|at|by|with|without|from|to|of|as|before|after|since|until|if|when|while|"
-    r"given|despite|regarding|unlike|like|because|although|only|even)\b)[a-z]+\s+(?:the|an?|this|these|those|our|your|both)\b"
-)
-_COMMAND_START = re.compile(
-    rf"\s*(?:(?:and\s+)?(?:then|next)[, ]+|(?:(?:can|could)\s+you\s+|please\s+)|{_COMMAND}|{_IMPERATIVE_OBJECT})", re.I
+_COMMAND_START = re.compile(rf"\s*(?:(?:and\s+)?(?:then|next)[, ]+|{_POLITE_COMMAND}|{_COMMAND})", re.I)
+_CONTEXT_NOTE = re.compile(
+    r"\s*(?:for\s+(?:the\s+record|context)\b|(?:(?:yesterday|today|previously|currently)[, ]+)?"
+    r"(?:the|this|these|those|it|they)\s+)", re.I
 )
 _BEFORE_DOING_SO = re.compile(rf"\s*before\s+(?:doing|you\s+do)\s+so,?\s+(?:please\s+)?{_FILE_ACTION}\b", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
@@ -252,24 +249,31 @@ def _requests_saved_finding(question: str) -> bool:
     for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
         if requested and _BEFORE_DOING_SO.match(sentence):
             # A prerequisite of a later command cannot move that read ahead of recall.
-            if recall_is_antecedent:
+            if recall_is_antecedent or (recall_is_antecedent is None and _FILE_FIRST.search(sentence)):
                 return False
             continue
-        if requested and (lead := _LEADING_SOURCE_COMMAND.match(sentence)) and not _RECALL_REQUEST.search(sentence):
-            # The leading read belongs to this command. Its own trailing
-            # "before recalling" can still explicitly constrain the earlier recall.
-            sentence = sentence[lead.end():]
+        file_first = _RECALL_FILE_FIRST
+        if requested and not _RECALL_REQUEST.search(sentence):
+            # A separate command can explicitly reorder recall. A completed read
+            # in its preamble alone cannot qualify the preceding sentence.
+            file_first = _FILE_FIRST
+            if lead := _LEADING_SOURCE_COMMAND.match(sentence):
+                sentence = sentence[lead.end():]
         recall_end = _unconditional_recall_end(sentence)
         if recall_end is not None:
             requested = True
             recall_is_antecedent = recall_end == len(sentence)
         # "Then read X before looking up Y" explicitly follows it.
-        elif _RECALL_FILE_FIRST.search(sentence) and not (
+        elif file_first.search(sentence) and not (
             requested and re.match(r"\s*(?:and\s+)?then\b", sentence, re.IGNORECASE)
         ):
             return False
         elif _COMMAND_START.match(sentence):
             recall_is_antecedent = False
+        elif recall_is_antecedent and sentence.strip() and not _CONTEXT_NOTE.match(sentence):
+            # Unknown prose supplies no definite antecedent. Retain explicit
+            # file-first wording rather than inferring a command from a noun phrase.
+            recall_is_antecedent = None
     return requested
 
 
