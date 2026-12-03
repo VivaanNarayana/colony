@@ -109,7 +109,11 @@ _RECALL_REQUEST = re.compile(
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
-_RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when)\b|^\s*for example\b|,\s*for example\s*$", re.IGNORECASE)
+_RECALL_PREFIX_GUARD = re.compile(
+    r"(?:^|,)\s*(?:please\s+)?(?:(?:if|unless|when)\b|(?:do\s+not|don[’']t|never)\s*(?:,|$))"
+    r"|^\s*for example\b|,\s*for example\s*$",
+    re.IGNORECASE,
+)
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _FILE_GERUND = r"(?:reading|checking|inspecting|opening|looking\s+up|retrieving)"
 _ORDERED_ACTION = (
@@ -130,15 +134,15 @@ _SYNTAX_PLACE = (
 _RECALL_TAIL = re.compile(
     rf"(?P<action>{_ORDERED_ACTION})"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
-    r"(?:\s+(?!if\b|unless\b|after\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|after)"
+    r"(?:\s+(?!if\b|unless\b|when\b|after\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after)"
     r"|(?:about|on|for)\s+if\s+statements?"
     r"|(?:about|on|for)\s+(?:(?-i:[A-Z])[\w.+#-]*|…)\s+if\s+statements?"
     rf"(?=\s+(?:in|inside|within|for)\s+{_SYNTAX_PLACE}"
     rf"\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if)\b|{_ORDERED_ACTION}))"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
-    r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless)|what[- ]if)\b)"
-    r"|(?P<condition>(?<!\S)(?:if|unless|only\s+when)(?=\s)|,\s*(?:if|unless|when)\b)",
+    r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless|when)|what[- ]if)\b)"
+    r"|(?P<condition>(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.IGNORECASE,
 )
 
@@ -195,7 +199,7 @@ def _requests_repository_containment(question: str) -> bool:
 
 def _unconditional_recall(sentence):
     match = _RECALL_REQUEST.search(sentence)
-    if not match or _RECALL_CONDITION.search(sentence, 0, match.start()):
+    if not match or _RECALL_PREFIX_GUARD.search(sentence, 0, match.start()):
         return False
     # Stop at the next command. A prerequisite inside that command governs
     # its own action, while "recall ... after reading" still governs recall.
