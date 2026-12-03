@@ -90,10 +90,12 @@ _FINDING_END = (
 )
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
-    rf"\b(?:read(ing)?|look\s+up|retrieve)(?=\s+{_FINDING_DETAIL}{_FINDING}"
+    r"\b(?:read|look\s+up|retrieve|(?P<ongoing>reading|looking\s+up|retrieving)|(?P<past>looked\s+up|retrieved))"
+    rf"(?=\s+{_FINDING_DETAIL}{_FINDING}"
     rf"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+)){_FINDING_END})",
     re.IGNORECASE,
 )
+_RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
 _RECALL_REQUEST = re.compile(
     rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?
     (?:(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
@@ -109,6 +111,7 @@ _RECALL_REQUEST = re.compile(
 )
 _RECALL_CONDITION = re.compile(r"(?:^|,)\s*(?:please\s+)?(?:if|unless|when)\b|^\s*for example\b|,\s*for example\s*$", re.IGNORECASE)
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
+_FILE_GERUND = r"(?:reading|checking|inspecting|opening|looking\s+up|retrieving)"
 _ORDERED_ACTION = (
     r"\b(?:and(?:\s+then)?|then)\s+(?:please\s+)?"
     rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
@@ -141,12 +144,12 @@ _RECALL_TAIL = re.compile(
 
 
 _FILE_FIRST = re.compile(
-    rf"(?:(?:(?:^|[.!?;,\n])\s*|\bbut\s+)first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?{_FILE_ACTION}(?:ing)?\b"
+    rf"(?:(?:(?:^|[.!?;,\n])\s*|\bbut\s+)first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?(?:{_FILE_ACTION}|{_FILE_GERUND})\b"
     rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
     rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
     r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
     r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?"
-    r"(?:read(?:ing)?|(?:check|inspect|open)(?:ed|ing)?)\b"
+    rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
     rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:recall|look|research|retriev|summari))"
     rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
     re.IGNORECASE,
@@ -212,7 +215,7 @@ def _unconditional_recall(sentence):
 
 def _requests_saved_finding(question: str) -> bool:
     # Classify the direct object before checking the order of source and recall actions.
-    prose = _RECALL_ALIAS.sub(r"recall\g<1>", _question_prose(question))
+    prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], _question_prose(question))
     requested = False
     for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
         if _unconditional_recall(sentence):
