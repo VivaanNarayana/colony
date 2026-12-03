@@ -139,7 +139,7 @@ _RECALL_TAIL = re.compile(
 
 
 _FILE_FIRST = re.compile(
-    rf"(?:(?:^|[.!?;,\n])\s*first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?{_FILE_ACTION}(?:ing)?\b"
+    rf"(?:(?:(?:^|[.!?;,\n])\s*|\bbut\s+)first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?{_FILE_ACTION}(?:ing)?\b"
     rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
     rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
     r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"

@@ -125,6 +125,7 @@ def test_unsupported_recall_checks_preserve_the_saved_answer(checks):
 @pytest.mark.parametrize("case", [
     "complete", "older-server", "denied-path", "stale", "raw-size", "wire-size",
     "blank", "outside-scan", "remaining-budget", "metadata-denied", "ranked-shadow", "client-shadow",
+    "builtin-small", "builtin-large",
 ])
 def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     import httpx
@@ -149,7 +150,11 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     if case == "remaining-budget":
         files["caller.py"] += "\n#" + "c" * (1497 - len(caller))
         files["peer.py"] += "p" * 1260
-    files["policy.py"] = dependency
+    if case.startswith("builtin-"):
+        files["caller.py"] = "from time import time\ndef caller():\n    return time()"
+        files["time.py"] = "def time(): return 999" + (" " * 513 if case == "builtin-large" else "")
+    else:
+        files["policy.py"] = dependency
     for ref, text in files.items():
         (repo / ref).write_bytes(text.encode())
     if case in {"metadata-denied", "ranked-shadow"}:
@@ -221,7 +226,7 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
         assert wire["evidence"][-1]["complete_file"] and "def select" in wire["evidence"][-1]["text"]
         assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
         return
-    if case in {"metadata-denied", "ranked-shadow"}:
+    if case in {"metadata-denied", "ranked-shadow", "builtin-small", "builtin-large"}:
         assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
         assert all(span["text"] == original["text"] and span["ref"] == original["ref"]
                    for span, original in zip(wire["evidence"], ordinary["evidence"], strict=True))

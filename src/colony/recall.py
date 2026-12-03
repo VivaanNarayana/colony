@@ -2,7 +2,7 @@
 
 import ast
 import stat
-from importlib.machinery import all_suffixes
+from importlib.machinery import BuiltinImporter, FrozenImporter, all_suffixes
 
 from pydantic_core import to_json
 
@@ -65,6 +65,9 @@ def flat_module_available(root, path, path_allowed=None):
     if root is None:
         return False
     package = path.removesuffix(".py")
+    # These standard finders precede filesystem modules and do not load code.
+    if BuiltinImporter.find_spec(package) or FrozenImporter.find_spec(package):
+        return False
     try:
         if path_allowed is not None and (
             path_allowed(path) is not True or path_allowed(package) is not True
