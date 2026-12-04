@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from functools import wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import permutations
@@ -682,17 +682,23 @@ def test_saved_git_answer_requires_more_than_an_abbreviated_blank_prefix(
         assert "content" not in result and "evidence" not in result
 
 
-async def recall_block(task, monkeypatch):
+@asynccontextmanager
+async def recall_session(task, monkeypatch):
     async with create_client_server_memory_streams() as (client_streams, server_streams):
         monkeypatch.setattr("colony.task_mcp.stdio_server", lambda: nullcontext(server_streams))
         async with anyio.create_task_group() as group:
             group.start_soon(task.run_stdio_async)
             async with ClientSession(*client_streams) as session:
                 assert (await session.initialize()).instructions.startswith("Call research() first.")
-                reply = await session.call_tool("research", {})
-                assert not reply.isError
-                block, = reply.content
+                yield session
             group.cancel_scope.cancel()
+
+
+async def recall_block(task, monkeypatch):
+    async with recall_session(task, monkeypatch) as session:
+        reply = await session.call_tool("research", {})
+        assert not reply.isError
+        block, = reply.content
     return block
 
 
@@ -701,7 +707,7 @@ def saved_dependency(transport, monkeypatch, request):
     return publish_dependency(transport, monkeypatch, padding=getattr(request, "param", 0))
 
 
-def publish_dependency(transport, monkeypatch, *, padding=0, extra_files=None):
+def publish_dependency(transport, monkeypatch, *, padding=0, extra_files=None, namespace="team"):
     from colony import context
 
     client, repo, _, _ = transport
@@ -711,12 +717,123 @@ def publish_dependency(transport, monkeypatch, *, padding=0, extra_files=None):
         files.update(extra_files)
     for ref, body in files.items():
         (repo / ref).write_text(body, encoding="utf-8")
-    finding = Trail(id="a" * 32, namespace="team", question="Recall the saved finding.",
+    finding = Trail(id="a" * 32, namespace=namespace, question="Recall the saved finding.",
                     content="The caller delegates.", sources=[snapshot(repo, ref) for ref in files])
     assert client.push(finding)["stored"]
     monkeypatch.setattr(context, "keyword_coverage", lambda q, texts: [
         float("def caller" in text or "# peer" in text) for text in texts])
     return finding
+
+
+@pytest.mark.parametrize("case", ["matching", "changed", "missing", "oversized", "unmarked-changed"])
+def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
+    transport, saved_dependency, monkeypatch, case,
+):
+    import httpx
+
+    from colony import recall
+
+    client, repo, _, responses = transport
+    checkout = repo.parent / "caller-checkout"
+    checkout.mkdir()
+    for source in saved_dependency.sources:
+        (checkout / source.ref).write_bytes((repo / source.ref).read_bytes())
+    dependency = checkout / "policy.py"
+    if case == "missing":
+        dependency.unlink()
+    elif case != "matching":
+        padding = " " * recall.MAX_RECALL_BYTES if case == "oversized" else ""
+        dependency.write_text("def pick(): return 19" + padding, encoding="utf-8")
+    if case == "unmarked-changed":
+        post = httpx.post
+
+        def without_attachment_header(*args, **kwargs):
+            response = post(*args, **kwargs)
+            response.headers.pop(recall.RECALL_ATTACHMENT_HEADER, None)
+            return response
+
+        monkeypatch.setattr(httpx, "post", without_attachment_header)
+    local_checks = []
+    contents = recall.repo_contents
+
+    def verify_only_dependency(root, ref, **options):
+        local_checks.append((root, ref, options["max_bytes"]))
+        assert options["path_allowed"](ref) is True
+        assert options["path_allowed"]("peer.py") is False
+        return contents(root, ref, **options)
+
+    monkeypatch.setattr(recall, "repo_contents", verify_only_dependency)
+    task = TaskMCP(Workflow(client, "team", checkout, read_only=True), saved_dependency.question)
+
+    async def lookup_and_read():
+        async with recall_session(task, monkeypatch) as session:
+            lookup = await session.call_tool("research", {})
+            assert not lookup.isError
+            result, = lookup.content
+            direct = await session.call_tool("read", {"path": "policy.py"})
+            return json.loads(result.text), direct
+
+    hit, direct = asyncio.run(lookup_and_read())
+    response, = responses
+    assert response["evidence"][-1]["ref"] == "policy.py"
+    assert response["evidence"][-1]["text"] == "def pick(): return 7"
+    assert hit["id"] == saved_dependency.id and hit["content"] == saved_dependency.content
+    assert [entry["ref"] for entry in hit["evidence"]] == (
+        ["caller.py", "peer.py"] + (["policy.py"] if case in {"matching", "unmarked-changed"} else [])
+    )
+    assert ("Answer from sufficient excerpts." in hit["provenance"]) is (case == "matching")
+    assert "recall_attachment" not in hit
+    if case == "missing":
+        assert not local_checks and direct.isError
+    else:
+        assert local_checks == [(checkout, "policy.py", recall.MAX_RECALL_BYTES)]
+        assert not direct.isError
+        page, = direct.content
+        assert json.loads(page.text)["content"].rstrip() == ("def pick(): return 7" if case == "matching"
+                                                            else "def pick(): return 19")
+
+
+@pytest.mark.parametrize("allowed", [True, False], ids=["fixture-allows-file", "fixture-denies-file"])
+def test_evaluator_recall_attachment_obeys_fixture_file_policy(transport, monkeypatch, allowed):
+    from colony import recall
+    from colony.models import Scope
+    from colony.security import issue
+    from scripts.token_evaluation.task_adapter import create_server
+
+    client, repo, store, responses = transport
+    grant = client.keyfile.grant.model_copy(update={"scopes": [Scope(namespace="bench", pull=True, push=True)]})
+    credential = issue(client.home / "issuer.pem", grant)
+    (client.home / "identity.json").write_text(credential.model_dump_json(), encoding="utf-8")
+    client = Client(client.home)
+    client.request("/join", {})
+    finding = publish_dependency((client, repo, store, responses), monkeypatch, namespace="bench")
+    refs = ["caller.py", "peer.py"] + (["policy.py"] if allowed else [])
+    confirmed = []
+    contents = recall.repo_contents
+
+    def observe_contents(root, ref, **options):
+        target, data = contents(root, ref, **options)
+        confirmed.append(ref)
+        return target, data
+
+    monkeypatch.setattr(recall, "repo_contents", observe_contents)
+    task = create_server(client.home, repo, finding.question, refs, 4, read_only=True)
+
+    async def lookup_and_read():
+        async with recall_session(task, monkeypatch) as session:
+            lookup = await session.call_tool("research", {})
+            assert not lookup.isError
+            result, = lookup.content
+            direct = await session.call_tool("read", {"path": "policy.py"})
+            return json.loads(result.text), direct
+
+    hit, direct = asyncio.run(lookup_and_read())
+    response, = responses
+    assert response["evidence"][-1]["ref"] == "policy.py"
+    assert confirmed == (["policy.py"] if allowed else [])
+    assert direct.isError is not allowed
+    assert hit["id"] == finding.id and [span["ref"] for span in hit["evidence"]] == refs
+    assert ("Answer from sufficient excerpts." in hit["provenance"]) is allowed
 
 
 @pytest.mark.parametrize("reads_first", [False, True])

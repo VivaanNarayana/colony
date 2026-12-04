@@ -101,15 +101,30 @@ def _stop(process):
 
 
 @contextmanager
+def _readiness_log(path):
+    stream = None
+    with suppress(OSError):
+        stream = path.open("x", encoding="utf-8")
+    try:
+        yield stream
+    finally:
+        if stream is not None:
+            with suppress(OSError):
+                stream.close()
+
+
+@contextmanager
 def server(team, protocol, env):
     root = Path(team["run_dir"])
     logs = root / "logs"
     logs.mkdir(exist_ok=True)
     log = logs / (Path(team["workspace"]).parent.name + "-server.log")
-    with log.open("xb") as stream, log.with_suffix(".readiness.jsonl").open("x", encoding="utf-8") as stages:
+    with log.open("xb") as stream, _readiness_log(log.with_suffix(".readiness.jsonl")) as stages:
         started = time.monotonic()
 
         def record(stage, **details):
+            if stages is None:
+                return
             elapsed = round((time.monotonic() - started) * 1000)
             # Metadata writes cannot mask a child failure or prevent cleanup.
             with suppress(OSError):

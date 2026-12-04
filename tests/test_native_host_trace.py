@@ -103,6 +103,29 @@ def summary(trace, stream):
     return json.loads(text.splitlines()[-1])
 
 
+@pytest.mark.parametrize('host,experimental,response_id,failed,expected', [
+    (True, {'colony/publication': {'eligible': False}}, 1, False, False),
+    (True, {'colony/publication': {'eligible': True}}, 1, False, True),
+    (False, {'colony/publication': {'eligible': True}}, 1, False, False),
+    (True, {}, 1, False, True),  # Older target.
+    (True, {'colony/publication': {'eligible': 0}}, 1, False, True),
+    (True, {'colony/publication': {'eligible': False}}, 9, False, True),
+    (True, {'colony/publication': {'eligible': False}}, 1, True, True),
+])
+def test_only_correlated_adapter_policy_can_narrow_host_permission(host, experimental, response_id,
+                                                                  failed, expected):
+    stream = io.StringIO()
+    trace = Trace(stream, host)
+    observe(trace, 'request', id=1, method='initialize')
+    observe(trace, 'response', id=response_id, result={'capabilities': {'experimental': experimental}},
+            **({'error': {'code': -1}} if failed else {}))
+    observe(trace, 'request', id=3, method='tools/call', params={'name': 'read'})
+    response(trace, 3, {'evidence_ref': 'PRIVATE_REFERENCE', 'capabilities': {'experimental': experimental}})
+    result = summary(trace, stream)
+    assert result['eligible'] is expected
+    assert result['status'] == ('ready_refresh_unobserved' if expected else 'not_eligible')
+
+
 @pytest.mark.parametrize('eligible,read_done,refreshed,status', [
     (False, True, True, 'not_eligible'), (True, False, False, 'no_referenced_read'),
     (True, True, False, 'ready_refresh_unobserved'),

@@ -639,6 +639,28 @@ def observed_source_server(bench_team, tmp_path, workload, task_id, *, populated
     return params, files
 
 
+def test_plain_default_publication_diagnostic_uses_target_eligibility(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    params, _ = observed_source_server(bench_team, tmp_path, 'gateway', 'partial_learning')
+    assert '--eligible' in params.args[:params.args.index('--')]
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            init = await session.initialize()
+            assert init.capabilities.experimental['colony/publication']['eligible'] is False
+            page = await session.call_tool('read', {'path': 'settings.py'})
+            assert not page.isError and json.loads(page.content[0].text)['evidence_ref']
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+
+    asyncio.run(exercise())
+    events = [json.loads(line) for line in (tmp_path / 'observer.jsonl').read_text().splitlines()]
+    assert {'event': 'source_read', 'reference_returned': True} in events
+    assert events[-1]['event'] == 'summary' and events[-1]['metadata_dropped'] == 0
+    assert events[-1]['status'] == 'not_eligible' and events[-1]['eligible'] is False
+
+
 @pytest.mark.parametrize('workload,task_id,populated,search_first', [
     ('gateway', 'cold_learning', False, False),
     ('gateway', 'useful_hit', False, False),

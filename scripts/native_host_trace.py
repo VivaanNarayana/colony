@@ -121,7 +121,13 @@ class Trace:
                 result = msg.get('result', {})
                 if not isinstance(result, dict):
                     raise ValueError()
-                if operation == 'tools/list':
+                if operation == 'initialize' and 'error' not in msg:
+                    # The adapter can narrow the host's grant. Older targets
+                    # advertised no policy and used the original host rule.
+                    match result.get('capabilities'):
+                        case {'experimental': {'colony/publication': {'eligible': False}}}:
+                            self.eligible = False
+                elif operation == 'tools/list':
                     names = {t.get('name') for t in result.get('tools', []) if isinstance(t, dict)
                              and isinstance(t.get('name'), str)}
                     present = 'publish' in names

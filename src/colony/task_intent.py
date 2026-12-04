@@ -32,8 +32,10 @@ _RECALL_ALIAS = re.compile(
 _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
 _ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|tell\s+(?:me|us)|report|summarize|describe|quote)"
 _ASK_YOU = r"(?:(?:can|could|will|would)|(?:ca|could|wo|would)n[’']t)\s+you\s+"
+_FIRST_ACTION = r"before\s+(?:(?:doing|you\s+do)\s+)?anything\s+else"
 _RECALL_REQUEST = re.compile(
-    rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:{_ASK_YOU})?(?:please\s+)?
+    rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?
+    (?P<priority>first(?:\s*,)?\s+|{_FIRST_ACTION}\s*,\s*)?(?:{_ASK_YOU})?(?:please\s+)?
     (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?:{_ANSWER_ACTION}|recall)\s+
@@ -264,10 +266,21 @@ _MEMORY_PREREQUISITE = re.compile(
     re.IGNORECASE,
 )
 
-_FIRST_ACTION = r"before\s+(?:(?:doing|you\s+do)\s+)?anything\s+else"
-_FILE_OBJECT = rf"(?:…|(?:[A-Za-z]:)?{_PATH_LIKE}|(?:the\s+)?(?:(?-i:[A-Z][A-Z0-9_-]+)|(?:current\s+)?(?:source(?:\s+code)?|files?|repository|codebase)))"
+_FILE_NAME = rf"(?:…|(?:[A-Za-z]:)?{_PATH_LIKE}|(?-i:[A-Z][A-Z0-9_-]+))"
+_FILE_MODIFIER = r"(?!(?:about|after|and|before|for|from|if|only|or|then|unless|when)\b)[\w-]+"
+_FILE_SEPARATOR = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
+_FILE_OBJECT_END = rf"(?={_FILE_SEPARATOR}|\s+{_FIRST_ACTION}|\s*(?:$|[,!?;]|\.(?=\s|$))|[^\S\n]*\n)"
+_FILE_OBJECT = (
+    rf"(?:the\s+)?(?:file\s+(?:the\s+)?(?:{_FILE_NAME}|[\w-]+)"
+    rf"|(?:repo(?:sitory)?|project)(?:[’']s)?\s+{_FILE_NAME}"
+    rf"|(?:{_FILE_MODIFIER}\s+){{1,3}}files?"
+    r"|(?:current\s+)?(?:source(?:\s+code)?|files?|repo(?:sitory)?|codebase)"
+    rf"|{_FILE_NAME}){_FILE_OBJECT_END}"
+)
+# Commit to the recognized file list before checking the ordering suffix.
+# Alternate spellings of any one path must not multiply across the list.
 _READ_FILE = (rf"(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?{_FILE_ACTION}\s+"
-              rf"(?:(?:the\s+)?file\s+(?:{_FILE_OBJECT}|[\w-]+)|{_FILE_OBJECT})")
+              rf"(?>{_FILE_OBJECT}(?:{_FILE_SEPARATOR}{_FILE_OBJECT})*)")
 _NEXT_COMMAND = rf"(?:\s*,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|[^\S\n]*\n\s*)(?={_INDEPENDENT_ACTION})"
 _FIRST_FILE_INSTRUCTION = re.compile(
     # A soft line break can separate "do not" or a condition from its verb.
@@ -275,19 +288,23 @@ _FIRST_FILE_INSTRUCTION = re.compile(
     rf"(?:{_READ_FILE}\s+{_FIRST_ACTION}|{_FIRST_ACTION},?\s+{_READ_FILE})(?:,\s*please)?"
     rf"(?=\s*(?:$|[.!?;](?=\s|$))|{_NEXT_COMMAND})", re.I,
 )
+_RECALL_FIRST_AFTER_OBJECT = re.compile(r"\s+first(?=\s*(?:$|[.!?,]))", re.I)
 
 
 def _requests_saved_finding(question: str) -> bool:
     prose = _question_prose(question, file_origins=True)
     prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], prose)
     first_file = _FIRST_FILE_INSTRUCTION.search(prose)
-    if first_file and not _prose_requests_saved_finding(prose[:first_file.start()]):
+    # An unconditional first-file instruction takes priority over an earlier
+    # recall request that did not itself specify the first action.
+    if first_file and not _prose_requests_saved_finding(prose[:first_file.start()], require_priority=True):
         return False
     return _prose_requests_saved_finding(prose)
 
 
-def _prose_requests_saved_finding(prose: str) -> bool:
+def _prose_requests_saved_finding(prose: str, *, require_priority=False) -> bool:
     requested = False
+    prioritized = False
     # True: the last instruction was recall. False: another command intervened.
     # None: a prose sentence intervened and the antecedent is ambiguous.
     antecedent = False
@@ -315,6 +332,8 @@ def _prose_requests_saved_finding(prose: str) -> bool:
         end = _unconditional_recall_end(sentence, match)
         if end is not None:
             requested, antecedent = True, end == len(sentence)
+            if not match["other_action"]:
+                prioritized |= bool(match["priority"] or _RECALL_FIRST_AFTER_OBJECT.match(sentence, match.end(), end))
             continue
 
         source_order = _FILE_FIRST if requested and not match else _RECALL_FILE_FIRST
@@ -325,4 +344,4 @@ def _prose_requests_saved_finding(prose: str) -> bool:
             antecedent = False
         elif antecedent and not _CONTEXT_NOTE.match(sentence):
             antecedent = None
-    return requested
+    return prioritized if require_priority else requested

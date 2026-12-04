@@ -1,10 +1,13 @@
 """Bounded source selection for explicit saved-finding recall."""
 
 import ast
+import hashlib
 import stat
 from importlib.machinery import EXTENSION_SUFFIXES, BuiltinImporter, FrozenImporter, all_suffixes
 
 from pydantic_core import to_json
+
+from colony.validation import repo_contents
 
 RECALL_PREFERENCE = "colony-recall-dependency"
 RECALL_BOUNDS_PREFERENCE = "colony-recall-bounds"
@@ -107,6 +110,25 @@ def flat_module_available(root, path, path_allowed=None):
     except Exception:
         # Filesystem and host-policy failures only disable optional enrichment.
         return False
+
+
+def recall_attachment_matches(root, path, content_hash, path_allowed=None, *, attachment_allowed=None):
+    """Bind the optional serving-checkout attachment to one authorized caller file."""
+    if not flat_module_available(root, path, path_allowed):
+        return False
+
+    def attachment_only(ref):
+        return (
+            ref == path
+            and (path_allowed is None or path_allowed(ref) is True)
+            and (attachment_allowed is None or attachment_allowed(ref) is True)
+        )
+
+    try:
+        _, data = repo_contents(root, path, path_allowed=attachment_only, max_bytes=MAX_RECALL_BYTES)
+    except (OSError, ValueError):
+        return False
+    return hashlib.sha256(data).hexdigest() == content_hash
 
 
 def suggested_path(evidence, refs, validated):

@@ -1,9 +1,12 @@
 # Native publication diagnostics
 
 `scripts/native_host_trace.py --output PATH [--eligible] -- CHILD ARGS...` is an
-opt-in transparent stdio wrapper. The trusted host supplies eligibility and a
-unique output path per task. It emits no model-visible instructions and never
-calls a tool or a model. stdout contains only the child's original protocol bytes.
+opt-in transparent stdio wrapper. The host supplies a publication permission
+and a unique output path per task. During initialization the task adapter can
+narrow that permission through its `colony/publication` experimental capability.
+Targets that omit the capability retain the host eligibility rule. The wrapper
+emits no model-visible instructions and never calls a tool or a model. stdout
+contains only the child's original protocol bytes.
 
 The sidecar retains only allowlisted metadata: referenced reads, tool-list-change
 notifications, catalog presence of publish, publication attempts, and receipt
@@ -13,7 +16,8 @@ metadata. Existing files are never replaced. Missing/unwritable diagnostics do
 not block the task; the caller must report absent diagnostics as unavailable.
 File open, write, flush and close run in one daemon writer, outside the transport
 lock. Its nonblocking queue holds at most 256 allowlisted events plus one summary;
-raw protocol payloads never enter it. Shutdown waits at most 200 ms for logging.
+raw protocol payloads never enter it. A normal child exit allows up to one second
+to drain accepted records. After an abnormal exit the wait is at most 200 ms.
 A stalled writer may leave an absent or incomplete sidecar. A missing final summary
 never establishes that no publication occurred. The prospective `/17` evaluator can
 recover strictly validated, hash-bound event observations from a sidecar without a

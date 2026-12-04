@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 from contextlib import nullcontext
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -66,6 +67,52 @@ def test_readiness_reports_only_observed_stages(tmp_path, monkeypatch, mode):
         "cold": ["healthy", "empty_store_verified"], "timeout": ["health_timeout"],
         "child_exited": ["child_exited"],
     }[mode]
+
+
+@pytest.mark.parametrize("fault", ["open", "write", "close"])
+@pytest.mark.parametrize("healthy", [True, False])
+def test_readiness_file_failure_preserves_server_outcome(tmp_path, monkeypatch, fault, healthy):
+    team = team_fixture(tmp_path)
+    real_open = Path.open
+    stages = Mock()
+    getattr(stages, fault).side_effect = PermissionError("diagnostic unavailable")
+
+    def open_file(path, *args, **kwargs):
+        if path.suffix == ".jsonl":
+            if fault == "open":
+                raise PermissionError("diagnostic unavailable")
+            return stages
+        return real_open(path, *args, **kwargs)
+
+    process = Mock()
+    process.poll.return_value = None if healthy else 7
+    launch, stop = Mock(return_value=process), Mock()
+    monkeypatch.setattr(Path, "open", open_file)
+    monkeypatch.setattr(runtime.subprocess, "Popen", launch)
+    monkeypatch.setattr(runtime, "_stop", stop)
+    monkeypatch.setattr(runtime, "trail_count", lambda team: 0)
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **kw: nullcontext(Mock(status=200)))
+    outcome = nullcontext() if healthy else pytest.raises(RuntimeError, match="exited before readiness")
+    with outcome, runtime.server(team, {"target": {"python": "fixture"}}, {}) as ready:
+        assert healthy and ready is team
+    launch.assert_called_once()
+    stop.assert_called_once_with(process)
+    if fault != "open":
+        stages.close.assert_called_once()
+
+
+def test_required_server_log_failure_still_prevents_launch(tmp_path, monkeypatch):
+    team = team_fixture(tmp_path)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    path = logs / (Path(team["workspace"]).parent.name + "-server.log")
+    path.write_bytes(b"retained output")
+    launch = Mock()
+    monkeypatch.setattr(runtime.subprocess, "Popen", launch)
+    with pytest.raises(FileExistsError), runtime.server(team, {"target": {"python": "fixture"}}, {}):
+        pytest.fail("A required server log must open before launch")
+    launch.assert_not_called()
+    assert path.read_bytes() == b"retained output"
 
 
 @pytest.mark.parametrize("failure", ["port", "model"])

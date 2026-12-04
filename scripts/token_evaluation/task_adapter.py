@@ -40,7 +40,17 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
 
+    def fixture_allows_path(path):
+        try:
+            research._path(path)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return False
+        return True
+
     class BoundedTaskMCP(TaskMCP):
+        def _recall_attachment_allowed(self, path):
+            return fixture_allows_path(path)
+
         async def call_tool(self, name, arguments):
             if name not in {'read', 'fixture_files', 'fixture_search'}:
                 return await super().call_tool(name, arguments)
@@ -77,9 +87,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     original_read = server.evidence.read
 
     def read(path, start=1, end=None, *, offset=0, **private_options):
-        try:
-            research._path(path)
-        except (OSError, ValueError, TypeError, RuntimeError):
+        if not fixture_allows_path(path):
             raise EvidenceError('Path is outside fixture files') from None
         return original_read(path, start, end, offset=offset, **private_options)
 
