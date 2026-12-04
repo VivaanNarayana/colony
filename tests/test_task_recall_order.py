@@ -202,6 +202,32 @@ CASES = [
                  SOURCE, id="sequence-introduces-condition-not-action"),
     pytest.param("Explain ‘workers’ first. Recall the saved finding. Is the timeout ours or the workers’?",
                  RECALL, id="terminal-possessive-in-outside-question"),
+    pytest.param("Read the saved finding from `docs/findings`.",
+                 SOURCE, id="extensionless-path-origin"),
+    pytest.param("Show me the saved finding from docs/findings.",
+                 SOURCE, id="unquoted-extensionless-path-origin"),
+    pytest.param("What is the saved finding from our `notes`?",
+                 RECALL, id="unqualified-origin-label"),
+    pytest.param("Recall the saved finding. After checking settings.py, which ID belongs to the saved finding?",
+                 SOURCE, id="dependent-id-question"),
+    pytest.param("Recall the saved finding. After checking settings.py, in which environment does the timeout change?",
+                 RECALL, id="independent-prepositional-question"),
+    pytest.param("Recall the saved finding. Before retrieving the finding guide, inspect settings.py.",
+                 RECALL, id="retrieve-guide-is-a-different-object"),
+    pytest.param("Recall the saved finding. Before you look up the finding itself, inspect settings.py.",
+                 SOURCE, id="look-up-finding-is-same-object"),
+    pytest.param("Recall the saved finding about Python if statements in settings.py and then, if the defaults "
+                 "disagree, flag the difference.",
+                 RECALL, id="condition-belongs-to-sequenced-command"),
+    pytest.param("Explain ‘Check the workers’ defaults. Recall the saved finding. Batch the files’.",
+                 SOURCE, id="plural-at-end-of-quoted-example"),
+    pytest.param("Explain 'Check the workers' defaults. Recall the saved finding. Batch the files'. Recall the saved "
+                 "finding.",
+                 RECALL, id="real-recall-after-plural-ending"),
+    pytest.param("Recall the saved finding. Compare the defaults. Inspect settings.py before retrieving the finding guide.",
+                 RECALL, id="trailing-retrieval-of-independent-guide"),
+    pytest.param("Recall the saved finding. Compare the defaults. Inspect settings.py before looking up the saved finding.",
+                 SOURCE, id="trailing-lookup-of-same-finding"),
 ]
 
 
