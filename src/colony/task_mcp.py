@@ -89,15 +89,16 @@ _SOURCE_SUBJECT = r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:fi
 _SOURCE_VERB = rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
 _SOURCE_STEP = _SOURCE_SUBJECT + _SOURCE_VERB
 _RECALL_SOURCE_STEP = _SOURCE_SUBJECT + rf"(?:finish(?:ed|ing)?\s+{_FILE_GERUND}\b|{_SOURCE_VERB})"
+_NON_FILE_END = r"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+))"
 _FINDING_END = (
-    r"(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b|\s+(?:about|for|from|on|and|after|earlier|first)\b"
+    rf"{_NON_FILE_END}(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b"
+    r"|\s+(?:about|for|from|on|and|after|earlier|first)\b"
     rf"|\s+once\s+{_RECALL_SOURCE_STEP}|\s*[.!?;,]|\s*$)"
 )
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
     r"\b(?:read|look\s+up|retrieve|(?P<ongoing>reading|looking\s+up|retrieving)|(?P<past>looked\s+up|retrieved))"
-    rf"(?=\s+{_FINDING_DETAIL}{_FINDING}"
-    rf"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+)){_FINDING_END})",
+    rf"(?=\s+{_FINDING_DETAIL}{_FINDING}{_FINDING_END})",
     re.IGNORECASE,
 )
 _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
@@ -109,6 +110,7 @@ _RECALL_REQUEST = re.compile(
         (?:{_ANSWER_ACTION}|recall)\s+
         {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
       | what\s+(?:is|was)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
+                               |(?=(?:the|our|my|your|that)\s+){_FINDING}{_FINDING_END}
                                |{_FINDING}(?:[’']s)?\s+(?:id|identifier|content|rule)\b)
       | what\s+did\s+(?:{_FINDING}\s+say\b|(?:we|you|I)\s+(?:save|store)
                        (?=\s+(?:earlier|previously|about|last\s+time)\b|\s*\?|\s*$))
@@ -126,26 +128,30 @@ _ADDITIONAL_ACTION = r"(?:trace|run|list|search|write|calculate|compute|count|mu
 _COMMAND = rf"(?:{_NEXT_ACTION}|{_ADDITIONAL_ACTION}|{_ANSWER_ACTION}|recall)(?=[.!?]?(?:\s|$))"
 _DIRECT_COORDINATION = re.compile(rf"\s+and\s+(?={_COMMAND})", re.I)
 _POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+|please\s+)"
-_SOURCE_BEFORE_COMMAND = rf"(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?={_POLITE_COMMAND}|{_COMMAND})"
+_QUESTION = r"(?:what|who|which|where|why|when|how|is|are|was|were|do|does|did|has|have|can|could|would|will|should)\b(?=[^!?;\n]*\?)"
+_INDEPENDENT_ACTION = rf"(?:{_POLITE_COMMAND}|{_COMMAND}|{_QUESTION})"
+_SOURCE_BEFORE_COMMAND = rf"(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?={_INDEPENDENT_ACTION})"
+_THEN = r"\b(?:and\s+)?then"
 _ORDERED_ACTION = (
     rf"(?:\band\s+(?:{_NEXT_ACTION}(?=\s)|{_POLITE_COMMAND}{_COMMAND}"
     rf"|(?:{_ADDITIONAL_ACTION}|{_ANSWER_ACTION})\s+(?:me|us|the|an?|this|that|its?|their|both|whether|how)\b)"
-    rf"|(?:,\s*and|\bthen)\s+(?:please\s+)?{_COMMAND}"
-    rf"|\bthen\s*,?\s*(?:after|once)\s+{_RECALL_SOURCE_STEP}"
+    rf"|(?:,\s*and|{_THEN}\s*,?)\s+{_INDEPENDENT_ACTION}"
+    rf"|{_THEN}\s*,?\s*(?:after|once)\s+{_RECALL_SOURCE_STEP}"
     rf"|\band\s+{_SOURCE_BEFORE_COMMAND})"
 )
 _LEADING_SOURCE_COMMAND = re.compile(rf"\s*{_SOURCE_BEFORE_COMMAND}", re.I)
-_COMMAND_START = re.compile(rf"\s*(?:(?:and\s+)?(?:then(?:\s+again)?|next)[, ]+)?(?:{_POLITE_COMMAND}|{_COMMAND})", re.I)
+_COMMAND_START = re.compile(rf"\s*(?:(?:and\s+)?(?:then(?:\s+again)?|next)[, ]+)?{_INDEPENDENT_ACTION}", re.I)
 _CONTEXT_NOTE = re.compile(
     r"\s*(?:for\s+(?:the\s+record|context)\b|(?:then\s+again[, ]+)?(?:(?:yesterday|today|previously|currently)[, ]+)?"
     r"(?:the|this|these|those|it|they)\s+)", re.I
 )
 _ANAPHOR = r"before\s+(?:doing|you\s+do)\s+so,?\s+"
 _BEFORE_DOING_SO = re.compile(rf"\s*{_ANAPHOR}(?:please\s+)?(?:first\s+)?{_FILE_ACTION}\b", re.I)
+_FINDING_OBJECT = rf"(?:{_FINDING_DETAIL}{_FINDING}|(?:the|that|this)\s+finding)"
+_READ_FINDING = rf"(?:(?:you\s+)?read|reading)\s+{_FINDING_OBJECT}{_FINDING_END}"
 _BEFORE_RECALL_TARGET = re.compile(
-    rf"\bbefore\s+(?:(?:you\s+)?(?:recall|retrieve|look\s+up)|recalling|retrieving|looking\s+up)\s+"
-    rf"(?:{_FINDING_DETAIL}{_FINDING}|(?:the|that|this)\s+finding|it)\b"
-    r"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+))", re.I
+    rf"\bbefore\s+(?:(?:(?:you\s+)?(?:recall|retrieve|look\s+up)|recalling|retrieving|looking\s+up)\s+"
+    rf"(?:{_FINDING_OBJECT}|it)\b{_NON_FILE_END}|{_READ_FINDING})", re.I
 )
 _SENTENCE_BREAK = re.compile(rf"(?<=[.!?])\s+|;|(?<!,)\n+|(?:,\s*(?:but\s+)?|\s+but\s+)(?={_ANAPHOR})", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
@@ -187,7 +193,7 @@ def _file_first_pattern(source_step):
         rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
         r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
         rf"{source_step}"
-        rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:(?:you\s+)?(?:recall|look|research|retriev|summari)|(?:doing|you\s+do)\s+so\b))"
+        rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:(?:you\s+)?(?:recall|look|research|retriev|summari)|{_READ_FINDING}|(?:doing|you\s+do)\s+so\b))"
         rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?,?\s+then\s+(?:recall|summarize|include|return|give|report|show|describe|quote)\b",
         re.IGNORECASE,
     )
@@ -210,11 +216,20 @@ _CONTAINMENT = re.compile(
 )
 
 
+def _single_quoted(opening, closing):
+    boundary = r"\n" if opening == closing else ""
+    escape = r"\\[^\n]" if boundary else r"\\[\s\S]"
+    text = rf"(?:{escape}|[^{opening}{closing}\\{boundary}]|(?<=\w){closing}(?=\w))"
+    # In "workers' defaults" the apostrophe belongs to the word only if a
+    # separate closing delimiter follows before the next quoted example.
+    possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+\w)(?={text}*{closing}(?!\w))"
+    return rf"{opening}(?:{text}|{possessive})*{closing}(?!\w)"
+
+
 _QUOTED_PROSE = re.compile(
     r'(?P<fence>`+)(?!`)[\s\S]*?(?<!`)(?P=fence)(?!`)'
     r'|"(?:\\[\s\S]|[^"\\])*"|“(?:\\[\s\S]|[^”\\])*”'
-    r"|(?<!\w)'(?:\\[^\n]|[^'\n\\]|(?<=\w)'(?=\w))*'(?!\w)"
-    r"|‘(?:\\[\s\S]|[^’\\]|(?<=\w)’(?=\w))*’"
+    + r"|(?<!\w)" + _single_quoted("'", "'") + "|" + _single_quoted("‘", "’")
 )
 
 

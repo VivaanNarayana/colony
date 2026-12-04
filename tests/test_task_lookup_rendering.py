@@ -2,7 +2,6 @@ import asyncio
 import copy
 import json
 import os
-import subprocess
 import sys
 from contextlib import nullcontext
 from functools import wraps
@@ -19,6 +18,7 @@ from mcp.shared.memory import create_client_server_memory_streams
 from pydantic_core import to_json
 from test_compact_delivery import publish
 from test_compact_delivery import transport as transport
+from test_git_context import git as fixture_git
 from test_integration import running_team as running_team
 from test_workflow import identity as identity
 
@@ -2160,10 +2160,10 @@ def test_client_checks_paths_with_null_legacy_evidence(transport, monkeypatch, p
 
 def test_git_mismatch_retains_verified_local_excerpts(transport, monkeypatch):
     client, repo, _, _ = transport
+    monkeypatch.setenv("GIT_DIR", str(repo.parent / "unrelated.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo.parent / "unrelated-tree"))
     trail = publish(client, repo, git=True, content="Interpretation from the original branch")
-    subprocess.run(
-        ["git", "-C", str(repo), "switch", "-c", "other"], check=True, capture_output=True
-    )
+    fixture_git(repo, "switch", "-c", "other")
     original = client.ask(trail.question, "team", repo=repo, repository_id="project")
     assert original["match_kind"] == "evidence" and original["content"]
     request = client.request

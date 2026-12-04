@@ -138,6 +138,41 @@ CASES = [
                  RECALL, id="action-after-discourse-marker"),
     pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
                  "before looking up the saved finding.md.", RECALL, id="file-named-after-finding"),
+    pytest.param("Show me the saved finding.md.", SOURCE, id="show-filename"),
+    pytest.param("Quote the saved finding from settings.py.", SOURCE, id="quote-file-content"),
+    pytest.param("Show me the saved finding. Include its ID.", RECALL, id="sentence-period-after-finding"),
+    pytest.param("Recall the saved finding. After checking settings.py, what is the current default?",
+                 RECALL, id="source-step-belongs-to-question"),
+    pytest.param("Recall the saved finding. Once you have read settings.py, is the timeout configurable?",
+                 RECALL, id="source-step-belongs-to-yes-no-question"),
+    pytest.param("Recall the saved finding. After checking settings.py, what is the ID of the saved finding?",
+                 SOURCE, id="source-step-belongs-to-recall-question"),
+    pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
+                 "before you read the finding.", SOURCE, id="read-before-reading-finding"),
+    pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
+                 "before reading the finding.md.", RECALL, id="read-before-reading-filename"),
+    pytest.param("Recall the saved finding. Compare the defaults. Before doing so, open settings.py "
+                 "before reading it.", RECALL, id="read-pronoun-can-refer-to-source"),
+    pytest.param("Recall the saved finding about Python if statements in `settings.py` and then check the default.",
+                 RECALL, id="syntax-topic-followed-by-sequence"),
+    pytest.param("Recall the saved finding about Python if statements in `settings.py` and `policy.py` "
+                 "if the files differ, and then check the default.", SOURCE, id="condition-before-sequence"),
+    pytest.param("Explain ‘Check the workers’ defaults. Recall the saved finding.’",
+                 SOURCE, id="curly-quoted-possessive"),
+    pytest.param("Explain 'Check the workers' defaults. Recall the saved finding.'",
+                 SOURCE, id="straight-quoted-possessive"),
+    pytest.param("Explain 'queues' and 'workers'. Recall the saved finding.",
+                 RECALL, id="independent-quoted-plurals"),
+    pytest.param("Explain ‘workers’. Recall the saved finding.",
+                 RECALL, id="real-recall-after-quoted-plural"),
+    pytest.param("Recall the saved finding. After checking settings.py, what is the saved finding?",
+                 SOURCE, id="question-whose-object-is-the-finding"),
+    pytest.param("What is the saved finding?", RECALL, id="specific-artifact-question"),
+    pytest.param("What is a saved finding?", SOURCE, id="generic-definition-question"),
+    pytest.param("Recall the saved finding. Compare the defaults. Read settings.py before you read the finding.",
+                 SOURCE, id="read-before-finding-without-anaphor"),
+    pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
+                 "before reading the finding guide.", RECALL, id="finding-as-modifier-of-source"),
 ]
 
 
