@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import suppress
 from functools import wraps
+from inspect import Parameter, signature
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -24,10 +25,20 @@ from colony.models import (
     Source,
     Trail,
 )
-from colony.recall import RECALL_PREFERENCE
+from colony.recall import RECALL_ATTACHMENT_HEADER, RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
 from colony.security import fingerprint, private_write, scrub, token, verify
 from colony.usage import UsageJournal
 from colony.validation import PinnedSourcePaths, repo_file
+
+
+def accepts_recall_option(hook, name: str) -> bool:
+    """Opt in only through a named keyword on the host hook."""
+    try:
+        native = getattr(hook, "__func__", None) is _OBSERVED_ASK
+        param = signature(hook, follow_wrapped=native).parameters.get(name)
+    except (TypeError, ValueError):
+        return False
+    return param is not None and param.kind in (Parameter.POSITIONAL_OR_KEYWORD, Parameter.KEYWORD_ONLY)
 
 
 def _usage_outcome(operation, result, error):
@@ -272,7 +283,11 @@ class Client:
         if response.status_code >= 500:
             raise httpx.ConnectError("Colony unavailable")
         response.raise_for_status()
-        return response.json()
+        result = response.json()
+        if (prefer == RECALL_PREFERENCE and isinstance(result, dict) and result.get("hit")
+                and response.headers.get(RECALL_ATTACHMENT_HEADER) == "last"):
+            result["recall_attachment"] = True
+        return result
 
     def memory_availability(self, namespace: str, repository_id: str | None = None) -> str:
         """A fresh scoped hint, never a cached answer or evidence of relevance/absence."""
@@ -334,6 +349,7 @@ class Client:
         response_profile: str | None = None,
         path_allowed=None,
         complete_recall: bool = False,
+        recall_bounds: bool = False,
     ):
         budget = None
         negotiated_profile = False
@@ -403,8 +419,14 @@ class Client:
                 except ValueError:
                     return finish({"hit": False, "reason": "git_context_unsupported"})
                 payload["git_context"] = context.model_dump()
-            preference = {"prefer": RECALL_PREFERENCE} if complete_recall else {}
-            result = self.request("/ask", payload, **preference)
+            preference = RECALL_PREFERENCE if complete_recall else None
+            if recall_bounds and not complete_recall and context is None:
+                preference = RECALL_BOUNDS_PREFERENCE
+            request = self.request
+            if preference and accepts_recall_option(request, "prefer"):
+                result = request("/ask", payload, prefer=preference)
+            else:
+                result = request("/ask", payload)
             expected_profile = response_profile if negotiated_profile else None
             if (
                 (negotiated_profile and not isinstance(result, dict))
@@ -433,6 +455,8 @@ class Client:
                 options = {"context_budget": budget} if budget is not None else {}
                 if path_allowed is not None:
                     options["path_allowed"] = path_allowed
+                if recall_bounds and budget is None:
+                    options["recall_bounds"] = True
                 result = verify_lookup(
                     result, repo, context, whole_files=include_evidence_files, **options
                 )
@@ -687,3 +711,7 @@ class Client:
             path.unlink()
             sent += 1
         return {"sent": sent, "pending": False}
+
+
+# Only our own usage wrapper is known to forward the whole decorated signature.
+_OBSERVED_ASK = Client.ask

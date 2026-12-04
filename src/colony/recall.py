@@ -1,10 +1,14 @@
 """Bounded source selection for explicit saved-finding recall."""
 
 import ast
+import stat
+from importlib.machinery import EXTENSION_SUFFIXES, BuiltinImporter, FrozenImporter, all_suffixes
 
 from pydantic_core import to_json
 
 RECALL_PREFERENCE = "colony-recall-dependency"
+RECALL_BOUNDS_PREFERENCE = "colony-recall-bounds"
+RECALL_ATTACHMENT_HEADER = "Colony-Recall-Attachment"
 MAX_RECALL_BYTES = 512
 
 
@@ -55,6 +59,54 @@ def _called_import_paths(span):
                 if name in imports and name not in local:
                     paths.add(imports[name])
     return paths
+
+
+def _can_rule_out_file(root, ref, path_allowed):
+    if path_allowed is not None and path_allowed(ref) is not True:
+        return False
+    try:
+        entry = (root / ref).lstat()
+    except FileNotFoundError:
+        return True
+    # A plain directory cannot load as a file. A link or reparse point is ambiguous.
+    return stat.S_ISDIR(entry.st_mode) and not (
+        getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def flat_module_available(root, path, path_allowed=None):
+    """Check this candidate without reading code or following package-directory links."""
+    if root is None:
+        return False
+    package = path.removesuffix(".py")
+    # These standard finders precede filesystem modules and do not load code.
+    try:
+        if BuiltinImporter.find_spec(package) or FrozenImporter.find_spec(package):
+            return False
+        if path_allowed is not None and (
+            path_allowed(path) is not True or path_allowed(package) is not True
+        ):
+            return False
+        if not stat.S_ISREG((root / path).lstat().st_mode):
+            return False
+        # FileFinder tries extension loaders before the source loader.
+        if not all(_can_rule_out_file(root, package + suffix, path_allowed) for suffix in EXTENSION_SUFFIXES):
+            return False
+        try:
+            directory = (root / package).lstat()
+        except FileNotFoundError:
+            return True
+        if stat.S_ISLNK(directory.st_mode) or (
+            getattr(directory, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            return False
+        if stat.S_ISDIR(directory.st_mode):
+            return all(_can_rule_out_file(root, f"{package}/__init__{suffix}", path_allowed)
+                       for suffix in all_suffixes())
+        return True
+    except Exception:
+        # Filesystem and host-policy failures only disable optional enrichment.
+        return False
 
 
 def suggested_path(evidence, refs, validated):
