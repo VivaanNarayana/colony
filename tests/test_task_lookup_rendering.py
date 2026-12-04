@@ -1596,3 +1596,96 @@ def test_stdio_evidence_answer_and_stale_lookup(running_team):
             assert client.ask(question, "team")["content"] == finding.content
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("wire", ["legacy", "alternate", "mixed"])
+@pytest.mark.parametrize("body,line,other,whole,valid", [
+    ("one\ntwo", 1, "one\ntwo", True, True), ("one\ntwo", 1, "two", True, False),
+    ("one\ntwo", 2, "tw", False, True), ("one\ntwo", 2, "three", False, False),
+    ("one\r\ntwo", 1, "one\ntwo", True, True),
+    ("", 1, "", True, True), ("", 2, "", False, False), ("x\n", 2, "", False, True),
+])
+def test_full_source_consistency_at_task_boundary(identity, monkeypatch, reverse, wire, body, line, other, whole, valid):
+    digest = "a" * 64
+    items = [(1, body, True), (line, other, whole)]
+    raw = {"hit": True, "status": "validated", "match_kind": "evidence", "complete_files": ["f"],
+           "evidence_scope": "cited_files", "sources": [{"ref": "f", "content_hash": digest}]}
+    for index, (start, text, complete) in enumerate(items[::-1] if reverse else items):
+        if wire == "alternate" or (wire == "mixed" and index):
+            raw.setdefault("current_repository_reads", []).append(
+                {"path": "f", "sha256": digest, "start_line": start, "content": text, "complete_file": complete})
+        else:
+            raw.setdefault("evidence", []).append({"ref": "f", "line": start, "text": text, "complete_file": complete})
+    result = task_lookup(identity, monkeypatch, raw)
+    assert result["hit"] is valid
+    if valid:
+        assert result["complete_files"] == ["f"] and result["evidence_scope"] == "cited_files"
+    else:
+        assert result["reason"] == "lookup_unavailable"
+
+
+@pytest.mark.parametrize("status", ["stale", "unverified"])
+@pytest.mark.parametrize("field", [{}, {"evidence": []}, {"evidence": None}, {"evidence": False}])
+def test_unusable_evidence_only_is_recoverable(identity, monkeypatch, status, field):
+    raw = {"hit": True, "status": status, "match_kind": "evidence", "content": "old", **field}
+    assert task_lookup(identity, monkeypatch, raw) == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
+
+
+@pytest.mark.parametrize("tail,valid", [("inert", True), ("early-null", False), ("alternate-null", False), ("conflict", False)])
+def test_git_hint_tail_contract(transport, monkeypatch, tail, valid):
+    client, repo, store, responses = transport
+    trail = publish(client, repo, count=1, git=True)
+    ref = trail.sources[0].ref
+    span = {"ref": ref, "line": 2, "text": "abc"}
+    evidence = [span] * 8
+    reads = []
+    if tail == "inert":
+        evidence.append(None)
+    elif tail == "early-null":
+        evidence[7] = None
+    elif tail == "alternate-null":
+        reads.append(None)
+    else:
+        evidence.append({**span, "sha256": "0" * 64})
+    serve_citations(store, monkeypatch, evidence=evidence, current_repository_reads=reads)
+    task = TaskMCP(Workflow(client, "team", repo, repository_id="project"), trail.question)
+    result = json.loads(asyncio.run(task.call_tool("research", {}))[0].text)
+    assert result["hit"] is valid and len(responses) == 1
+    if valid:
+        assert result["evidence"][0]["text"] == (repo / ref).read_text().splitlines()[1][:3]
+    else:
+        assert result["reason"] == "git_local_evidence_not_verified"
+
+
+@pytest.mark.parametrize("widths", [8, 32, 64])
+def test_same_line_width_work_tracks_local_usability(widths):
+    from colony.git_client import _UnbudgetedHints
+
+    raw = [{"ref": "f", "line": 1, "text": "x" * i} for i in range(1, widths + 1)]
+    local = "  " + "x" * widths
+    hints = _UnbudgetedHints(raw, None, [{"ref": "f", "content_hash": "a" * 64}])
+    candidates = hints.candidates("f", False, (None, {1: local}, len(local)))
+    assert len(hints.slots) == 1
+    assert [hint.length for hint in candidates] == [1, 3]
+
+
+@pytest.mark.parametrize("residual", [80, 200, 300])
+@pytest.mark.parametrize("widths", [(500, 250, 175, 80), (1, 2, 80, 175, 250, 500)])
+def test_local_width_frontier_matches_wire_order_at_residual_budget(monkeypatch, residual, widths):
+    from colony import git_client
+
+    bodies = {"one": "a" * 15500, "two": "b" * (8500 - residual), "f": "   " + "c" * 600}
+    raw = [{"ref": ref, "line": 1, "text": text, "complete_file": True}
+           for ref, text in bodies.items() if ref != "f"]
+    raw.extend({"ref": "f", "line": 1, "text": "?" * width} for width in widths)
+    calls = []
+    def lines(repo, ref, **kwargs):
+        calls.append(ref)
+        return [bodies[ref]]
+    monkeypatch.setattr(git_client, "_source_lines", lines)
+    hints = git_client._UnbudgetedHints(raw, [], [{"ref": ref, "content_hash": "a" * 64} for ref in bodies])
+    actual = git_client._unbudgeted_reads(None, {ref: ref for ref in bodies}, hints, {}, True, False)
+    expected_width = next(w for w in widths if w <= residual and bodies["f"][:w].strip())
+    assert [span["text"] for span in actual] == [bodies["one"], bodies["two"], bodies["f"][:expected_width]]
+    assert calls == ["one", "two", "f"]

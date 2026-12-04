@@ -56,7 +56,7 @@ def _lookup_span(item, hashes, *, read):
     return span
 
 
-def bound_lookup_spans(evidence, reads, sources):
+def bound_lookup_spans(evidence, reads, sources, *, inert_legacy_tail=None):
     """Yield spans from either unbudgeted wire format after checking their source bindings."""
     if evidence is None:
         evidence = []
@@ -66,7 +66,9 @@ def bound_lookup_spans(evidence, reads, sources):
         raise ValueError("Invalid lookup evidence list")
     hashes = source_hashes(sources)
     for items, read in ((evidence, False), (reads, True)):
-        for item in items:
+        for index, item in enumerate(items):
+            if item is None and not read and inert_legacy_tail is not None and index >= inert_legacy_tail:
+                continue
             yield _lookup_span(item, hashes, read=read)
 
 
