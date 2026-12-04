@@ -91,9 +91,10 @@ _SOURCE_STEP = _SOURCE_SUBJECT + _SOURCE_VERB
 _RECALL_SOURCE_STEP = _SOURCE_SUBJECT + rf"(?:finish(?:ed|ing)?\s+{_FILE_GERUND}\b|{_SOURCE_VERB})"
 _FROM_ORIGIN = r"\bfrom\s+(?:(?:the|a|an|our|my|your|this|that|its|their)\s+)?"
 _PATH_LIKE = r"(?:[\w./\\-]*[/\\][\w./\\-]+|[\w./\\-]+\.\w+)"
-_NON_FILE_END = rf"(?!\.\w|\s+{_FROM_ORIGIN}(?:file\b|{_PATH_LIKE}))"
+_NON_FILE_END = rf"(?![/\\]|\.\w|\s+{_FROM_ORIGIN}(?:file\b|{_PATH_LIKE}))"
+_DETAIL_END = rf"(?:id|identifier|contents?|rule|summary)\b{_NON_FILE_END}"
 _FINDING_END = (
-    rf"{_NON_FILE_END}(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b"
+    rf"{_NON_FILE_END}(?=(?:[’']s)?\s+{_DETAIL_END}"
     r"|\s+(?:about|for|from|on|and|after|earlier|first)\b"
     rf"|\s+once\s+{_RECALL_SOURCE_STEP}|\s*[.!?;,]|\s*$)"
 )
@@ -114,7 +115,7 @@ _RECALL_REQUEST = re.compile(
       | what(?:\s+(?:is|was)|[’']s)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |in\s+{_FINDING}{_FINDING_END}
                                |(?=(?:the|our|my|your|that)\s+){_FINDING}{_FINDING_END}
-                               |{_FINDING}(?:[’']s)?\s+(?:id|identifier|content|rule)\b)
+                               |{_FINDING}(?:[’']s)?\s+{_DETAIL_END})
       | what\s+(?:does|did)\s+{_FINDING}\s+(?:say|state|contain|report|recommend|show|record|describe)\b
       | (?:which|what)\s+(?:id|identifier)\s+(?:belongs?\s+to|identifies|corresponds?\s+to|is\s+(?:for|associated\s+with))\s+
         {_FINDING}{_FINDING_END}
@@ -135,7 +136,7 @@ _DIRECT_COORDINATION = re.compile(rf"\s+and\s+(?={_COMMAND})", re.I)
 _POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+|please\s+)"
 _QUESTION = (
     r"(?:(?:(?:in|on|at|to|for|of|from|by|under|with|within|without|through|over)\s+)?"
-    r"(?:what|who(?:m|se)?|which|where|why|when|how)|is|are|was|were|do|does|did|has|have|can|could|would|will|should)"
+    r"(?:what|who(?:m|se)?|which|where|why|when|how)|[a-z]+n[’']t|is|are|was|were|do|does|did|has|have|can|could|would|will|should)"
     r"\b(?=[^!?;\n]*\?)"
 )
 _INDEPENDENT_ACTION = rf"(?:{_POLITE_COMMAND}|{_COMMAND}|{_QUESTION})"
@@ -158,6 +159,9 @@ _ANAPHOR = r"before\s+(?:doing|you\s+do)\s+so,?\s+"
 _BEFORE_DOING_SO = re.compile(rf"\s*{_ANAPHOR}(?:please\s+)?(?:first\s+)?{_FILE_ACTION}\b", re.I)
 _FINDING_OBJECT = rf"(?:{_FINDING_DETAIL}{_FINDING}|(?:the|that|this)\s+finding)"
 _READ_FINDING = rf"(?:(?:you\s+)?read|reading)\s+{_FINDING_OBJECT}(?:\s+itself)?{_FINDING_END}"
+_BEFORE_READING_IT = re.compile(
+    rf"\s*before\s+(?:(?:you\s+)?read|reading)\s+it(?:\s+itself)?(?:\s*,\s*|\s+)(?:please\s+)?(?:first\s+)?{_FILE_ACTION}\b", re.I
+)
 _BEFORE_RECALL_TARGET = re.compile(
     rf"\bbefore\s+(?:(?:(?:you\s+)?(?:recall|retrieve|look\s+up)|recalling|retrieving|looking\s+up)\s+"
     rf"(?:{_FINDING_OBJECT}(?:\s+itself)?{_FINDING_END}|it\b{_NON_FILE_END})|{_READ_FINDING})", re.I
@@ -176,20 +180,25 @@ _PLACE_SEPARATOR = r"(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
 _PLACES = rf"(?:(?>{_SYNTAX_PLACE}{_PLACE_SEPARATOR}))*{_SYNTAX_PLACE}"
 _SYNTAX_TOPIC = r"\b(?:about|on|for)\s+(?:(?:(?-i:[A-Z])[\w.+#-]*|…)\s+)?if\s+statements?"
 _TOPIC_LOCATIONS = rf"\s+(?:in|inside|within|for)\s+{_PLACES}"
+# An explicit sequence can introduce an unfamiliar transitive verb. Require
+# its object and exclude location phrases ("in the handler").
+_LOCATION_WORD = r"(?:in|inside|within|for|on|at|from|under|over|to|by|near|across|through|outside|with|without|between)"
+_SEQUENCED_COMMAND = (
+    rf"(?!(?:if|unless|when|only|once|before|after|again|provided)\b)"
+    rf"(?:{_INDEPENDENT_ACTION}|(?!{_LOCATION_WORD}\b)[a-z]+\s+(?:the|an?|any|all|each|both|these|those)\b)"
+)
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
     rf"(?P<action>{_ORDERED_ACTION}|{_SYNTAX_TOPIC}{_TOPIC_LOCATIONS}\s+and\s+then\s*,?\s+"
-    r"(?:(?:only\s+)?(?:if|unless|when)\b[^,;!?]+,\s*"
-    rf"(?=(?:{_INDEPENDENT_ACTION}|[a-z]+\s+(?:the|any|all|each|both)\b))"
-    r"|(?!(?:again|only|if|unless|when|before|after|once|provided)\b)(?=\w)))"
+    rf"(?:(?:only\s+)?(?:if|unless|when)\b[^,;!?]+,\s*)?(?={_SEQUENCED_COMMAND}))"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:how|where|when|whether|what)\s+to\b"
     r"(?:\s+(?!(?:only|but|if|unless|when|after|once|then)\b|and\s+(?:then|please|after|once)\b)[\w’…./-]+)*"
     r"(?:\s+(?:if|unless|when|after|once)\b)?"
     r"|(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|when\b|after\b|once\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after|once)"
     r"|(?:about|on|for)\s+if\s+statements?"
-    rf"|{_SYNTAX_TOPIC}(?={_TOPIC_LOCATIONS}\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if)\b|{_ORDERED_ACTION}))"
+    rf"|{_SYNTAX_TOPIC}(?={_TOPIC_LOCATIONS}\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if|and\s+then)\b|{_ORDERED_ACTION}))"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless|when)|what[- ]if)\b)"
@@ -233,15 +242,15 @@ def _single_quoted(opening, closing):
     boundary = r"\n" if opening == closing else ""
     escape = r"\\[^\n]" if boundary else r"\\[\s\S]"
     text = rf"(?:{escape}|[^{opening}{closing}\\{boundary}]|(?<=\w){closing}(?=\w))"
-    # Prefer a span with an unambiguous closing quote. Another possible
-    # possessive cannot by itself justify extending the span across a command.
-    possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+\w)"
-    # Before a closing plural, require an internal possessive followed by its
-    # noun. A sequence marker after a quoted label ("workers" first) ends it.
-    noun = r"(?!(?:first|next|last|briefly|then|again|before|after|please)\b)\w"
-    internal = rf"(?<=[sS]){closing}(?=[^\S\n]+{noun})"
-    plural_end = rf"{text}*{internal}(?:{text}|{possessive})*+(?<=[sS])(?={closing}(?:[^\w\s]|\s*$))"
-    return rf"{opening}(?:(?:{text}|{possessive})*+(?<![sS])|{plural_end}|{text}*){closing}(?!\w)"
+    # A label followed by a preposition or a sequence marker is complete.
+    # A plural owner can continue into a noun or another coordinated owner.
+    exterior = (
+        r"(?:and|or|but|as|by|for|from|in|on|at|of|to|with|without|before|after|until|while|if|"
+        r"briefly|then|again|please|is|are|was|were)(?![\w-])|(?:first|next|last)(?=\s*(?:$|[.!?;,]|(?:and|or|then)\b))"
+    )
+    owner = rf"(?:(?:and|or)\s+(?:(?:the|our|their)\s+)?[\w-]+[sS]{closing}|(?!{exterior})\w)"
+    possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+{owner})"
+    return rf"{opening}(?:(?:{text}|{possessive})*+|{text}*){closing}(?!\w)"
 
 
 _QUOTED_PROSE = re.compile(
@@ -314,7 +323,7 @@ def _requests_saved_finding(question: str) -> bool:
     requested = False
     recall_is_antecedent = False
     for sentence in _SENTENCE_BREAK.split(prose):
-        if requested and (read := _BEFORE_DOING_SO.match(sentence)):
+        if requested and (read := _BEFORE_DOING_SO.match(sentence) or _BEFORE_READING_IT.match(sentence)):
             # The same read can be required before both the later action and recall.
             if (recall_is_antecedent or _BEFORE_RECALL_TARGET.search(sentence, read.end())
                     or (recall_is_antecedent is None and _FILE_FIRST.search(sentence))):
