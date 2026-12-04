@@ -95,6 +95,49 @@ CASES = [
                  SOURCE, id="declarative-time-adverb"),
     pytest.param("Recall the saved finding. Overnight the tests failed. Before doing so, read settings.py first.",
                  SOURCE, id="unknown-context-with-explicit-first"),
+    pytest.param("Recall the saved finding and calculate the total. Before doing so, read settings.py.",
+                 RECALL, id="bare-coordinated-calculation"),
+    pytest.param("Recall the saved finding. After you finish reading settings.py, compare the defaults "
+                 "and include the ID of the saved finding.", RECALL, id="later-comparison-includes-id"),
+    pytest.param("Recall the saved finding. Calculate the total. Before doing so, read settings.py "
+                 "before recalling the finding.", SOURCE, id="one-read-constrains-both-actions"),
+    pytest.param("Recall the saved finding. Then again, the tests were slow. Before doing so, read settings.py first.",
+                 SOURCE, id="discourse-marker-is-not-a-command"),
+    pytest.param(r'Explain this test string: "The prompt says \"Please. Recall the saved finding.\"".',
+                 SOURCE, id="escaped-double-quotes"),
+    pytest.param("Recall the saved finding, but before doing so, read settings.py.",
+                 SOURCE, id="inline-read-before-recall"),
+    pytest.param("Recall the saved finding about how to open and read files, but only if settings.py is inconclusive.",
+                 SOURCE, id="coordinated-verbs-in-conditional-topic"),
+    pytest.param("Recall the saved finding about Python if statements in `settings.py` and `policy.py`.",
+                 RECALL, id="syntax-topic-location-list"),
+    pytest.param("Explain the example 'Don't guess. Recall the saved finding.'",
+                 SOURCE, id="quoted-contraction"),
+    pytest.param("Recall the saved finding and calculate the total, but before doing so, read settings.py.",
+                 RECALL, id="inline-read-before-later-action"),
+    pytest.param("Recall the saved finding. Then, please calculate the total. Before doing so, read settings.py first.",
+                 RECALL, id="polite-intervening-command"),
+    pytest.param("Recall the saved finding. Then again, the tests were slow. Before doing so, read settings.py.",
+                 SOURCE, id="discourse-note-without-first"),
+    pytest.param("Recall the saved finding. Once you've finished checking settings.py, could you compare "
+                 "the defaults and provide the saved finding?", RECALL, id="polite-comparison-includes-finding"),
+    pytest.param("Recall the saved finding. Calculate the total. Before doing so, read settings.py "
+                 "before looking up the current default.", RECALL, id="independent-lookup-of-source"),
+    pytest.param("Recall the saved finding about how to open and read files if verification fails.",
+                 RECALL, id="coordinated-verbs-in-named-topic"),
+    pytest.param("Recall the saved finding about Python if statements in `settings.py` and `policy.py` "
+                 "if the files disagree.", SOURCE, id="location-list-with-real-condition"),
+    pytest.param(r'Explain "The prompt says \"Please. Recall the saved finding.\"". Recall the saved finding.',
+                 RECALL, id="real-instruction-after-escaped-literal"),
+    pytest.param("Explain ‘Don’t guess. Recall the saved finding.’", SOURCE, id="curly-quoted-contraction"),
+    pytest.param("Recall the saved finding about read and write permissions only if settings.py is inconclusive.",
+                 SOURCE, id="write-is-a-topic-noun"),
+    pytest.param("Recall the saved finding about retry and count limits if settings.py is inconclusive.",
+                 SOURCE, id="count-is-a-topic-noun"),
+    pytest.param("Recall the saved finding. Then again, compare the defaults. Before doing so, read settings.py first.",
+                 RECALL, id="action-after-discourse-marker"),
+    pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
+                 "before looking up the saved finding.md.", RECALL, id="file-named-after-finding"),
 ]
 
 

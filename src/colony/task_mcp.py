@@ -104,7 +104,7 @@ _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"
 _ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|report|summarize|describe|quote)"
 _RECALL_REQUEST = re.compile(
     rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?
-    (?:(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
+    (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?:{_ANSWER_ACTION}|recall)\s+
         {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
@@ -121,24 +121,33 @@ _RECALL_PREFIX_GUARD = re.compile(
     re.IGNORECASE,
 )
 _FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
-_NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)\b"
-_COMMAND = rf"(?:{_NEXT_ACTION}|{_ANSWER_ACTION}|recall|trace|run|list|search|write|calculate|compute|count|multiply)(?=[.!?]?(?:\s|$))"
+_NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)"
+_ADDITIONAL_ACTION = r"(?:trace|run|list|search|write|calculate|compute|count|multiply)"
+_COMMAND = rf"(?:{_NEXT_ACTION}|{_ADDITIONAL_ACTION}|{_ANSWER_ACTION}|recall)(?=[.!?]?(?:\s|$))"
+_DIRECT_COORDINATION = re.compile(rf"\s+and\s+(?={_COMMAND})", re.I)
 _POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+|please\s+)"
 _SOURCE_BEFORE_COMMAND = rf"(?:after|once)\s+{_RECALL_SOURCE_STEP}[^!?;\n]*?,\s*(?={_POLITE_COMMAND}|{_COMMAND})"
 _ORDERED_ACTION = (
-    rf"(?:\band\s+(?:{_NEXT_ACTION}(?=\s)|please\s+{_COMMAND}"
-    rf"|{_ANSWER_ACTION}\s+(?:me|us|the|an?|this|that|its?|their|both)\b)"
+    rf"(?:\band\s+(?:{_NEXT_ACTION}(?=\s)|{_POLITE_COMMAND}{_COMMAND}"
+    rf"|(?:{_ADDITIONAL_ACTION}|{_ANSWER_ACTION})\s+(?:me|us|the|an?|this|that|its?|their|both|whether|how)\b)"
     rf"|(?:,\s*and|\bthen)\s+(?:please\s+)?{_COMMAND}"
     rf"|\bthen\s*,?\s*(?:after|once)\s+{_RECALL_SOURCE_STEP}"
     rf"|\band\s+{_SOURCE_BEFORE_COMMAND})"
 )
 _LEADING_SOURCE_COMMAND = re.compile(rf"\s*{_SOURCE_BEFORE_COMMAND}", re.I)
-_COMMAND_START = re.compile(rf"\s*(?:(?:and\s+)?(?:then|next)[, ]+|{_POLITE_COMMAND}|{_COMMAND})", re.I)
+_COMMAND_START = re.compile(rf"\s*(?:(?:and\s+)?(?:then(?:\s+again)?|next)[, ]+)?(?:{_POLITE_COMMAND}|{_COMMAND})", re.I)
 _CONTEXT_NOTE = re.compile(
-    r"\s*(?:for\s+(?:the\s+record|context)\b|(?:(?:yesterday|today|previously|currently)[, ]+)?"
+    r"\s*(?:for\s+(?:the\s+record|context)\b|(?:then\s+again[, ]+)?(?:(?:yesterday|today|previously|currently)[, ]+)?"
     r"(?:the|this|these|those|it|they)\s+)", re.I
 )
-_BEFORE_DOING_SO = re.compile(rf"\s*before\s+(?:doing|you\s+do)\s+so,?\s+(?:please\s+)?{_FILE_ACTION}\b", re.I)
+_ANAPHOR = r"before\s+(?:doing|you\s+do)\s+so,?\s+"
+_BEFORE_DOING_SO = re.compile(rf"\s*{_ANAPHOR}(?:please\s+)?(?:first\s+)?{_FILE_ACTION}\b", re.I)
+_BEFORE_RECALL_TARGET = re.compile(
+    rf"\bbefore\s+(?:(?:you\s+)?(?:recall|retrieve|look\s+up)|recalling|retrieving|looking\s+up)\s+"
+    rf"(?:{_FINDING_DETAIL}{_FINDING}|(?:the|that|this)\s+finding|it)\b"
+    r"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+))", re.I
+)
+_SENTENCE_BREAK = re.compile(rf"(?<=[.!?])\s+|;|(?<!,)\n+|(?:,\s*(?:but\s+)?|\s+but\s+)(?={_ANAPHOR})", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
 # Compound locations often end in a plural noun. Exclude misleading endings
 # such as "pass" and "focus", and require a boundary after the location.
@@ -148,15 +157,20 @@ _SYNTAX_PLACE = (
     r"(?:[\w./…-]+|[\w-]+\s+(?:[\w-]+(?:(?<![siu])s|tion|ment)|code|bytecode|script|handler|"
     r"parser|generator|listener|callback|method|module|class|loop|block|file|queue))"
 )
+_PLACE_SEPARATOR = r"(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
+_PLACES = rf"(?:(?>{_SYNTAX_PLACE}{_PLACE_SEPARATOR}))*{_SYNTAX_PLACE}"
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
     rf"(?P<action>{_ORDERED_ACTION})"
-    r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
+    r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:how|where|when|whether|what)\s+to\b"
+    r"(?:\s+(?!(?:only|but|if|unless|when|after|once|then)\b|and\s+(?:then|please|after|once)\b)[\w’…./-]+)*"
+    r"(?:\s+(?:if|unless|when|after|once)\b)?"
+    r"|(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|when\b|after\b|once\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after|once)"
     r"|(?:about|on|for)\s+if\s+statements?"
     r"|(?:about|on|for)\s+(?:(?-i:[A-Z])[\w.+#-]*|…)\s+if\s+statements?"
-    rf"(?=\s+(?:in|inside|within|for)\s+{_SYNTAX_PLACE}"
+    rf"(?=\s+(?:in|inside|within|for)\s+{_PLACES}"
     rf"\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if)\b|{_ORDERED_ACTION}))"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
@@ -196,9 +210,17 @@ _CONTAINMENT = re.compile(
 )
 
 
+_QUOTED_PROSE = re.compile(
+    r'(?P<fence>`+)(?!`)[\s\S]*?(?<!`)(?P=fence)(?!`)'
+    r'|"(?:\\[\s\S]|[^"\\])*"|“(?:\\[\s\S]|[^”\\])*”'
+    r"|(?<!\w)'(?:\\[^\n]|[^'\n\\]|(?<=\w)'(?=\w))*'(?!\w)"
+    r"|‘(?:\\[\s\S]|[^’\\]|(?<=\w)’(?=\w))*’"
+)
+
+
 def _question_prose(question: str) -> str:
     # Quoted examples and literal code are data. Keep a placeholder at their position.
-    return re.sub(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’", "…", question)
+    return _QUOTED_PROSE.sub("…", question)
 
 
 def _requests_repository_containment(question: str) -> bool:
@@ -220,15 +242,16 @@ def _requests_repository_containment(question: str) -> bool:
     return False
 
 
-def _unconditional_recall_end(sentence):
+def _unconditional_recall_end(sentence, match):
     """Return the end of an affirmative recall clause, or None if the request is qualified."""
-    match = _RECALL_REQUEST.search(sentence)
     if not match or _RECALL_PREFIX_GUARD.search(sentence, 0, match.start()):
         return None
     # Stop at the next command. A prerequisite inside that command governs
     # its own action, while "recall ... after reading" still governs recall.
     start, end = 0, len(sentence)
-    for marker in _RECALL_TAIL.finditer(sentence, match.end()):
+    if _DIRECT_COORDINATION.match(sentence, match.end()):
+        end = match.end()
+    for marker in _RECALL_TAIL.finditer(sentence, match.end(), end):
         if marker.lastgroup == "condition":
             return None
         if marker.lastgroup == "action":
@@ -246,20 +269,25 @@ def _requests_saved_finding(question: str) -> bool:
     prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], _question_prose(question))
     requested = False
     recall_is_antecedent = False
-    for sentence in re.split(r"(?<=[.!?])\s+|;|(?<!,)\n+", prose):
-        if requested and _BEFORE_DOING_SO.match(sentence):
-            # A prerequisite of a later command cannot move that read ahead of recall.
-            if recall_is_antecedent or (recall_is_antecedent is None and _FILE_FIRST.search(sentence)):
+    for sentence in _SENTENCE_BREAK.split(prose):
+        if requested and (read := _BEFORE_DOING_SO.match(sentence)):
+            # The same read can be required before both the later action and recall.
+            if (recall_is_antecedent or _BEFORE_RECALL_TARGET.search(sentence, read.end())
+                    or (recall_is_antecedent is None and _FILE_FIRST.search(sentence))):
                 return False
             continue
-        file_first = _RECALL_FILE_FIRST
-        if requested and not _RECALL_REQUEST.search(sentence):
-            # A separate command can explicitly reorder recall. A completed read
-            # in its preamble alone cannot qualify the preceding sentence.
-            file_first = _FILE_FIRST
-            if lead := _LEADING_SOURCE_COMMAND.match(sentence):
-                sentence = sentence[lead.end():]
-        recall_end = _unconditional_recall_end(sentence)
+        if requested and (lead := _LEADING_SOURCE_COMMAND.match(sentence)):
+            command = sentence[lead.end():]
+            direct = _RECALL_REQUEST.match(command)
+            # A comparison may also ask for the saved ID. Its preamble orders the
+            # comparison. A direct "after reading, recall ..." still orders recall.
+            if not direct or direct["other_action"]:
+                sentence = command
+        match = _RECALL_REQUEST.search(sentence)
+        if requested and match and match["other_action"]:
+            match = None
+        file_first = _FILE_FIRST if requested and not match else _RECALL_FILE_FIRST
+        recall_end = _unconditional_recall_end(sentence, match)
         if recall_end is not None:
             requested = True
             recall_is_antecedent = recall_end == len(sentence)
