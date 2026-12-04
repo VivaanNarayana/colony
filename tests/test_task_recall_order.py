@@ -294,6 +294,8 @@ CASES = [
                  RECALL, id="unfamiliar-verb-singular-object"),
     pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py, and only then show it.",
                  RECALL, id="pronoun-still-refers-to-source"),
+    pytest.param("If the note says 'Stop.' Recall the saved finding.",
+                 SOURCE, id="condition-remains-attached-across-quote"),
 ]
 
 

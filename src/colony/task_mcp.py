@@ -276,10 +276,10 @@ def _question_prose(question: str, *, file_origins=False) -> str:
         literal = match["literal"].strip("`'\"‘’“”")
         if origin and ("/" in literal or "\\" in literal or re.search(r"\.[\w-]+$", literal)):
             return origin + "file …"
-        # A closing quote can contain the sentence's punctuation. Keep that
-        # boundary when a new sentence follows the example.
+        # Preserve the following command boundary when punctuation is inside
+        # the example. A comma keeps a leading condition in scope.
         if not match["fence"] and literal.endswith((".", "!", "?")) and _NEW_SENTENCE.match(question, match.end()):
-            return origin + "…."
+            return origin + "…,"
         return origin + "…"
 
     return _QUOTED_PROSE.sub(mask, question)
