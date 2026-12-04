@@ -173,6 +173,22 @@ CASES = [
                  SOURCE, id="read-before-finding-without-anaphor"),
     pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
                  "before reading the finding guide.", RECALL, id="finding-as-modifier-of-source"),
+    pytest.param("Explain 'workers' first. Recall the saved finding. Compare the queues' defaults.",
+                 RECALL, id="real-recall-between-unrelated-apostrophes"),
+    pytest.param("Explain ‘workers’ first. Recall the saved finding. Compare the queues’ defaults.",
+                 RECALL, id="real-recall-between-unrelated-curly-apostrophes"),
+    pytest.param("Recall the saved finding. After checking settings.py, what's the ID of the saved finding?",
+                 SOURCE, id="contracted-recall-question"),
+    pytest.param("Recall the saved finding. After checking settings.py, what’s the current default?",
+                 RECALL, id="contracted-independent-question"),
+    pytest.param("What is the saved finding from our `findings.md`?", SOURCE, id="possessive-quoted-file-origin"),
+    pytest.param("What is the saved finding from our `last review`?", RECALL, id="quoted-nonfile-origin"),
+    pytest.param("Recall the saved finding. Compare the defaults. Before doing so, read settings.py "
+                 "before reading the finding itself.", SOURCE, id="emphatic-finding-target"),
+    pytest.param("Recall the saved finding about Python if statements in `settings.py` and then tell me the default.",
+                 RECALL, id="sequenced-answer-after-syntax-topic"),
+    pytest.param("Recall the saved finding about Python if statements in `settings.py` and then flag any difference "
+                 "if the defaults disagree.", RECALL, id="explicit-sequence-with-novel-verb"),
 ]
 
 

@@ -89,7 +89,8 @@ _SOURCE_SUBJECT = r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:fi
 _SOURCE_VERB = rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
 _SOURCE_STEP = _SOURCE_SUBJECT + _SOURCE_VERB
 _RECALL_SOURCE_STEP = _SOURCE_SUBJECT + rf"(?:finish(?:ed|ing)?\s+{_FILE_GERUND}\b|{_SOURCE_VERB})"
-_NON_FILE_END = r"(?!\.\w|\s+from\s+(?:the\s+)?(?:file\b|…|[\w./-]+\.\w+))"
+_FROM_ORIGIN = r"\bfrom\s+(?:(?:the|a|an|our|my|your|this|that|its|their)\s+)?"
+_NON_FILE_END = rf"(?!\.\w|\s+{_FROM_ORIGIN}(?:file\b|[\w./\\-]+\.\w+)|\s+from\s+(?:the\s+)?…)"
 _FINDING_END = (
     rf"{_NON_FILE_END}(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b"
     r"|\s+(?:about|for|from|on|and|after|earlier|first)\b"
@@ -102,14 +103,14 @@ _RECALL_ALIAS = re.compile(
     re.IGNORECASE,
 )
 _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
-_ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|report|summarize|describe|quote)"
+_ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|tell\s+(?:me|us)|report|summarize|describe|quote)"
 _RECALL_REQUEST = re.compile(
     rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?
     (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?:{_ANSWER_ACTION}|recall)\s+
         {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
-      | what\s+(?:is|was)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
+      | what(?:\s+(?:is|was)|[’']s)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |(?=(?:the|our|my|your|that)\s+){_FINDING}{_FINDING_END}
                                |{_FINDING}(?:[’']s)?\s+(?:id|identifier|content|rule)\b)
       | what\s+did\s+(?:{_FINDING}\s+say\b|(?:we|you|I)\s+(?:save|store)
@@ -148,7 +149,7 @@ _CONTEXT_NOTE = re.compile(
 _ANAPHOR = r"before\s+(?:doing|you\s+do)\s+so,?\s+"
 _BEFORE_DOING_SO = re.compile(rf"\s*{_ANAPHOR}(?:please\s+)?(?:first\s+)?{_FILE_ACTION}\b", re.I)
 _FINDING_OBJECT = rf"(?:{_FINDING_DETAIL}{_FINDING}|(?:the|that|this)\s+finding)"
-_READ_FINDING = rf"(?:(?:you\s+)?read|reading)\s+{_FINDING_OBJECT}{_FINDING_END}"
+_READ_FINDING = rf"(?:(?:you\s+)?read|reading)\s+{_FINDING_OBJECT}(?:\s+itself)?{_FINDING_END}"
 _BEFORE_RECALL_TARGET = re.compile(
     rf"\bbefore\s+(?:(?:(?:you\s+)?(?:recall|retrieve|look\s+up)|recalling|retrieving|looking\s+up)\s+"
     rf"(?:{_FINDING_OBJECT}|it)\b{_NON_FILE_END}|{_READ_FINDING})", re.I
@@ -165,19 +166,19 @@ _SYNTAX_PLACE = (
 )
 _PLACE_SEPARATOR = r"(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
 _PLACES = rf"(?:(?>{_SYNTAX_PLACE}{_PLACE_SEPARATOR}))*{_SYNTAX_PLACE}"
+_SYNTAX_TOPIC = r"\b(?:about|on|for)\s+(?:(?:(?-i:[A-Z])[\w.+#-]*|…)\s+)?if\s+statements?"
+_TOPIC_LOCATIONS = rf"\s+(?:in|inside|within|for)\s+{_PLACES}"
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
-    rf"(?P<action>{_ORDERED_ACTION})"
+    rf"(?P<action>{_ORDERED_ACTION}|{_SYNTAX_TOPIC}{_TOPIC_LOCATIONS}\s+and\s+then\s*,?\s+(?!again\b)(?=\w))"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:how|where|when|whether|what)\s+to\b"
     r"(?:\s+(?!(?:only|but|if|unless|when|after|once|then)\b|and\s+(?:then|please|after|once)\b)[\w’…./-]+)*"
     r"(?:\s+(?:if|unless|when|after|once)\b)?"
     r"|(?:about|on|for)\s+(?:what|how|why|whether|which|who)\b"
     r"(?:\s+(?!if\b|unless\b|when\b|after\b|once\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after|once)"
     r"|(?:about|on|for)\s+if\s+statements?"
-    r"|(?:about|on|for)\s+(?:(?-i:[A-Z])[\w.+#-]*|…)\s+if\s+statements?"
-    rf"(?=\s+(?:in|inside|within|for)\s+{_PLACES}"
-    rf"\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if)\b|{_ORDERED_ACTION}))"
+    rf"|{_SYNTAX_TOPIC}(?={_TOPIC_LOCATIONS}\s*(?:[!?;,]|\.(?=\s|$)|$|\b(?:if|unless|when|only\s+if)\b|{_ORDERED_ACTION}))"
     r"|(?:about|on|for)\s+(?:[\w.+#-]+\s+)?if\s+statements?"
     r"(?=\s*(?:[.!?;,]|$)|\s+(?:if|unless|when|only\s+if|and)\b)"
     r"|(?:about|on|for)\s+(?:the\s+)?(?:if|unless|when)|what[- ]if)\b)"
@@ -220,22 +221,33 @@ def _single_quoted(opening, closing):
     boundary = r"\n" if opening == closing else ""
     escape = r"\\[^\n]" if boundary else r"\\[\s\S]"
     text = rf"(?:{escape}|[^{opening}{closing}\\{boundary}]|(?<=\w){closing}(?=\w))"
-    # In "workers' defaults" the apostrophe belongs to the word only if a
-    # separate closing delimiter follows before the next quoted example.
-    possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+\w)(?={text}*{closing}(?!\w))"
-    return rf"{opening}(?:{text}|{possessive})*{closing}(?!\w)"
+    # Prefer a span with an unambiguous closing quote. Another possible
+    # possessive cannot by itself justify extending the span across a command.
+    possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+\w)"
+    return rf"{opening}(?:(?:{text}|{possessive})*+|{text}*){closing}(?!\w)"
 
 
 _QUOTED_PROSE = re.compile(
+    rf"(?P<origin>(?i:{_FROM_ORIGIN}))?(?P<literal>"
     r'(?P<fence>`+)(?!`)[\s\S]*?(?<!`)(?P=fence)(?!`)'
     r'|"(?:\\[\s\S]|[^"\\])*"|“(?:\\[\s\S]|[^”\\])*”'
-    + r"|(?<!\w)" + _single_quoted("'", "'") + "|" + _single_quoted("‘", "’")
+    + r"|(?<!\w)" + _single_quoted("'", "'") + "|" + _single_quoted("‘", "’") + ")"
 )
 
 
-def _question_prose(question: str) -> str:
+def _question_prose(question: str, *, file_origins=False) -> str:
     # Quoted examples and literal code are data. Keep a placeholder at their position.
-    return _QUOTED_PROSE.sub("…", question)
+    if not file_origins:
+        return _QUOTED_PROSE.sub(r"\g<origin>…", question)
+
+    def mask(match):
+        origin = match["origin"] or ""
+        literal = match["literal"].strip("`'\"‘’“”")
+        if origin and re.fullmatch(r"[\w ./\\-]+\.[\w-]+", literal):
+            return origin + "file …"
+        return origin + "…"
+
+    return _QUOTED_PROSE.sub(mask, question)
 
 
 def _requests_repository_containment(question: str) -> bool:
@@ -281,7 +293,7 @@ def _unconditional_recall_end(sentence, match):
 
 def _requests_saved_finding(question: str) -> bool:
     # Classify the direct object before checking the order of source and recall actions.
-    prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], _question_prose(question))
+    prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], _question_prose(question, file_origins=True))
     requested = False
     recall_is_antecedent = False
     for sentence in _SENTENCE_BREAK.split(prose):

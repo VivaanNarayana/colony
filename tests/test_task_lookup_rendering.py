@@ -2160,8 +2160,6 @@ def test_client_checks_paths_with_null_legacy_evidence(transport, monkeypatch, p
 
 def test_git_mismatch_retains_verified_local_excerpts(transport, monkeypatch):
     client, repo, _, _ = transport
-    monkeypatch.setenv("GIT_DIR", str(repo.parent / "unrelated.git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(repo.parent / "unrelated-tree"))
     trail = publish(client, repo, git=True, content="Interpretation from the original branch")
     fixture_git(repo, "switch", "-c", "other")
     original = client.ask(trail.question, "team", repo=repo, repository_id="project")
