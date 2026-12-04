@@ -103,7 +103,7 @@ def observation(root, identity, expected):
         # Never forward arbitrary diagnostic text into reports or reviewer packets.
         return {**unavailable, 'status': ('incomplete_metadata' if value['metadata_dropped']
                                          else value['status']),
-                'attempts': value['attempts'], 'eligible': value['eligible'],
+                'summary_present': True, 'attempts': value['attempts'], 'eligible': value['eligible'],
                 'pending_requests': value['pending_requests'], 'sha256': expected}
     except (OSError, ValueError, TypeError, RecursionError):
         return unavailable

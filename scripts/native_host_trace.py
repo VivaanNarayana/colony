@@ -32,9 +32,10 @@ class MetadataSink:
     def flush(self):
         pass  # The writer owns all filesystem operations, including open/close.
 
-    def close(self):
+    def close(self, *, drain=False):
         self.closed.set()
-        self.worker.join(timeout=0.2)
+        # At normal EOF the protocol is already finished; allow all queued metadata to flush.
+        self.worker.join(timeout=None if drain else 0.2)
 
     def _write(self, output):
         try:
@@ -194,6 +195,7 @@ def relay(command, output, eligible):
                 process.stdin.close()
 
     threading.Thread(target=requests, daemon=True).start()
+    normal_exit = False
     try:
         for line in iter(process.stdout.readline, b''):
             # Record the notification generation before the host can react to it.
@@ -201,7 +203,9 @@ def relay(command, output, eligible):
             trace.observe('response', line)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
-        return process.wait()
+        code = process.wait()
+        normal_exit = code == 0
+        return code
     finally:
         if process.poll() is None:
             process.terminate()
@@ -210,8 +214,9 @@ def relay(command, output, eligible):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        trace.finish()
-        stream.close()
+        if normal_exit:
+            trace.finish()
+        stream.close(drain=normal_exit)
 
 
 if __name__ == '__main__':

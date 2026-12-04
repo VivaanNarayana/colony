@@ -71,9 +71,24 @@ def extract_answer(events_path, policy):
             "phase_guaranteed": bool(phases) and all(p is not None for p in phases)}
 
 
+def _single_copy_evidence(value, reads):
+    """Count a completed task response with one usable, source-bound representation."""
+    if (value.get("hit") is not True or value.get("status") != "validated"
+            or value.get("match_kind") != "evidence" or "current_repository_reads" in value):
+        return False
+    evidence, sources = value.get("evidence"), value.get("sources")
+    if not isinstance(evidence, list) or not isinstance(sources, list):
+        return False
+    return len(reads) == len(evidence) and bool(reads) and all(
+        isinstance(read["sha256"], str) and re.fullmatch("[0-9a-f]{64}", read["sha256"])
+        and type(read["start_line"]) is int and read["start_line"] > 0 and isinstance(read["content"], str)
+        for read in reads
+    ) and any(read["complete_file"] is True or read["content"].strip() for read in reads)
+
+
 def activity(events_path, adapter='ordinary'):
     """Observe exact completed MCP calls and every JSON content block; never infer reuse."""
-    counts = dict.fromkeys(("colony_calls", "research_calls", "hits", "misses", "stored",
+    counts = dict.fromkeys(("single_copy_evidence_hits", "colony_calls", "lookup_attempts", "publication_attempts", "research_calls", "hits", "misses", "stored",
                             "claimed_current_reads", "stale", "miss_or_research_advice", "claimed_validated_hits", "safe_refusals", "claimed_evidence_hits", "cache_misses", "unapproved_calls",
                             "task_adapter_calls", "task_read_attempts", "task_publish_attempts", "task_reference_results",
                             "research_admitted", "research_denied", "research_succeeded", "research_failed",
@@ -106,6 +121,8 @@ def activity(events_path, adapter='ordinary'):
         if first:
             counts["unapproved_calls"] += not allowed
             counts["colony_calls"] += colony
+            counts["lookup_attempts"] += colony and tool in {"ask", "research"}
+            counts["publication_attempts"] += colony and tool in {"push", "publish"}
             counts['task_adapter_calls'] += colony and tool in {'read', 'research', 'publish'}
             counts['task_publish_attempts'] += colony and tool == 'publish'
         units = research_units(server, tool, item.get('arguments'))
@@ -149,7 +166,12 @@ def activity(events_path, adapter='ordinary'):
                 counts['task_reference_results'] += sum(isinstance(v.get('evidence_ref'), str)
                     and 'error' not in v for _, v in split_reads(item, value))
             if tool in {"ask", "research"}:
-                value = lookup_value(value) if tool == 'research' else value
+                if tool == "research":
+                    normalized = lookup_value(value)
+                    counts["single_copy_evidence_hits"] += _single_copy_evidence(
+                        value, normalized.get("current_repository_reads", [])
+                    )
+                    value = normalized
                 counts["hits"] += value.get("hit") is True
                 counts["claimed_validated_hits"] += (value.get("hit") is True
                     and value.get("status") == "validated"
@@ -515,6 +537,12 @@ def report(run_dir, quality_path, output_path):
                   for key in ('research_calls', 'research_admitted', 'research_denied',
                               'research_succeeded', 'research_failed', 'research_receipt_calls',
                               'research_unresolved_units')
+              } for arm in evaluation_arms(manifest)},
+              "grading_cost": {"included_in_worker_usage": False, "status": "unavailable"},
+              "mechanism_coverage": {arm: {
+                  "single_copy_evidence": ("observed" if any(
+                      r["activity"]["single_copy_evidence_hits"] for r in rows if r["arm"] == arm
+                  ) else "unexercised")
               } for arm in evaluation_arms(manifest)},
               "output": manifest["output"], "arms": arms, "attempts": rows,
               "comparisons": comparisons,
