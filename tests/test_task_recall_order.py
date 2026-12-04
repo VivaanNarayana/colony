@@ -189,6 +189,19 @@ CASES = [
                  RECALL, id="sequenced-answer-after-syntax-topic"),
     pytest.param("Recall the saved finding about Python if statements in `settings.py` and then flag any difference "
                  "if the defaults disagree.", RECALL, id="explicit-sequence-with-novel-verb"),
+    pytest.param("Quote the saved finding from our `findings (archive).md`.", SOURCE, id="filename-with-parentheses"),
+    pytest.param("Summarize the saved finding from “last review”.", RECALL, id="quoted-review-origin"),
+    pytest.param("Recall the saved finding. After checking settings.py, what does the saved finding say?",
+                 SOURCE, id="present-tense-source-bound-recall"),
+    pytest.param("What does the saved finding recommend?", RECALL, id="present-tense-direct-recall"),
+    pytest.param("Recall the saved finding. Before reading the finding, inspect settings.py.",
+                 SOURCE, id="leading-prerequisite-with-anaphoric-finding"),
+    pytest.param("Recall the saved finding. Before reading the finding.md, inspect settings.py.",
+                 RECALL, id="leading-prerequisite-with-filename"),
+    pytest.param("Recall the saved finding about Python if statements in settings.py and then only if the defaults disagree.",
+                 SOURCE, id="sequence-introduces-condition-not-action"),
+    pytest.param("Explain ‘workers’ first. Recall the saved finding. Is the timeout ours or the workers’?",
+                 RECALL, id="terminal-possessive-in-outside-question"),
 ]
 
 

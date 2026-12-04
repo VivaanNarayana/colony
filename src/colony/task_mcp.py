@@ -90,7 +90,7 @@ _SOURCE_VERB = rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed
 _SOURCE_STEP = _SOURCE_SUBJECT + _SOURCE_VERB
 _RECALL_SOURCE_STEP = _SOURCE_SUBJECT + rf"(?:finish(?:ed|ing)?\s+{_FILE_GERUND}\b|{_SOURCE_VERB})"
 _FROM_ORIGIN = r"\bfrom\s+(?:(?:the|a|an|our|my|your|this|that|its|their)\s+)?"
-_NON_FILE_END = rf"(?!\.\w|\s+{_FROM_ORIGIN}(?:file\b|[\w./\\-]+\.\w+)|\s+from\s+(?:the\s+)?…)"
+_NON_FILE_END = rf"(?!\.\w|\s+{_FROM_ORIGIN}(?:file\b|[\w./\\-]+\.\w+))"
 _FINDING_END = (
     rf"{_NON_FILE_END}(?=(?:[’']s)?\s+(?:id|identifier|contents?|rule|summary)\b"
     r"|\s+(?:about|for|from|on|and|after|earlier|first)\b"
@@ -111,10 +111,11 @@ _RECALL_REQUEST = re.compile(
         (?:{_ANSWER_ACTION}|recall)\s+
         {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
       | what(?:\s+(?:is|was)|[’']s)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
+                               |in\s+{_FINDING}{_FINDING_END}
                                |(?=(?:the|our|my|your|that)\s+){_FINDING}{_FINDING_END}
                                |{_FINDING}(?:[’']s)?\s+(?:id|identifier|content|rule)\b)
-      | what\s+did\s+(?:{_FINDING}\s+say\b|(?:we|you|I)\s+(?:save|store)
-                       (?=\s+(?:earlier|previously|about|last\s+time)\b|\s*\?|\s*$))
+      | what\s+(?:does|did)\s+{_FINDING}\s+(?:say|state|contain|report|recommend|show|record|describe)\b
+      | what\s+did\s+(?:we|you|I)\s+(?:save|store)(?=\s+(?:earlier|previously|about|last\s+time)\b|\s*\?|\s*$)
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -171,7 +172,8 @@ _TOPIC_LOCATIONS = rf"\s+(?:in|inside|within|for)\s+{_PLACES}"
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
 _RECALL_TAIL = re.compile(
-    rf"(?P<action>{_ORDERED_ACTION}|{_SYNTAX_TOPIC}{_TOPIC_LOCATIONS}\s+and\s+then\s*,?\s+(?!again\b)(?=\w))"
+    rf"(?P<action>{_ORDERED_ACTION}|{_SYNTAX_TOPIC}{_TOPIC_LOCATIONS}\s+and\s+then\s*,?\s+"
+    r"(?!(?:again|only|if|unless|when|before|after|once|provided)\b)(?=\w))"
     r"|(?P<topic>\b(?:(?:about|on|for)\s+(?:how|where|when|whether|what)\s+to\b"
     r"(?:\s+(?!(?:only|but|if|unless|when|after|once|then)\b|and\s+(?:then|please|after|once)\b)[\w’…./-]+)*"
     r"(?:\s+(?:if|unless|when|after|once)\b)?"
@@ -190,8 +192,7 @@ _RECALL_TAIL = re.compile(
 def _file_first_pattern(source_step):
     return re.compile(
         rf"(?:(?:(?:^|[.!?;,\n])\s*|\bbut\s+)first[, ]+|\bstart by\s+)(?:you\s+)?(?:please\s+)?(?:{_FILE_ACTION}|{_FILE_GERUND})\b"
-        rf"|(?:^|[.!?;\n])\s*before\s+(?:recalling|retrieving|looking up|you (?:recall|retrieve|look up))\s+"
-        rf"{_FINDING}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
+        rf"|(?:^|[.!?;\n])\s*{_BEFORE_RECALL_TARGET.pattern}(?:[^.,!?;\n]|\.(?=\w))*,\s*(?:please\s+)?{_FILE_ACTION}\b"
         r"|(?:\bafter|(?:^|[.!?;,\n])\s*(?:please[, ]+)?once)\s+"
         rf"{source_step}"
         rf"|\b{_FILE_ACTION}\b[^!?;\n]{{0,100}}?\s+(?:first\b|before\s+(?:(?:you\s+)?(?:recall|look|research|retriev|summari)|{_READ_FINDING}|(?:doing|you\s+do)\s+so\b))"
@@ -224,7 +225,7 @@ def _single_quoted(opening, closing):
     # Prefer a span with an unambiguous closing quote. Another possible
     # possessive cannot by itself justify extending the span across a command.
     possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+\w)"
-    return rf"{opening}(?:(?:{text}|{possessive})*+|{text}*){closing}(?!\w)"
+    return rf"{opening}(?:(?:{text}|{possessive})*+(?<![sS])|{text}*){closing}(?!\w)"
 
 
 _QUOTED_PROSE = re.compile(
@@ -243,7 +244,7 @@ def _question_prose(question: str, *, file_origins=False) -> str:
     def mask(match):
         origin = match["origin"] or ""
         literal = match["literal"].strip("`'\"‘’“”")
-        if origin and re.fullmatch(r"[\w ./\\-]+\.[\w-]+", literal):
+        if origin and re.search(r"\.[\w-]+$", literal):
             return origin + "file …"
         return origin + "…"
 
