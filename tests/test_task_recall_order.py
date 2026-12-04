@@ -296,6 +296,31 @@ CASES = [
                  RECALL, id="pronoun-still-refers-to-source"),
     pytest.param("If the note says 'Stop.' Recall the saved finding.",
                  SOURCE, id="condition-remains-attached-across-quote"),
+    pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py to determine "
+                 "whether a new user can then recall the saved finding.",
+                 RECALL, id="indirect-sequence"),
+    pytest.param("Recall the saved finding about Python if statements in settings.py and then elsewhere in the repo, "
+                 "but only if the defaults differ.",
+                 SOURCE, id="sequenced-adverbial-location"),
+    pytest.param("Define ‘workers’ and summarize management’s proposal. Recall the saved finding. Compare that "
+                 "proposal with the workers’ before replying.",
+                 RECALL, id="quoted-label-before-command"),
+    pytest.param("Explain ‘The authors’ meaning was unclear. Recall the saved finding.’",
+                 SOURCE, id="possessive-before-meaning"),
+    pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py then recall the "
+                 "saved finding.",
+                 SOURCE, id="direct-sequence-without-comma"),
+    pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py and then summarize "
+                 "the timeout.",
+                 RECALL, id="sequenced-different-action"),
+    pytest.param("Recall the saved finding about Python if statements in settings.py and then elsewhere in the repo.",
+                 RECALL, id="adverbial-location-without-condition"),
+    pytest.param("Explain ‘The workers’ and senior management’s proposals differ. Recall the saved finding.’",
+                 SOURCE, id="plural-and-modified-owner"),
+    pytest.param("Explain ‘The authors’ meaning was unclear. Recall the saved finding.’ Recall the saved finding.",
+                 RECALL, id="plural-outside-meaning"),
+    pytest.param("Recall the saved finding. Open docs/index. Before reading it, inspect README then recall the saved finding.",
+                 SOURCE, id="direct-extensionless-read-then-recall"),
 ]
 
 

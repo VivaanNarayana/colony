@@ -168,7 +168,8 @@ _BEFORE_RECALL_TARGET = re.compile(
     rf"(?:{_FINDING_OBJECT}(?:\s+itself)?{_FINDING_END}|it\b{_NON_FILE_END})|{_READ_FINDING})", re.I
 )
 _THEN_FINDING = re.compile(
-    rf"\bthen\s+(?:please\s+)?(?:(?:recall|{_ANSWER_ACTION})\s+{_FINDING_OBJECT}{_FINDING_END}|recall\s+it\b{_NON_FILE_END})", re.I
+    rf"(?:,\s*(?:and\s+)?|\band\s+|^\s*(?:(?:the\s+)?file\s+)?(?:{_PATH_LIKE}|[\w-]+|…)\s+)(?:only\s+)?then\s+(?:please\s+)?"
+    rf"(?:(?:recall|{_ANSWER_ACTION})\s+{_FINDING_OBJECT}{_FINDING_END}|recall\s+it\b{_NON_FILE_END})", re.I
 )
 _SENTENCE_BREAK = re.compile(rf"(?<=[.!?])\s+|;|(?<!,)\n+|(?:,\s*(?:but\s+)?|\s+but\s+)(?={_ANAPHOR})", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
@@ -186,10 +187,10 @@ _SYNTAX_TOPIC = r"\b(?:about|on|for)\s+(?:(?:(?-i:[A-Z])[\w.+#-]*|…)\s+)?if\s+
 _TOPIC_LOCATIONS = rf"\s+(?:in|inside|within|for)\s+{_PLACES}"
 # An explicit sequence can introduce an unfamiliar verb with a named or bare
 # object ("flag discrepancies"). A location continues the topic.
-_LOCATION_WORD = r"(?:in|inside|within|for|on|at|from|under|over|to|by|near|across|through|outside|with|without|between)"
+_LOCATION_WORD = r"(?:in|inside|within|for|on|at|from|under|over|to|by|near|across|through|outside|with|without|between|elsewhere|somewhere|here|there|nearby)"
 _SEQUENCED_COMMAND = (
     rf"(?!(?:if|unless|when|only|once|before|after|again|provided)\b)"
-    rf"(?:{_INDEPENDENT_ACTION}|(?!{_LOCATION_WORD}\b|(?:the|a|an|any|and|or|but|this|that|these|those)\b)[a-z]+\s+(?!(?:if|unless|when)\b)[\w…-]+)"
+    rf"(?:{_INDEPENDENT_ACTION}|(?!{_LOCATION_WORD}\b|(?:the|a|an|any|and|or|but|this|that|these|those)\b)[a-z]+\s+(?!(?:if|unless|when|{_LOCATION_WORD})\b)[\w…-]+)"
 )
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
@@ -250,9 +251,12 @@ def _single_quoted(opening, closing):
     # A plural owner can continue into a noun or another coordinated owner.
     exterior = (
         r"(?:and|or|but|as|by|for|from|in|on|at|of|to|with|without|before|after|until|while|if|"
-        r"briefly|then|again|please|using|meaning|denoting|is|are|was|were)(?![\w-])|(?:first|next|last)(?=\s*(?:$|[.!?;,]|(?:and|or|then)\b))"
+        r"briefly|then|again|please|using|is|are|was|were)(?![\w-])|(?:first|next|last)(?=\s*(?:$|[.!?;,]|(?:and|or|then)\b))"
     )
-    owner = rf"(?:(?:and|or)\s+(?:(?:the|our|their)\s+)?(?:[\w-]+\s+){{0,2}}[\w-]+(?:[sS]{closing}|[’\x27][sS]\b)|(?!{exterior})\w)"
+    owner = (
+        rf"(?:(?:and|or)\s+(?:(?:the|our|their)\s+)?(?!{_COMMAND})"
+        rf"(?:(?:senior|junior|[\w-]+(?:al|ive|ous))\s+)?[\w-]+(?:[sS]{closing}|[’'][sS]\b)|(?!{exterior})\w)"
+    )
     possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+{owner})"
     return rf"{opening}(?:(?:{text}|{possessive})*+|{text}*){closing}(?!\w)"
 
@@ -335,7 +339,7 @@ def _requests_saved_finding(question: str) -> bool:
         if requested and (read := _BEFORE_DOING_SO.match(sentence) or _BEFORE_READING_IT.match(sentence)):
             # The same read can be required before both the later action and recall.
             if (recall_is_antecedent or _BEFORE_RECALL_TARGET.search(sentence, read.end())
-                    or _THEN_FINDING.search(sentence, read.end())
+                    or _THEN_FINDING.search(sentence[read.end():])
                     or (recall_is_antecedent is None and _FILE_FIRST.search(sentence))):
                 return False
             continue
