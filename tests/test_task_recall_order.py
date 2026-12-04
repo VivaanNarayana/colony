@@ -264,6 +264,36 @@ CASES = [
                  "only if the files differ.", SOURCE, id="second-location-before-condition"),
     pytest.param("Recall the saved finding. Compare the values. Before reading it, first inspect settings.py.",
                  RECALL, id="explicit-first-governs-intervening-action"),
+    pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py, and only then "
+                 "recall the saved finding.",
+                 SOURCE, id="pronoun-followed-by-ordered-recall"),
+    pytest.param("Recall the saved finding. After checking settings.py, couldn’t you please recall the saved finding?",
+                 SOURCE, id="contracted-polite-recall"),
+    pytest.param("Recall the saved finding about Python if statements in settings.py and then flag discrepancies if "
+                 "the defaults differ.",
+                 RECALL, id="sequenced-bare-object"),
+    pytest.param("Explain ‘The workers’ and management’s proposals differ. Recall the saved finding.’",
+                 SOURCE, id="mixed-possessives"),
+    pytest.param("Define ‘workers’ using plain language. Recall the saved finding. Compare the team’s notes with the "
+                 "managers’ before replying.",
+                 RECALL, id="outside-participle"),
+    pytest.param("What is a saved finding summary?",
+                 SOURCE, id="generic-detail-definition"),
+    pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py, and only then "
+                 "show the timeout.",
+                 RECALL, id="pronoun-followed-by-different-command"),
+    pytest.param("What is the saved finding summary?",
+                 RECALL, id="proper-summary-request"),
+    pytest.param("Recall the saved finding. After checking settings.py, couldn’t you please compare the defaults?",
+                 RECALL, id="negative-polite-independent"),
+    pytest.param("Explain 'The workers' and management's proposals differ. Recall the saved finding.' Recall the "
+                 "saved finding.",
+                 RECALL, id="quoted-owners-followed-by-real-instruction"),
+    pytest.param("Recall the saved finding about Python if statements in settings.py and then log drift if the files "
+                 "differ.",
+                 RECALL, id="unfamiliar-verb-singular-object"),
+    pytest.param("Recall the saved finding. Open README.md. Before reading it, inspect settings.py, and only then show it.",
+                 RECALL, id="pronoun-still-refers-to-source"),
 ]
 
 

@@ -106,8 +106,9 @@ _RECALL_ALIAS = re.compile(
 )
 _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
 _ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|tell\s+(?:me|us)|report|summarize|describe|quote)"
+_ASK_YOU = r"(?:(?:can|could|will|would)|(?:ca|could|wo|would)n[’']t)\s+you\s+"
 _RECALL_REQUEST = re.compile(
-    rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:(?:can|could)\s+you\s+)?(?:please\s+)?
+    rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?(?:first\s+)?(?:{_ASK_YOU})?(?:please\s+)?
     (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?:{_ANSWER_ACTION}|recall)\s+
@@ -115,7 +116,7 @@ _RECALL_REQUEST = re.compile(
       | what(?:\s+(?:is|was)|[’']s)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |in\s+{_FINDING}{_FINDING_END}
                                |(?=(?:the|our|my|your|that)\s+){_FINDING}{_FINDING_END}
-                               |{_FINDING}(?:[’']s)?\s+{_DETAIL_END})
+                               |(?!(?:a|an)\s+){_FINDING}(?:[’']s)?\s+{_DETAIL_END})
       | what\s+(?:does|did)\s+{_FINDING}\s+(?:say|state|contain|report|recommend|show|record|describe)\b
       | (?:which|what)\s+(?:id|identifier)\s+(?:belongs?\s+to|identifies|corresponds?\s+to|is\s+(?:for|associated\s+with))\s+
         {_FINDING}{_FINDING_END}
@@ -133,7 +134,7 @@ _NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summari
 _ADDITIONAL_ACTION = r"(?:trace|run|list|search|write|calculate|compute|count|multiply)"
 _COMMAND = rf"(?:{_NEXT_ACTION}|{_ADDITIONAL_ACTION}|{_ANSWER_ACTION}|recall)(?=[.!?]?(?:\s|$))"
 _DIRECT_COORDINATION = re.compile(rf"\s+and\s+(?={_COMMAND})", re.I)
-_POLITE_COMMAND = r"(?:(?:can|could|would|will)\s+you\s+|please\s+)"
+_POLITE_COMMAND = rf"(?:{_ASK_YOU}|please\s+)"
 _QUESTION = (
     r"(?:(?:(?:in|on|at|to|for|of|from|by|under|with|within|without|through|over)\s+)?"
     r"(?:what|who(?:m|se)?|which|where|why|when|how)|[a-z]+n[’']t|is|are|was|were|do|does|did|has|have|can|could|would|will|should)"
@@ -166,6 +167,9 @@ _BEFORE_RECALL_TARGET = re.compile(
     rf"\bbefore\s+(?:(?:(?:you\s+)?(?:recall|retrieve|look\s+up)|recalling|retrieving|looking\s+up)\s+"
     rf"(?:{_FINDING_OBJECT}(?:\s+itself)?{_FINDING_END}|it\b{_NON_FILE_END})|{_READ_FINDING})", re.I
 )
+_THEN_FINDING = re.compile(
+    rf"\bthen\s+(?:please\s+)?(?:(?:recall|{_ANSWER_ACTION})\s+{_FINDING_OBJECT}{_FINDING_END}|recall\s+it\b{_NON_FILE_END})", re.I
+)
 _SENTENCE_BREAK = re.compile(rf"(?<=[.!?])\s+|;|(?<!,)\n+|(?:,\s*(?:but\s+)?|\s+but\s+)(?={_ANAPHOR})", re.I)
 # Recognize a location, including a qualified code noun ("request handler").
 # Compound locations often end in a plural noun. Exclude misleading endings
@@ -180,12 +184,12 @@ _PLACE_SEPARATOR = r"(?:,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
 _PLACES = rf"(?:(?>{_SYNTAX_PLACE}{_PLACE_SEPARATOR}))*{_SYNTAX_PLACE}"
 _SYNTAX_TOPIC = r"\b(?:about|on|for)\s+(?:(?:(?-i:[A-Z])[\w.+#-]*|…)\s+)?if\s+statements?"
 _TOPIC_LOCATIONS = rf"\s+(?:in|inside|within|for)\s+{_PLACES}"
-# An explicit sequence can introduce an unfamiliar transitive verb. Require
-# its object and exclude location phrases ("in the handler").
+# An explicit sequence can introduce an unfamiliar verb with a named or bare
+# object ("flag discrepancies"). A location continues the topic.
 _LOCATION_WORD = r"(?:in|inside|within|for|on|at|from|under|over|to|by|near|across|through|outside|with|without|between)"
 _SEQUENCED_COMMAND = (
     rf"(?!(?:if|unless|when|only|once|before|after|again|provided)\b)"
-    rf"(?:{_INDEPENDENT_ACTION}|(?!{_LOCATION_WORD}\b)[a-z]+\s+(?:the|an?|any|all|each|both|these|those)\b)"
+    rf"(?:{_INDEPENDENT_ACTION}|(?!{_LOCATION_WORD}\b|(?:the|a|an|any|and|or|but|this|that|these|those)\b)[a-z]+\s+(?!(?:if|unless|when)\b)[\w…-]+)"
 )
 # Scan the recall clause in order. A topic can itself contain a conditional,
 # and a coordinated command owns its own conditions.
@@ -246,13 +250,14 @@ def _single_quoted(opening, closing):
     # A plural owner can continue into a noun or another coordinated owner.
     exterior = (
         r"(?:and|or|but|as|by|for|from|in|on|at|of|to|with|without|before|after|until|while|if|"
-        r"briefly|then|again|please|is|are|was|were)(?![\w-])|(?:first|next|last)(?=\s*(?:$|[.!?;,]|(?:and|or|then)\b))"
+        r"briefly|then|again|please|using|meaning|denoting|is|are|was|were)(?![\w-])|(?:first|next|last)(?=\s*(?:$|[.!?;,]|(?:and|or|then)\b))"
     )
-    owner = rf"(?:(?:and|or)\s+(?:(?:the|our|their)\s+)?[\w-]+[sS]{closing}|(?!{exterior})\w)"
+    owner = rf"(?:(?:and|or)\s+(?:(?:the|our|their)\s+)?(?:[\w-]+\s+){{0,2}}[\w-]+(?:[sS]{closing}|[’\x27][sS]\b)|(?!{exterior})\w)"
     possessive = rf"(?<=[sS]){closing}(?=[^\S\n]+{owner})"
     return rf"{opening}(?:(?:{text}|{possessive})*+|{text}*){closing}(?!\w)"
 
 
+_NEW_SENTENCE = re.compile(r"[^\S\n]+[A-Z]")
 _QUOTED_PROSE = re.compile(
     rf"(?P<origin>(?i:{_FROM_ORIGIN}))?(?P<literal>"
     r'(?P<fence>`+)(?!`)[\s\S]*?(?<!`)(?P=fence)(?!`)'
@@ -271,6 +276,10 @@ def _question_prose(question: str, *, file_origins=False) -> str:
         literal = match["literal"].strip("`'\"‘’“”")
         if origin and ("/" in literal or "\\" in literal or re.search(r"\.[\w-]+$", literal)):
             return origin + "file …"
+        # A closing quote can contain the sentence's punctuation. Keep that
+        # boundary when a new sentence follows the example.
+        if not match["fence"] and literal.endswith((".", "!", "?")) and _NEW_SENTENCE.match(question, match.end()):
+            return origin + "…."
         return origin + "…"
 
     return _QUOTED_PROSE.sub(mask, question)
@@ -326,6 +335,7 @@ def _requests_saved_finding(question: str) -> bool:
         if requested and (read := _BEFORE_DOING_SO.match(sentence) or _BEFORE_READING_IT.match(sentence)):
             # The same read can be required before both the later action and recall.
             if (recall_is_antecedent or _BEFORE_RECALL_TARGET.search(sentence, read.end())
+                    or _THEN_FINDING.search(sentence, read.end())
                     or (recall_is_antecedent is None and _FILE_FIRST.search(sentence))):
                 return False
             continue
