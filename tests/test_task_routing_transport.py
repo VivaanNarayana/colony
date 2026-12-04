@@ -16,7 +16,7 @@ from test_integration import running_team as running_team
 from colony.client import Client
 from colony.models import Scope, Trail
 from colony.security import issue
-from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE
+from colony.task_mcp import PUBLICATION_CUE, RESEARCH_GUIDANCE, _requests_saved_finding
 from colony.validation import snapshot
 
 EMPTY_ROUTE = (
@@ -50,7 +50,7 @@ def test_live_routing_preview_bundle_quota_and_readonly(running_team, route):
             "--ns",
             "team",
             "--question",
-            "What is the timeout?" if route == "present" else "Summarize the finding we saved earlier.",
+            "What is the timeout?" if route == "present" else "Retrieve the finding we saved earlier.",
             "--trace-reads",
             "--read-only",
             "--read-unit-limit",
@@ -123,10 +123,55 @@ def test_populated_startup_routes_only_requested_recall(running_team):
     recall = "Call research() first. Use validated excerpts and read missing lines by path."
     questions = [
         ("Trace the timeout. Please summarize the finding we saved earlier.", recall),
+        ("Please, if the source check fails, recall the saved finding.", source),
+        ("For this task, unless the files settle it, recall the saved finding.", source),
+        ("Please, when the source check fails, recall the saved finding.", source),
+        ("Consider this, for example, recall the saved finding.", source),
+        ("Recall the saved finding about the timeout only if settings.py is inconclusive.", source),
+        ("Trace the timeout, for example by checking settings.py, and report the saved finding.", recall),
+        ("Please, recall the saved finding.", recall),
+        ("Check if the timeout changed. Include the ID of the saved finding.", recall),
+        ("If needed, inspect the settings; recall the saved finding.", recall),
+        ("Recall the saved finding about what happens if the timeout expires.", recall),
         ("What did the saved timeout finding say?", recall),
         ("What is the saved finding's ID?", recall),
         ("Trace the timeout and include the ID of the saved finding.", recall),
         ("Summarize the saved finding. Inspect settings.py before answering.", recall),
+        ("Before recalling the saved finding, read settings.py. Include the ID of the saved finding.", source),
+        ("First, please read settings.py. Recall the saved finding.", source),
+        ("Read settings.py, then retrieve the saved finding and report its ID.", source),
+        ("Look up the saved finding, but first read settings.py.", source),
+        ("If the timeout changed, retrieve the saved finding.", source),
+        ("Do not, under any circumstances, recall the saved finding.", source),
+        ("Please don’t, under any circumstances, retrieve the saved finding.", source),
+        ("Look up the saved finding about the timeout when the source check fails.", source),
+        ("Retrieve the saved finding about what happens when the timeout expires.", recall),
+        ("Look up the saved finding about when retries stop.", recall),
+        ("Retrieve the saved finding about what happens when the timeout expires when the source check fails.", source),
+        ('Explain the example "Look up the saved finding and report its ID."', source),
+        ("Look up the timeout in settings.py.", source),
+        ("Look up the timeout in settings.py first. Retrieve the ID of the saved finding.", source),
+        ("Retrieve the ID of the saved finding.", recall),
+        ("Once you've looked up the timeout in settings.py, retrieve the saved finding.", source),
+        ("Retrieve the saved finding after retrieving settings.py.", source),
+        ("Start by looking up the timeout in settings.py. Retrieve the saved finding.", source),
+        ("Before retrieving the saved finding, inspect settings.py. Include the ID of the saved finding.", source),
+        ("Check settings.py before you recall the saved finding. Include the ID of the saved finding.", source),
+        ("Recall the saved finding, but read `settings.py` before doing so.", source),
+        ("Read settings.py before you retrieve the saved finding. Look up the saved finding.", source),
+        ("Once you've retrieved the saved finding, report the ID of the saved finding.", recall),
+        ("Retrieved the saved finding.", source),
+        ("Recall the saved finding, but first read `settings.py`.", source),
+        ("Read the saved finding but first read settings.py.", source),
+        ("Read the saved finding, then inspect settings.py.", recall),
+        ("First read settings.py about the saved finding. Include the ID of the saved finding.", source),
+        ("Before reading the saved finding, inspect settings.py. Include the ID of the saved finding.", source),
+        ("First, please read the saved finding.md. Recall the saved finding.", source),
+        ("First, please read the saved finding from settings.py. Recall the saved finding.", source),
+        ("If settings.py is inconclusive, read the saved finding.", source),
+        ('Explain the example "Read the saved finding."', source),
+        ("Do not read the saved finding.", source),
+        ("Before you look up the saved finding about timeouts, check settings.py. Recall the saved finding.", source),
         ("Does the same timeout apply when memory is low?", source),
         ("Describe how the code stores saved findings. Save a new finding about it.", source),
         ("Describe the saved finding's serialization schema.", source),
@@ -134,6 +179,24 @@ def test_populated_startup_routes_only_requested_recall(running_team):
         ('Explain this example “Trace the timeout. Summarize the saved finding.”', source),
         ("Does the help text say `Include the ID of the saved finding`?", source),
         ("Do not include the ID of the saved finding. Trace the timeout.", source),
+        ("Once you have read settings.py, recall the saved finding about the timeout.", source),
+        ("Once we have read settings.py, recall the saved finding.", source),
+        ("Once we’ve read settings.py, recall the saved finding.", source),
+        ("Once you've checked settings.py, recall the saved finding.", source),
+        ("Once again, recall the saved finding.", recall),
+        ("Recall the saved finding about retries only when the source files disagree.", source),
+        ("Recall the saved finding about retries after you have read settings.py.", source),
+        ("Recall the saved finding about retries after we’ve inspected settings.py.", source),
+        ("Recall the saved finding about what happens when the source files disagree.", recall),
+        ("Recall the saved finding about what happens after you have read settings.py.", recall),
+        ("Look up the saved finding about what happens after first reading settings.py.", recall),
+        ("Retrieve the saved finding after first reading `settings.py`.", source),
+        ("Once you've first inspected settings.py, recall the saved finding.", source),
+        ("Retrieve the saved finding, then read settings.py first.", recall),
+        ("Recall the saved finding about what happens after startup only after you've checked settings.py.", source),
+        ("Recall the saved finding, then report only when the source files disagree.", recall),
+        ("Recall the saved finding. Before doing so, read settings.py first.", source),
+        ("Recall the saved finding. Then read settings.py before looking up the current default.", recall),
         ("Read settings.py first. Summarize the saved finding.", source),
         ("Summarize the saved finding after reading settings.py.", source),
     ]
@@ -145,6 +208,146 @@ def test_populated_startup_routes_only_requested_recall(running_team):
                 "--ns", "team", "--question", question, "--read-only"])
             async with stdio_client(params) as streams, ClientSession(*streams) as session:
                 assert (await session.initialize()).instructions.startswith(lead), question
+
+    asyncio.run(check())
+
+
+def test_read_saved_finding_uses_one_lookup_and_keeps_read_allowance(running_team):
+    _, homes, repo, _ = running_team
+    canonical = "Include the ID of the saved finding."
+    questions = (canonical, "Recall the saved finding and report its ID.",
+                 "Look up the saved finding and report its ID.", "Retrieve the saved finding and report its ID.",
+                 "Read the saved finding.", "First, please read the saved finding. " + canonical)
+    saved = Trail(id="b" * 32, namespace="team", question=questions[-1],
+                  content="Read the saved finding for the timeout rule.",
+                  sources=[snapshot(repo, "settings.py")])
+    assert Client(homes["a"]).push(saved)["stored"]
+
+    async def exercise(question):
+        params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
+            "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
+            "--ns", "team", "--question", question, "--read-only", "--trace-reads", "--read-unit-limit", "1"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            startup = (await session.initialize()).instructions
+            assert startup.startswith("Call research() first.")
+            catalog = await session.list_tools()
+            reply = await session.call_tool("research", {})
+            hit = json.loads(reply.content[0].text)
+            assert hit["id"] == saved.id and hit["content"] == saved.content
+            span, = hit["evidence"]
+            assert (span["ref"], span["line"], span["end_line"]) == ("settings.py", 1, 1)
+            assert span["text"] == (repo / "settings.py").read_text().rstrip("\n")
+            read = await session.call_tool("read", {"path": "settings.py"})
+            assert not read.isError and json.loads(read.content[0].text)["complete_file"]
+            assert (await session.call_tool("read", {"path": "settings.py"})).isError
+            return startup, catalog
+
+    expected = asyncio.run(exercise(canonical))
+    for question in questions[1:]:
+        assert asyncio.run(exercise(question)) == expected
+
+
+@pytest.mark.parametrize("topic,recall_first", [
+    ("the timeout if settings.py is inconclusive", False),
+    ("the timeout if `settings.py` is inconclusive", False),
+    ("the timeout if the config and docs disagree", False),
+    ("the timeout unless the source settles it", False),
+    ("what happens if the timeout expires", True),
+    ("how requests behave if the timeout expires", True),
+    ("the if statement", True),
+    ("Python if statements", True),
+    ("Python if statements in request handlers", True),
+    ("Python if statements in the request handler", True),
+    ("retries if statements in the migration pass", False),
+    ("TLS if statements in the audit disagree", False),
+    ("Python if statements in the audit disagree", False),
+    ("JavaScript if statements in event listeners", True),
+    ("Python if statements in generated bytecode", True),
+    ("Python if statements in unit tests", True),
+    ("TLS if statements in the audit and the report disagree", False),
+    ("TLS if statements in the logs differ", False),
+    ("TLS if statements in the audit report missing code", False),
+    ("Python if statements in request handlers if the files disagree", False),
+    ("Python if statements if the files disagree", False),
+    ("the timeout if statements in the logs conflict", False),
+    ("what happens only if the source check fails", False),
+    ("what `send()` does if the timeout expires", True),
+    ("what to do if the files disagree", True),
+    ("what happens if the timeout expires if the files disagree", False),
+    ("the timeout and check if settings.py changed", True),
+    ('the phrase "only if the source fails"', True),
+])
+def test_trailing_recall_condition(topic, recall_first):
+    assert _requests_saved_finding(f"Recall the saved finding about {topic}.") is recall_first
+
+
+@pytest.mark.parametrize("populated,topic,order", [
+    (False, "Recall the saved finding about TLS if statements in the audit disagree.", "source"),
+    (True, "Recall the saved finding about what happens if the timeout expires.", "recall"),
+    (True, "Recall the saved finding about Python if statements.", "recall"),
+    (True, "Recall the saved finding about Python if statements in request handlers.", "recall"),
+    (True, "Recall the saved finding about TLS if statements in the audit disagree.", "source"),
+    (True, "Recall the saved finding about Python if statements in handlers if the files disagree.", "source"),
+    (True, "Recall the saved finding, then read settings.py before looking up the current default.", "recall-read"),
+    (True, "Recall the saved finding, then open settings.py before looking up the current default.", "recall-read"),
+    (True, "Open settings.py first, then recall the saved finding.", "source"),
+    (True, "Look up the saved finding after first reading settings.py.", "source-lookup"),
+    (True, "Retrieve the saved finding after you've first checked settings.py.", "source-lookup"),
+    (True, "Recall the saved finding after having first inspected settings.py.", "source-lookup"),
+    (True, "Recall the saved finding about timeouts once you've first inspected settings.py.", "source-lookup"),
+    (True, "Look up the saved finding about timeouts once you have checked `settings.py`.", "source-lookup"),
+    (True, "Retrieve the saved finding once you've checked settings.py.", "source-lookup"),
+    (True, "Recall the saved finding about what happens once you've first inspected settings.py.", "recall"),
+    (True, "Recall the saved finding about what happens once we open settings.py only once you've read it.", "source-lookup"),
+    (True, "Recall the saved finding, then once you've read settings.py, compare the defaults.", "recall-read"),
+    (True, "Recall the saved finding, and once you've read settings.py, compare the defaults.", "recall-read"),
+    (True, "Look up the saved finding and after first checking settings.py, please report the defaults.", "recall-read"),
+    (True, "Recall the saved finding, then after first reading settings.py, compare the defaults.", "recall-read"),
+    (True, "Recall the saved finding, and once you've read settings.py, show me the current default.", "recall-read"),
+    (True, "Recall the saved finding about the timeout once you finish reading settings.py.", "source-lookup"),
+    (True, "Recall the saved finding. Before doing so, read settings.py.", "source-lookup"),
+])
+def test_conditional_recall_preserves_source_wire_guidance(running_team, populated, topic, order):
+    _, homes, repo, _ = running_team
+    if populated:
+        finding = Trail(id="a" * 32, namespace="team", question=topic,
+                        content="Settings define the timeout.", sources=[snapshot(repo, "settings.py")])
+        assert Client(homes["a"]).push(finding)["stored"]
+
+    async def opening(question, *, lookup=False, read_first=False, read_after=False):
+        params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
+            "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
+            "--ns", "team", "--question", question, "--read-only"])
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            catalog = (await session.list_tools()).model_dump_json()
+            if read_first:
+                page = await session.call_tool("read", {"path": "settings.py"})
+                assert json.loads(page.content[0].text)["complete_file"]
+            if lookup:
+                hit = await session.call_tool("research", {})
+                assert not hit.isError
+                if question == topic or not read_first:
+                    assert json.loads(hit.content[0].text)["id"] == finding.id
+            if read_after:
+                page = await session.call_tool("read", {"path": "settings.py"})
+                assert json.loads(page.content[0].text)["complete_file"]
+            return instructions, catalog
+
+    async def check():
+        ordinary = await opening("Check the source.")
+        assert await opening("Please, if the source check fails, recall the saved finding.") == ordinary
+        assert await opening("Recall the saved finding about the timeout if settings.py is inconclusive.") == ordinary
+        if order == "source":
+            assert await opening(topic, read_first=True) == ordinary
+        elif order == "source-lookup":
+            assert await opening(topic, read_first=True, lookup=True) == ordinary
+        else:
+            explicit = await opening("Recall the saved finding.")
+            assert await opening(topic, lookup=True, read_after=order == "recall-read") == explicit
+        if populated:
+            conditional = "Once we've read settings.py, recall the saved finding about the timeout."
+            assert await opening(conditional, read_first=True, lookup=True) == ordinary
 
     asyncio.run(check())
 

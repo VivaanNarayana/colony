@@ -36,7 +36,7 @@ Usable marker prefixes can fill any remaining slots. The first selected excerpt
 for a file can appear at its earlier marker position in the response.
 A focused lookup keeps a blank file marked complete when its bounded prefix
 covers the entire locally verified, newline-normalized file, including an empty file.
-An abbreviated blank prefix alone yields a miss.
+An abbreviated blank prefix alone yields a miss, including on a saved-answer hit.
 Locally blank partial excerpts retain their coordinates when a read slot and
 enough characters remain after usable evidence has been selected.
 For whole-file requests, a complete hint in either format can expand an earlier
@@ -142,9 +142,9 @@ do not configure both ordinary and task MCP for the same operations. Read-only
 and Git repository bindings are supported. Each process must serve one task and
 one principal; restart for another task. No cross-task evidence references persist.
 
-Publication is conditional. For a research task (no `--direct-path`), successful
-reads with references make `publish` discoverable. A direct task keeps publication
-unavailable unless the host passes `--remember` for an explicit user request.
+On writable behavior tasks, successful reads with references make `publish`
+discoverable. Direct reads and questions asking only for a scalar default require
+an explicit host `--remember` request to publish.
 Lookup-only reuse never unlocks publication. The host must not classify a broad
 research task as direct merely because it mentions a filename.
 
@@ -152,9 +152,9 @@ The first successful eligible read also returns a short `publication_guidance` f
 alongside the read result, or alongside `results` for a batch. This constant adapter
 cue is separate from source content and is not evidence. It shows how to call
 `publish` with all supporting read references when the task establishes new reusable behavior.
-The first eligible response puts the cue before the source pages. When memory was
-last observed empty, the cue gives the publish arguments for a behavior question.
-For a value question, it directs the worker to skip publication unless asked to remember. It appears at most once per task.
+The first eligible response puts the cue before the source pages. For an explicit
+remember request, it explains how to save an isolated value. Each task receives
+at most one cue.
 Failed reads and reads without evidence references do not consume the cue. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
 attempt publication, add a tool call, reserve source capacity, or gate the final answer.
@@ -222,11 +222,20 @@ namespace, configured repository identity and `empty`/`present` state. Only a
 zero active-row result in the authorized namespace enables the confirmed-empty hint.
 Stale, unverified and unrelated active memories conservatively count as present.
 After a lookup, reuse the current excerpts for claims they support and read missing
-evidence directly by path when known. For ordinary validated saved answers on the
+evidence directly by path when known. For ordinary validated saved answers and matched Git saved answers on the
 recall-first route, `evidence[].end_line` identifies the last displayed line, which
-can be partial. `complete_file` records verified whole-file coverage.
+can be partial. A separator at the character limit ends the preceding line.
+The lookup can still cite a trailing empty line when the source confirms it.
+`complete_file` records verified whole-file coverage.
 A read-only recall hit can include a small dependency already verified during lookup.
-When it does, each ranked excerpt that exactly matches its complete cached file also
+Embedded hosts opt into recall enrichment by declaring the applicable keyword on their
+`Client.ask` override (`complete_recall` or `recall_bounds`). A `Client.request` override
+can declare `prefer` and forward it on the intended HTTP call. Legacy hooks receive
+ordinary lookups. Repository and path restrictions apply to both routes.
+A same-name package or native extension can take precedence over a flat Python module.
+The server identifies its optional attachment so the task client can omit a module shadowed
+in the caller’s checkout. Independently ranked excerpts retain their citations.
+When the server attaches a dependency, each ranked excerpt that exactly matches its complete cached file also
 carries `complete_file: true`. If every delivered span is whole, the task response
 places current citations before the saved finding and its attachment metadata.
 An optional `suggested_read` gives arguments for one ordinary read when a visible
