@@ -18,10 +18,11 @@ _FROM_ORIGIN = r"\bfrom\s+(?:(?:the|a|an|our|my|your|this|that|its|their)\s+)?"
 _PATH_LIKE = r"(?:[\w./\\-]*[/\\][\w./\\-]+|[\w./\\-]+\.\w+)"
 _NON_FILE_END = rf"(?![/\\]|\.\w|\s+{_FROM_ORIGIN}(?:file\b|{_PATH_LIKE}))"
 _DETAIL_END = rf"(?:id|identifier|contents?|rule|summary)\b{_NON_FILE_END}"
+_FIRST_ACTION = r"before\s+(?:(?:doing|you\s+do)\s+)?anything\s+else\b"
 _FINDING_END = (
     rf"{_NON_FILE_END}(?=(?:[’']s)?\s+{_DETAIL_END}"
     r"|\s+(?:about|for|from|on|and|after|earlier|first)\b"
-    rf"|\s+once\s+{_RECALL_SOURCE_STEP}|\s*[.!?;,]|\s*$)"
+    rf"|\s+(?:once\s+{_RECALL_SOURCE_STEP}|(?:but\s+)?{_FIRST_ACTION})|\s*[.!?;,]|\s*$)"
 )
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
@@ -32,13 +33,12 @@ _RECALL_ALIAS = re.compile(
 _RECALL_ALIAS_FORM = {None: "recall", "ongoing": "recalling", "past": "recalled"}
 _ANSWER_ACTION = r"(?:include|give(?:\s+me)?|provide|return|show(?:\s+me)?|tell\s+(?:me|us)|report|summarize|describe|quote)"
 _ASK_YOU = r"(?:(?:can|could|will|would)|(?:ca|could|wo|would)n[’']t)\s+you\s+"
-_FIRST_ACTION = r"before\s+(?:(?:doing|you\s+do)\s+)?anything\s+else"
 _RECALL_REQUEST = re.compile(
     rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?
     (?P<priority>first(?:\s*,)?\s+|{_FIRST_ACTION}\s*,\s*)?(?:{_ASK_YOU})?(?:please\s+)?
     (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
-        (?:{_ANSWER_ACTION}|recall)\s+
+        (?P<recall_action>{_ANSWER_ACTION}|recall)\s+
         {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
       | what(?:\s+(?:is|was)|[’']s)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |in\s+{_FINDING}{_FINDING_END}
@@ -139,6 +139,11 @@ _RECALL_TAIL = re.compile(
     rf"(?P<action>{_ORDERED_ACTION}|{_SEQUENCE})|(?P<topic>{_TOPIC})"
     rf"|(?P<condition>\bonce\s+{_RECALL_SOURCE_STEP}|(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.I,
+)
+_RECALL_FILE_CORRECTION = re.compile(
+    rf"(?:\s*,\s*|\s+)but\s+{_FIRST_ACTION}"
+    rf"(?=,?\s+(?:(?:if|unless|when)\s+[^.,!?;\n]+,\s*)?(?:{_ASK_YOU})?(?:please\s+)?"
+    rf"(?:(?:do\s+not|don[’']t|never)\s+)?{_FILE_ACTION}\b)", re.I,
 )
 
 
@@ -246,6 +251,9 @@ def _unconditional_recall_end(sentence, match):
     # its own action, while "recall ... after reading" still governs recall.
     sentence = _SYNTAX_LABEL.sub(lambda m: re.sub(r"\bif(?=\s+statements?)", "__", m[0], count=1, flags=re.I), sentence)
     start, end = 0, len(sentence)
+    correction = _RECALL_FILE_CORRECTION.search(sentence, match.end())
+    if correction:
+        end = correction.start()
     if _DIRECT_COORDINATION.match(sentence, match.end()):
         end = match.end()
     for marker in _RECALL_TAIL.finditer(sentence, match.end(), end):
@@ -282,13 +290,25 @@ _FILE_OBJECT = (
 _READ_FILE = (rf"(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?{_FILE_ACTION}\s+"
               rf"(?>{_FILE_OBJECT}(?:{_FILE_SEPARATOR}{_FILE_OBJECT})*)")
 _NEXT_COMMAND = rf"(?:\s*,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|[^\S\n]*\n\s*)(?={_INDEPENDENT_ACTION})"
+_FILE_INSTRUCTION_END = rf"(?:,\s*please)?(?=\s*(?:$|[.!?;](?=\s|$))|{_NEXT_COMMAND})"
 _FIRST_FILE_INSTRUCTION = re.compile(
     # A soft line break can separate "do not" or a condition from its verb.
     rf"(?:\A|(?<=[.!?;])(?=\s)|\n[^\S\n]*\n)\s*"
-    rf"(?:{_READ_FILE}\s+{_FIRST_ACTION}|{_FIRST_ACTION},?\s+{_READ_FILE})(?:,\s*please)?"
-    rf"(?=\s*(?:$|[.!?;](?=\s|$))|{_NEXT_COMMAND})", re.I,
+    rf"(?:{_READ_FILE}\s+{_FIRST_ACTION}|{_FIRST_ACTION},?\s+{_READ_FILE}){_FILE_INSTRUCTION_END}", re.I,
 )
-_RECALL_FIRST_AFTER_OBJECT = re.compile(r"\s+first(?=\s*(?:$|[.!?,]))", re.I)
+_CORRECTED_FIRST_READ = re.compile(rf",?\s+{_READ_FILE}{_FILE_INSTRUCTION_END}", re.I)
+# A priority cue can follow a finding detail or a named topic. A clause
+# inside the topic ("who finished first") gives the cue a different subject.
+_RECALL_TOPIC_WORD = (
+    rf"(?!(?:how(?:ever)?|what(?:ever)?|when(?:ever)?|where(?:ver)?|whether|which(?:ever)?"
+    rf"|who(?:m(?:ever)?|se|ever)?|why|that|to)\b"
+    rf"|(?:and|or)\s+{_INDEPENDENT_ACTION})[\w…./+’'#-]+"
+)
+_RECALL_PRIORITY_TAIL = re.compile(
+    rf"(?:(?:[’']s)?\s+{_DETAIL_END})?"
+    rf"(?:\s+(?:about|for|from|on)\s+(?:that\s+)?{_RECALL_TOPIC_WORD}(?:\s+{_RECALL_TOPIC_WORD})*)?"
+    rf"(?:\s*,)?\s+(?:first|{_FIRST_ACTION})\s*[.!?,]?\s*$", re.I,
+)
 
 
 def _requests_saved_finding(question: str) -> bool:
@@ -331,9 +351,14 @@ def _prose_requests_saved_finding(prose: str, *, require_priority=False) -> bool
             match = None
         end = _unconditional_recall_end(sentence, match)
         if end is not None:
+            correction = _RECALL_FILE_CORRECTION.match(sentence, end)
+            if correction and _CORRECTED_FIRST_READ.match(sentence, correction.end()):
+                return False
             requested, antecedent = True, end == len(sentence)
             if not match["other_action"]:
-                prioritized |= bool(match["priority"] or _RECALL_FIRST_AFTER_OBJECT.match(sentence, match.end(), end))
+                prioritized |= bool(match["priority"] or (
+                    match["recall_action"] and _RECALL_PRIORITY_TAIL.fullmatch(sentence, match.end(), end)
+                ))
             continue
 
         source_order = _FILE_FIRST if requested and not match else _RECALL_FILE_FIRST
