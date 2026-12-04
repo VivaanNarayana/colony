@@ -1,5 +1,6 @@
 import io
 import json
+import queue
 import subprocess
 import sys
 import threading
@@ -8,6 +9,72 @@ from pathlib import Path
 import pytest
 
 from scripts.native_host_trace import Trace
+
+
+def test_normal_exit_returns_with_stalled_metadata(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import scripts.native_host_trace as module
+
+    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+    log = tmp_path / 'trace'
+    raw = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
+    output = io.BytesIO()
+    codes = []
+
+    def stalled_open(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return open(*args, **kwargs)
+
+    monkeypatch.setattr(module, 'open', stalled_open, raising=False)
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw)))
+    monkeypatch.setattr(sys, 'stdout', SimpleNamespace(buffer=output))
+
+    def relay():
+        codes.append(module.relay([sys.executable, '-c', 'import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())'],
+                                  log, True))
+        returned.set()
+
+    worker = threading.Thread(target=relay)
+    worker.start()
+    try:
+        assert entered.wait(3) and returned.wait(4)
+        assert codes == [0] and output.getvalue() == raw
+    finally:
+        release.set()
+        worker.join(5)
+
+
+def test_queue_timeout_before_normal_close_preserves_summary(tmp_path, monkeypatch):
+    from scripts.native_host_trace import MetadataSink
+
+    timed_out, resume = threading.Event(), threading.Event()
+    get = queue.Queue.get
+
+    def paused_get(self, *args, **kwargs):
+        try:
+            return get(self, *args, **kwargs)
+        except queue.Empty:
+            timed_out.set()
+            assert resume.wait(5)
+            raise
+
+    monkeypatch.setattr(queue.Queue, "get", paused_get)
+    log = tmp_path / 'trace'
+    sink = MetadataSink(log)
+    try:
+        assert timed_out.wait(3)
+        Trace(sink, True).finish()
+        closer = threading.Thread(target=lambda: sink.close(drain=True))
+        closer.start()
+        assert sink.closed.wait(3)
+    finally:
+        resume.set()
+        sink.worker.join(5)
+    closer.join(5)
+    assert json.loads(log.read_text())["event"] == "summary"
+    assert sink.items.empty() and not sink.failed.is_set()
 
 
 def observe(trace, direction, **value):

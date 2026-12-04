@@ -110,6 +110,66 @@ def test_recorded_activity_separates_attempts_and_rendered_evidence(tmp_path):
                                 "publication_attempts", "stored")] == [2, 1, 1, 1, 1, 1]
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("single", 1), ("distinct_locations", 1), ("generated_content", 0), ("duplicate_span", 0),
+    ("two_blocks", 0), ("structuredContent", 0), ("structured_content", 0), ("isError", 0),
+    ("is_error", 0), ("source_conflict", 0), ("span_hash", 0), ("invalid_whole", 0),
+    ("overlap_conflict", 0), ("unapproved_adapter", 0),
+])
+def test_single_copy_coverage_requires_one_valid_wire_representation(tmp_path, case, expected):
+    source = {"ref": "settings.py", "content_hash": "a" * 64}
+    span = {"ref": source["ref"], "line": 1, "text": "fact"}
+    value = {"hit": True, "status": "validated", "match_kind": "evidence", "sources": [source], "evidence": [span]}
+    if case == "generated_content":
+        value["content"] = "settings.py:1\nfact"
+    elif case in {"distinct_locations", "duplicate_span", "overlap_conflict"}:
+        value["evidence"].append({**span, "line": 2 if case == "distinct_locations" else 1,
+                                  "text": "other" if case == "overlap_conflict" else "fact"})
+    elif case == "source_conflict":
+        value["sources"].append({**source, "content_hash": "b" * 64})
+    elif case == "span_hash":
+        span["sha256"] = "b" * 64
+    elif case == "invalid_whole":
+        span.update(line=7, text="", complete_file=True)
+    block = {"type": "text", "text": json.dumps(value)}
+    result = {"content": [block, block] if case == "two_blocks" else [block]}
+    if case in {"structuredContent", "structured_content"}:
+        result[case] = value
+    if case in {"isError", "is_error"}:
+        result[case] = True
+    path = tmp_path / "events.jsonl"
+    item = {"type": "mcp_tool_call", "server": "colony", "tool": "research", "id": "1",
+            "status": "completed", "arguments": {}, "result": result}
+    path.write_text(json.dumps({"type": "item.completed", "item": item}))
+    adapter = "ordinary" if case == "unapproved_adapter" else "task"
+    assert activity(path, adapter)["single_copy_evidence_hits"] == expected
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    ({"path": "f", "start_line": 1, "text": "abc"}, None, False),
+    ({"ref": "f", "start_line": 1, "text": "abc"}, None, False),
+    ({"ref": "f", "line": True, "start_line": 1, "text": "abc"}, None, False),
+    ({"ref": "f", "line": 1, "text": "abc", "end_line": True}, None, False),
+    ({"ref": "f", "line": 1, "text": "abc", "end_line": 2}, None, False),
+    ({"line": 1, "text": "first\n", "end_line": 2}, {"line": 2, "text": "other"}, False),
+    ({"line": 1, "text": "first\n", "end_line": 2}, {"line": 1, "text": "first\nother", "complete_file": True}, False),
+    ({"line": 1, "text": "first\n", "end_line": 2}, {"line": 1, "text": "first\n\nthird", "complete_file": True}, True),
+    ({"line": 1, "text": "first\n", "end_line": 1}, {"line": 2, "text": "other"}, True),
+    ({"line": 2, "text": "", "end_line": 2}, {"line": 2, "text": "other"}, True),
+    ({"line": 1, "text": "first\r\n"}, {"line": 2, "text": "other"}, True),
+    ({"line": 1, "text": "", "complete_file": True}, None, True),
+])
+def test_coverage_validates_delivered_coordinates(first, second, expected):
+    from scripts.token_evaluation.task_evidence import single_copy_evidence
+
+    evidence = [first if "path" in first else {"ref": "f", **first}]
+    if second is not None:
+        evidence.append({"ref": "f", **second})
+    value = {"hit": True, "status": "validated", "match_kind": "evidence", "evidence": evidence,
+             "sources": [{"ref": "f", "content_hash": "a" * 64}]}
+    assert single_copy_evidence(value) is expected
+
+
 def test_missing_key_and_missing_deliverable_have_separate_rules():
     assert "format check separately enforces required top-level keys" in quality.INSTRUCTIONS
     assert "Credit supplied facts and citations wherever they appear" in rubrics.COMPLETION

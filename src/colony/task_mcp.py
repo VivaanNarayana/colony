@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic_core import to_json
 
 from colony.client import Client, accepts_recall_option
-from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
+from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans, merge_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession
 from colony.models import ContextBudget
 from colony.recall import flat_module_available, suggested_path
@@ -80,41 +80,6 @@ class ReadRequest(BaseModel):
 def _compact_json(result: dict) -> str:
     # FastMCP forwards strings as one text block. Use its JSON encoder without indentation.
     return to_json(result, fallback=str).decode("utf-8")
-
-
-def _merge_lookup_spans(spans):
-    """Keep citation order and merge compatible annotations on the same source bytes."""
-    unique = {}
-    complete = {}
-    for span in spans:
-        if "\r\n" in span["text"]:
-            span = {**span, "text": span["text"].replace("\r\n", "\n")}
-        if span.get("complete_file"):
-            ref, body = span["ref"], span["text"]
-            if complete.setdefault(ref, body) != body:
-                raise ValueError("Conflicting complete lookup evidence")
-        key = (span["ref"], span["line"], span["text"])
-        previous = unique.setdefault(key, {})
-        # The same bytes can be returned as both an excerpt and a verified full file.
-        if previous.get("complete_file") or span.get("complete_file"):
-            previous["complete_file"] = span["complete_file"] = True
-        if any(previous[k] != v for k, v in span.items() if k in previous):
-            raise ValueError("Conflicting lookup evidence metadata")
-        previous.update(span)
-    # Excerpts start at the cited line and may stop partway through its last line.
-    # Offsets use the wire format's LF separator, including a represented empty last line.
-    offsets = {}
-    for span in unique.values():
-        ref = span["ref"]
-        if ref not in complete or span.get("complete_file"):
-            continue
-        body = complete[ref]
-        if ref not in offsets:
-            offsets[ref] = [0, *(match.end() for match in re.finditer("\\n", body))]
-        line = span["line"] - 1
-        if line >= len(offsets[ref]) or not body.startswith(span["text"], offsets[ref][line]):
-            raise ValueError("Excerpt conflicts with complete lookup evidence")
-    return list(unique.values())
 
 
 def _suggested_recall_path(rendered: dict, evidence: list[dict]) -> str | None:
@@ -205,12 +170,12 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
                                         and flat_module_available(root, ref, path_allowed))
             if not attachment_available:
                 del spans[index]
-        evidence = rendered["evidence"] = _merge_lookup_spans(spans)
+        evidence = rendered["evidence"] = merge_lookup_spans(spans)
     usable_refs = {span["ref"] for span in evidence if span.get("complete_file") or span["text"].strip()}
     guide_answer = guide_answer and usable_refs
     for span in evidence:
         blank = span.pop("trailing_blank_line", False) is True
-        if "end_line" in span or (guide_answer and recall_first):
+        if blank or "end_line" in span or (guide_answer and recall_first):
             end = span["line"] + span["text"].count("\n")
             if span["text"].endswith("\n") and not (blank or span.get("complete_file")):
                 end -= 1

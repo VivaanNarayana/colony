@@ -17,35 +17,40 @@ class MetadataSink:
         self.items = queue.Queue(maxsize=EVENT_LIMIT + 1)  # Events plus final summary.
         self.closed = threading.Event()
         self.failed = threading.Event()
+        self.admission = threading.Lock()
         self.worker = threading.Thread(target=self._write, args=(output,), daemon=True)
         self.worker.start()
 
     def write(self, value):
-        if self.closed.is_set() or self.failed.is_set():
-            raise OSError('Diagnostics unavailable')
-        try:
-            self.items.put_nowait(value)
-        except queue.Full:
-            self.failed.set()
-            raise OSError('Diagnostics capacity exceeded') from None
+        with self.admission:
+            if self.closed.is_set() or self.failed.is_set():
+                raise OSError('Diagnostics unavailable')
+            try:
+                self.items.put_nowait(value)
+            except queue.Full:
+                self.failed.set()
+                raise OSError('Diagnostics capacity exceeded') from None
 
     def flush(self):
         pass  # The writer owns all filesystem operations, including open/close.
 
     def close(self, *, drain=False):
-        self.closed.set()
-        # At normal EOF the protocol is already finished; allow all queued metadata to flush.
-        self.worker.join(timeout=None if drain else 0.2)
+        with self.admission:
+            self.closed.set()
+        # Even a normal child exit must reach the host if optional storage stalls.
+        self.worker.join(timeout=1.0 if drain else 0.2)
 
     def _write(self, output):
         try:
             with closing(open(output, 'x', encoding='utf-8')) as stream:
                 while not self.failed.is_set():
+                    # Admission is closed before we check the queue. A timeout
+                    # from an earlier get cannot discard a newly queued summary.
+                    if self.closed.is_set() and self.items.empty():
+                        break
                     try:
                         value = self.items.get(timeout=0.05)
                     except queue.Empty:
-                        if self.closed.is_set():
-                            break
                         continue
                     stream.write(value)
                     stream.flush()

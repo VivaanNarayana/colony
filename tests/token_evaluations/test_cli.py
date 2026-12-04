@@ -269,3 +269,16 @@ def test_script_entrypoint_runs_inventory_outside_checkout(tmp_path):
     assert value["native_evidence"] is False
     assert value["usage_complete"] is False
     assert value["native_logs"] == []
+
+
+def test_inventory_is_independent_of_target_citation_helpers(tmp_path):
+    # The collector can run alongside a target with an older compact wire format.
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    code = (
+        "import sys,types; sys.path.insert(0,sys.argv.pop(1)); "
+        "sys.modules['colony.compact']=types.ModuleType('colony.compact'); "
+        "from token_evaluation.cli import main; main()"
+    )
+    result = subprocess.run([sys.executable, "-I", "-c", code, str(scripts), "inventory", "--run", str(tmp_path)],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=30, check=True)
+    assert json.loads(result.stdout)["native_evidence"] is False

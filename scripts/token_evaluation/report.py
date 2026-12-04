@@ -27,7 +27,7 @@ from .quality import CONTRACT as QUALITY_CONTRACT
 from .read_contract import split_reads
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
-from .task_evidence import lookup_value, verified_reads
+from .task_evidence import lookup_value, single_copy_evidence, verified_reads
 from .tool_receipts import collect as collect_tool_receipts
 from .tool_receipts import digest as receipt_digest
 from .usage import native_usage
@@ -69,21 +69,6 @@ def extract_answer(events_path, policy):
     return {"text": text, "answer_sha256": hashlib.sha256(text.encode()).hexdigest(),
             "all_messages_sha256": hashlib.sha256("\n".join(messages).encode()).hexdigest(),
             "phase_guaranteed": bool(phases) and all(p is not None for p in phases)}
-
-
-def _single_copy_evidence(value, reads):
-    """Count a completed task response with one usable, source-bound representation."""
-    if (value.get("hit") is not True or value.get("status") != "validated"
-            or value.get("match_kind") != "evidence" or "current_repository_reads" in value):
-        return False
-    evidence, sources = value.get("evidence"), value.get("sources")
-    if not isinstance(evidence, list) or not isinstance(sources, list):
-        return False
-    return len(reads) == len(evidence) and bool(reads) and all(
-        isinstance(read["sha256"], str) and re.fullmatch("[0-9a-f]{64}", read["sha256"])
-        and type(read["start_line"]) is int and read["start_line"] > 0 and isinstance(read["content"], str)
-        for read in reads
-    ) and any(read["complete_file"] is True or read["content"].strip() for read in reads)
 
 
 def activity(events_path, adapter='ordinary'):
@@ -167,11 +152,10 @@ def activity(events_path, adapter='ordinary'):
                     and 'error' not in v for _, v in split_reads(item, value))
             if tool in {"ask", "research"}:
                 if tool == "research":
-                    normalized = lookup_value(value)
-                    counts["single_copy_evidence_hits"] += _single_copy_evidence(
-                        value, normalized.get("current_repository_reads", [])
-                    )
-                    value = normalized
+                    if (allowed and len(result["content"]) == 1 and not result.get("is_error")
+                            and result.get("structuredContent") is None and result.get("structured_content") is None):
+                        counts["single_copy_evidence_hits"] += single_copy_evidence(value)
+                    value = lookup_value(value)
                 counts["hits"] += value.get("hit") is True
                 counts["claimed_validated_hits"] += (value.get("hit") is True
                     and value.get("status") == "validated"

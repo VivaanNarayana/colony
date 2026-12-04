@@ -2,6 +2,7 @@
 
 import copy
 import re
+from collections import Counter
 
 PROFILE = "colony.mcp-compact/1"
 SAVED_ANSWER_PROVENANCE = (
@@ -70,6 +71,65 @@ def bound_lookup_spans(evidence, reads, sources, *, inert_legacy_tail=None):
             if item is None and not read and inert_legacy_tail is not None and index >= inert_legacy_tail:
                 continue
             yield _lookup_span(item, hashes, read=read)
+
+
+def merge_lookup_spans(spans):
+    """Keep citation order and merge compatible annotations on the same source bytes."""
+    unique = {}
+    complete = {}
+    for span in spans:
+        if "\r\n" in span["text"]:
+            span = {**span, "text": span["text"].replace("\r\n", "\n")}
+        if span.get("complete_file"):
+            ref, body = span["ref"], span["text"]
+            if complete.setdefault(ref, body) != body:
+                raise ValueError("Conflicting complete lookup evidence")
+        key = (span["ref"], span["line"], span["text"])
+        previous = unique.setdefault(key, {})
+        # The same bytes can be returned as both an excerpt and a verified full file.
+        if previous.get("complete_file") or span.get("complete_file"):
+            previous["complete_file"] = span["complete_file"] = True
+        if any(previous[k] != v for k, v in span.items() if k in previous):
+            raise ValueError("Conflicting lookup evidence metadata")
+        previous.update(span)
+    # Every span begins at column zero. A separator, a confirmed blank line
+    # or EOF proves a line's length. A clipped last line proves only a prefix.
+    counts = Counter(span["ref"] for span in unique.values())
+    full_lines = {}
+    known_lines = {}
+    for span in unique.values():
+        ref, start, text = span["ref"], span["line"], span["text"]
+        blank = span.get("trailing_blank_line") is True
+        if blank and not text.endswith("\n"):
+            raise ValueError("Invalid trailing blank lookup line")
+        if counts[ref] == 1 or span.get("complete_file"):
+            continue
+        lines = text.split("\n")
+        last = start + len(lines) - 1
+        if ref in complete:
+            if ref not in full_lines:
+                full_lines[ref] = complete[ref].split("\n")
+            if last > len(full_lines[ref]):
+                raise ValueError("Excerpt extends past complete lookup evidence")
+        for number, prefix in enumerate(lines, start):
+            ended = number < last or blank
+            if ref in full_lines:
+                actual = full_lines[ref][number - 1]
+                if not actual.startswith(prefix) or (ended and actual != prefix):
+                    raise ValueError("Excerpt conflicts with complete lookup evidence")
+                continue
+            key = (ref, number)
+            if key in known_lines:
+                other, other_ended = known_lines[key]
+                # Compare the shorter claim with the start of the longer one.
+                if len(other) > len(prefix):
+                    other, prefix = prefix, other
+                    other_ended, ended = ended, other_ended
+                if not prefix.startswith(other) or (other_ended and len(prefix) != len(other)):
+                    raise ValueError("Conflicting lookup evidence on the same source line")
+                ended = ended or other_ended
+            known_lines[key] = prefix, ended
+    return list(unique.values())
 
 
 def _bound_reads(reads, sources):

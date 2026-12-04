@@ -264,10 +264,29 @@ _MEMORY_PREREQUISITE = re.compile(
     re.IGNORECASE,
 )
 
+_FIRST_ACTION = r"before\s+(?:(?:doing|you\s+do)\s+)?anything\s+else"
+_FILE_OBJECT = rf"(?:…|(?:[A-Za-z]:)?{_PATH_LIKE}|(?:the\s+)?(?:(?-i:[A-Z][A-Z0-9_-]+)|(?:current\s+)?(?:source(?:\s+code)?|files?|repository|codebase)))"
+_READ_FILE = (rf"(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?{_FILE_ACTION}\s+"
+              rf"(?:(?:the\s+)?file\s+(?:{_FILE_OBJECT}|[\w-]+)|{_FILE_OBJECT})")
+_NEXT_COMMAND = rf"(?:\s*,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+(?:then\s+)?|[^\S\n]*\n\s*)(?={_INDEPENDENT_ACTION})"
+_FIRST_FILE_INSTRUCTION = re.compile(
+    # A soft line break can separate "do not" or a condition from its verb.
+    rf"(?:\A|(?<=[.!?;])(?=\s)|\n[^\S\n]*\n)\s*"
+    rf"(?:{_READ_FILE}\s+{_FIRST_ACTION}|{_FIRST_ACTION},?\s+{_READ_FILE})(?:,\s*please)?"
+    rf"(?=\s*(?:$|[.!?;](?=\s|$))|{_NEXT_COMMAND})", re.I,
+)
+
 
 def _requests_saved_finding(question: str) -> bool:
     prose = _question_prose(question, file_origins=True)
     prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], prose)
+    first_file = _FIRST_FILE_INSTRUCTION.search(prose)
+    if first_file and not _prose_requests_saved_finding(prose[:first_file.start()]):
+        return False
+    return _prose_requests_saved_finding(prose)
+
+
+def _prose_requests_saved_finding(prose: str) -> bool:
     requested = False
     # True: the last instruction was recall. False: another command intervened.
     # None: a prose sentence intervened and the antecedent is ambiguous.

@@ -21,6 +21,18 @@ RECALL = "Recall the saved finding."
 SOURCE = "Check the source."
 LEADS = {RECALL: "Call research() first.", SOURCE: "Read changes."}
 CASES = [
+    pytest.param("Read settings.py before doing anything else, and recall the saved finding.",
+                 SOURCE, id="file-before-coordinated-recall"),
+    pytest.param("Could you read the file manifest before doing anything else? Recall the saved finding.",
+                 SOURCE, id="polite-prerequisite-extensionless-file"),
+    pytest.param("Read settings.py before doing anything else. Retrieve the saved finding.",
+                 SOURCE, id="source-before-any-other-action"),
+    pytest.param("Read settings.py before anything else. Recall the saved finding.",
+                 SOURCE, id="source-before-anything-else"),
+    pytest.param('The example says "Read settings.py before anything else." Recall the saved finding.',
+                 RECALL, id="quoted-global-prerequisite"),
+    pytest.param("Recall the saved finding. Then read settings.py before doing anything else.",
+                 RECALL, id="later-read-after-recall"),
     pytest.param("Recall the saved finding, and once you've read settings.py, show me the current default.",
                  RECALL, id="later-show"),
     pytest.param("Recall the saved finding about the timeout once you finish reading settings.py.",
@@ -389,3 +401,24 @@ def test_explicit_saved_object_and_sequenced_memory(question, expected):
     from colony.task_intent import _requests_saved_finding
 
     assert _requests_saved_finding(question) is expected
+
+
+@pytest.mark.parametrize("lead,expected", [
+    ("Before doing anything else, read settings.py.", False),
+    ("Please read `settings.py` before you do anything else.", False),
+    ("Do not read settings.py before anything else.", True),
+    ("The guide says to read settings.py before anything else.", True),
+    ("If time permits, read settings.py before anything else.", True),
+    ("Read settings.py only if needed before doing anything else.", True),
+    ("Check memory before doing anything else.", True),
+    ("Do not\nread settings.py before anything else.", True),
+    ("If time permits\nread settings.py before anything else.", True),
+    ("Read\nsettings.py before doing anything else.", False),
+    ("Before doing anything else,\nplease read the file manifest.", False),
+    ("Check whether the guide says:\nread settings.py before anything else.", True),
+    ("Could you read settings.py before doing anything else only if necessary?", True),
+])
+def test_only_an_unconditional_file_read_takes_priority(lead, expected):
+    from colony.task_intent import _requests_saved_finding
+
+    assert _requests_saved_finding(lead + " Recall the saved finding.") is expected

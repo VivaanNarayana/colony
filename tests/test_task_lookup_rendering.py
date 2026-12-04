@@ -3,7 +3,8 @@ import copy
 import json
 import os
 import sys
-from contextlib import nullcontext
+import time
+from contextlib import contextmanager, nullcontext
 from functools import wraps
 from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import permutations
@@ -22,6 +23,7 @@ from test_git_context import git as fixture_git
 from test_integration import running_team as running_team
 from test_workflow import identity as identity
 
+from colony import git_context
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE
 from colony.models import ContextBudget, Trail
@@ -586,6 +588,73 @@ def _wire_read(span, source):
     }
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("first,second,valid", [
+    ({"line": 1, "text": "first\r\nSEC"}, {"line": 2, "text": "SECOND"}, True),
+    ({"line": 1, "text": "first\nSEC"}, {"line": 2, "text": "OTHER"}, False),
+    ({"line": 1, "text": "first\n"}, {"line": 1, "text": "firsts"}, False),
+    ({"line": 1, "text": "first\n"}, {"line": 2, "text": "SECOND"}, True),
+    ({"line": 1, "text": "first\n", "trailing_blank_line": True},
+     {"line": 1, "text": "first\nSECOND", "complete_file": True}, False),
+    ({"line": 1, "text": "first\n", "trailing_blank_line": True},
+     {"line": 2, "text": "SECOND"}, False),
+    ({"line": 1, "text": "first\n", "trailing_blank_line": True},
+     {"line": 1, "text": "first\n\nthird", "complete_file": True}, True),
+])
+def test_overlapping_mixed_lookup_citations(identity, monkeypatch, first, second, valid, reverse):
+    source = identity[2][0]
+    legacy, compact = (second, first) if reverse else (first, second)
+    read = _wire_read({"ref": source.ref, "complete_file": False, **compact}, source)
+    if "trailing_blank_line" in compact:
+        read["trailing_blank_line"] = compact["trailing_blank_line"]
+    raw = {"hit": True, "status": "validated", "match_kind": "evidence", "sources": [source.model_dump()],
+           "evidence": [{"ref": source.ref, **legacy}], "current_repository_reads": [read]}
+    result = task_lookup(identity, monkeypatch, raw)
+    assert result["hit"] is valid
+    if not valid:
+        assert result == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
+    elif first.get("trailing_blank_line"):
+        partial, = [span for span in result["evidence"] if not span.get("complete_file")]
+        assert partial["end_line"] == 2 and "trailing_blank_line" not in partial
+
+
+@contextmanager
+def publication_capture_diagnostics(monkeypatch):
+    original = git_context.capture
+    captures = []
+
+    def timed_capture(repo, repository_id):
+        started = time.monotonic()
+        result = original(repo, repository_id)
+        captures.append((result.state, round(1000 * (time.monotonic() - started))))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_context, "capture", timed_capture)
+        try:
+            yield
+        except ValueError as exc:
+            exc.add_note(f"Git captures during fixture publication (state, elapsed_ms): {captures}")
+            raise
+
+
+def test_fixture_reports_git_capture_transition_without_publishing(transport, monkeypatch):
+    client, repo, store, _ = transport
+    captures = iter([
+        git_context.GitContext(repository_id="project", state="git", branch="fixture", commit="a" * 40,
+                               dirty=False, detached=False),
+        git_context.GitContext(repository_id="project", state="unavailable"),
+    ])
+    monkeypatch.setattr(git_context, "capture", lambda repo, repository_id: next(captures))
+    with pytest.raises(ValueError, match="Git context changed before publication") as error, \
+            publication_capture_diagnostics(monkeypatch):
+        publish(client, repo, git=True, file_texts=["   \nFACT = 7"], content="Authored rule.")
+    note, = error.value.__notes__
+    assert note.index("'git'") < note.index("'unavailable'") and "elapsed_ms" in note
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM trails").fetchone()[0] == 0
+
+
 @pytest.mark.parametrize("shape", ["legacy", "reads", "mirrored"])
 @pytest.mark.parametrize("local,width,hit", [
     ("   \nFACT = 7", 1, False), (" \t", 1, False), (" \t", 2, True), ("", 0, True),
@@ -594,7 +663,8 @@ def test_saved_git_answer_requires_more_than_an_abbreviated_blank_prefix(
     transport, monkeypatch, shape, local, width, hit,
 ):
     client, repo, store, responses = transport
-    trail = publish(client, repo, git=True, file_texts=[local], content="Authored rule.")
+    with publication_capture_diagnostics(monkeypatch):
+        trail = publish(client, repo, git=True, file_texts=[local], content="Authored rule.")
     source, = trail.sources
     marker = {"ref": source.ref, "line": 1, "text": "?" * width, "complete_file": True}
     fields = {"evidence": [marker]} if shape == "legacy" else {"current_repository_reads": [_wire_read(marker, source)]}

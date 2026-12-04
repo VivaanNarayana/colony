@@ -120,6 +120,63 @@ def verified_reads(item, value, root, files, task, *, pages=None):
     return verified
 
 
+def single_copy_evidence(value):
+    """Recognize the delivered task wire without importing the target's renderer."""
+    if (value.get("hit") is not True or value.get("status") != "validated" or value.get("match_kind") != "evidence"
+            or any(key in value for key in ("content", "content_truncated", "current_repository_reads"))):
+        return False
+    sources, evidence = value.get("sources"), value.get("evidence")
+    if not isinstance(sources, list) or not isinstance(evidence, list) or not evidence:
+        return False
+    hashes = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            return False
+        ref, digest = source.get("ref"), source.get("content_hash")
+        if (not isinstance(ref, str) or not ref or not isinstance(digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", digest) or hashes.setdefault(ref, digest) != digest):
+            return False
+
+    seen, lines, whole_ends, last_cited = set(), {}, {}, {}
+    usable = False
+    for span in evidence:
+        # The renderer consumes upstream aliases and private blank-line annotations.
+        if not isinstance(span, dict) or span.keys() & {"path", "start_line", "content", "sha256", "trailing_blank_line"}:
+            return False
+        ref, start, text = span.get("ref"), span.get("line"), span.get("text")
+        whole = span.get("complete_file", False)
+        if (not isinstance(ref, str) or ref not in hashes or type(start) is not int or start < 1
+                or not isinstance(text, str) or type(whole) is not bool or (whole and start != 1)):
+            return False
+        text = text.replace("\r\n", "\n")
+        key = (ref, start, text)
+        if key in seen:
+            return False
+        seen.add(key)
+        parts = text.split("\n")
+        last = start + len(parts) - 1
+        last_cited[ref] = max(last_cited.get(ref, 0), last)
+        if whole and whole_ends.setdefault(ref, last) != last:
+            return False
+        clipped = text.endswith("\n") and not whole
+        end = span.get("end_line", last - int(clipped))
+        if type(end) is not int or not last - int(clipped) <= end <= last:
+            return False
+        for number, prefix in enumerate(parts, start):
+            # A separator encodes a proved line ending. An empty last prefix
+            # only proves a blank line if the displayed coordinate includes it.
+            if number < last or whole or (clipped and end == last):
+                prefix += "\n"
+            location = (ref, number)
+            prior = lines.get(location, "")
+            if prefix.startswith(prior):
+                lines[location] = prefix
+            elif not prior.startswith(prefix):
+                return False
+        usable = usable or whole or bool(text.strip())
+    return usable and all(last_cited[ref] == last for ref, last in whole_ends.items())
+
+
 def lookup_value(value):
     """Normalize legacy task lookup evidence without trusting saved answer text."""
     if 'current_repository_reads' in value or value.get('status') != 'validated':
