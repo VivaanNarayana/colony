@@ -11,8 +11,8 @@ from mcp.client.stdio import stdio_client
 from scripts.token_evaluation.runtime import environment
 
 
-def test_actual_research_mcp_blocks_validation_eof_and_hard_budget(evaluation_tmp_path):
-    root = evaluation_tmp_path / 'source'
+def test_actual_research_mcp_blocks_validation_eof_and_hard_budget(tmp_path):
+    root = tmp_path / 'source'
     root.mkdir()
     (root / 'a.py').write_bytes(b'one\ncommon\n')
     (root / 'b.py').write_bytes(b'common\n')
@@ -20,7 +20,7 @@ def test_actual_research_mcp_blocks_validation_eof_and_hard_budget(evaluation_tm
     script = Path(__file__).resolve().parents[2] / 'scripts/token_evaluation/research.py'
     parameters = StdioServerParameters(command=sys.executable,
         args=['-I', str(script), '--root', str(root), '--max-calls', '8', '--files', '["a.py","b.py"]'],
-        env=environment(evaluation_tmp_path))
+        env=environment(tmp_path))
 
     async def control():
         async with stdio_client(parameters) as (read, write), ClientSession(read, write) as session:
@@ -55,11 +55,11 @@ def test_actual_research_mcp_blocks_validation_eof_and_hard_budget(evaluation_tm
     asyncio.run(asyncio.wait_for(control(), timeout=30))
 
 
-def test_actual_unknown_and_malformed_calls_are_both_charged(evaluation_tmp_path):
+def test_actual_unknown_and_malformed_calls_are_both_charged(tmp_path):
     script = Path(__file__).resolve().parents[2] / 'scripts/token_evaluation/research.py'
     parameters = StdioServerParameters(command=sys.executable,
-        args=['-I', str(script), '--root', str(evaluation_tmp_path), '--max-calls', '2', '--files', '[]'],
-        env=environment(evaluation_tmp_path))
+        args=['-I', str(script), '--root', str(tmp_path), '--max-calls', '2', '--files', '[]'],
+        env=environment(tmp_path))
 
     async def control():
         async with stdio_client(parameters) as (read, write), ClientSession(read, write) as session:

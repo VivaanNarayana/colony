@@ -17,15 +17,15 @@ def team_fixture(tmp_path):
     return {"homes": homes, "run_dir": str(tmp_path), "workspace": str(tmp_path / "team"), "data": str(tmp_path / "data"), "server": "http://127.0.0.1:1", "serve_args": ["serve"]}
 
 
-def test_environment_strips_secrets_and_isolates_storage(evaluation_tmp_path, monkeypatch):
+def test_environment_strips_secrets_and_isolates_storage(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "secret")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
     monkeypatch.setenv("COLONY_EMBED_MODEL_DIR", "C:/pinned-readonly")
-    env = runtime.environment(evaluation_tmp_path)
+    env = runtime.environment(tmp_path)
     assert "OPENAI_API_KEY" not in env
     assert "AWS_SECRET_ACCESS_KEY" not in env
     assert env["COLONY_EMBED_MODEL_DIR"] == "C:/pinned-readonly"
-    assert Path(env["CODEX_HOME"]).is_relative_to(evaluation_tmp_path)
+    assert Path(env["CODEX_HOME"]).is_relative_to(tmp_path)
     assert env["HF_HUB_OFFLINE"] == "1"
 
 
@@ -102,9 +102,9 @@ def test_sqlite_inventory_is_readonly(tmp_path):
     assert runtime.trail_count(team) == 1
 
 
-def test_tokenizer_forwarding_falls_back_to_explicit_test_fixture(evaluation_tmp_path, monkeypatch):
+def test_tokenizer_forwarding_falls_back_to_explicit_test_fixture(tmp_path, monkeypatch):
     monkeypatch.delenv("COLONY_CONTEXT_TOKENIZER", raising=False)
     monkeypatch.setenv("COLONY_TEST_CONTEXT_TOKENIZER", "D:/pinned/tokenizer")
-    assert runtime.environment(evaluation_tmp_path)["COLONY_CONTEXT_TOKENIZER"] == "D:/pinned/tokenizer"
+    assert runtime.environment(tmp_path)["COLONY_CONTEXT_TOKENIZER"] == "D:/pinned/tokenizer"
     monkeypatch.setenv("COLONY_CONTEXT_TOKENIZER", "D:/explicit/tokenizer")
-    assert runtime.environment(evaluation_tmp_path)["COLONY_CONTEXT_TOKENIZER"] == "D:/explicit/tokenizer"
+    assert runtime.environment(tmp_path)["COLONY_CONTEXT_TOKENIZER"] == "D:/explicit/tokenizer"

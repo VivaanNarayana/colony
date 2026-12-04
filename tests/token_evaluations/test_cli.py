@@ -1,10 +1,8 @@
 """Provider-free command boundaries and blinded-review binding controls."""
 import hashlib
 import json
-import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,21 +53,8 @@ def packet(tmp_path):
     return tmp_path
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows evaluator storage policy")
-def test_bind_review_rejects_output_on_other_volume(tmp_path):
+def test_bind_review_without_exposing_arm_to_grader(tmp_path):
     root = packet(tmp_path)
-    base = tmp_path if tmp_path.drive.lower() != "d:" else Path.home()
-    if base.drive.lower() == "d:":
-        pytest.skip("Requires a writable non-D: test directory")
-    with tempfile.TemporaryDirectory(dir=base) as scratch:
-        output = Path(scratch) / "quality.json"
-        with pytest.raises(ValueError, match="must use D storage"):
-            cli.bind_quality(root, root / "review.json", output)
-        assert not output.exists()
-
-
-def test_bind_review_without_exposing_arm_to_grader(evaluation_tmp_path):
-    root = packet(evaluation_tmp_path)
     output = root / "quality.json"
     cli.bind_quality(root, root / "review.json", output)
     value = json.loads(output.read_text())
@@ -82,8 +67,8 @@ def test_bind_review_without_exposing_arm_to_grader(evaluation_tmp_path):
 
 
 @pytest.mark.parametrize("corruption", ["changed_answer", "missing_label", "unknown", "duplicate", "truthy"])
-def test_bind_rejects_corrupt_or_incomplete_review(evaluation_tmp_path, corruption):
-    root = packet(evaluation_tmp_path)
+def test_bind_rejects_corrupt_or_incomplete_review(tmp_path, corruption):
+    root = packet(tmp_path)
     review = json.loads((root / "review.json").read_text())
     if corruption == "changed_answer":
         answers = json.loads((root / "answers.json").read_text())
@@ -103,8 +88,8 @@ def test_bind_rejects_corrupt_or_incomplete_review(evaluation_tmp_path, corrupti
     assert not (root / "quality.json").exists()
 
 
-def test_quality_template_is_explicitly_ungraded_and_no_overwrite(evaluation_tmp_path):
-    root = packet(evaluation_tmp_path)
+def test_quality_template_is_explicitly_ungraded_and_no_overwrite(tmp_path):
+    root = packet(tmp_path)
     output = root / "quality.json"
     cli.quality_template(root, output)
     value = json.loads(output.read_text())
@@ -115,8 +100,8 @@ def test_quality_template_is_explicitly_ungraded_and_no_overwrite(evaluation_tmp
         cli.quality_template(root, output)
 
 
-def test_bind_rejects_changed_grading_source_or_oracle(evaluation_tmp_path):
-    root = packet(evaluation_tmp_path)
+def test_bind_rejects_changed_grading_source_or_oracle(tmp_path):
+    root = packet(tmp_path)
     answer = json.loads((root / "answers.json").read_text())[0]
     answer.update(current_sources=[{"path": "source.py", "sha256": hashlib.sha256(b"source").hexdigest(),
                                     "content": "source"}], snapshot="v1", oracle={})
@@ -136,8 +121,8 @@ def test_bind_rejects_changed_grading_source_or_oracle(evaluation_tmp_path):
 
 
 @pytest.mark.parametrize("change", ["instruction", "format", "version", "digest", "private_digest"])
-def test_bind_rejects_changed_reviewer_output_contract(evaluation_tmp_path, change):
-    root = packet(evaluation_tmp_path)
+def test_bind_rejects_changed_reviewer_output_contract(tmp_path, change):
+    root = packet(tmp_path)
     answers = json.loads((root / "answers.json").read_text())
     if change == "instruction":
         answers[0]["output_instruction"] = "No particular format required."
@@ -161,8 +146,8 @@ def test_bind_rejects_changed_reviewer_output_contract(evaluation_tmp_path, chan
 
 
 @pytest.mark.parametrize("identity", ["work-task-no_colony", "work-task-colony"])
-def test_complete_review_subject_with_explicit_empty_sources_binds_each_arm(evaluation_tmp_path, identity):
-    root = packet(evaluation_tmp_path)
+def test_complete_review_subject_with_explicit_empty_sources_binds_each_arm(tmp_path, identity):
+    root = packet(tmp_path)
     private = json.loads((root / "private-map.json").read_text())
     private[0]["id"] = identity
     write(root / "private-map.json", private)
@@ -180,8 +165,8 @@ def test_complete_review_subject_with_explicit_empty_sources_binds_each_arm(eval
     "missing_sources", "invalid_sources", "missing_sources_and_changed_oracle",
     "snapshot", "missing_snapshot", "oracle", "missing_oracle", "rubric", "missing_rubric",
 ])
-def test_independent_review_subject_cannot_change_or_drop_fields(evaluation_tmp_path, identity, mutation):
-    root = packet(evaluation_tmp_path)
+def test_independent_review_subject_cannot_change_or_drop_fields(tmp_path, identity, mutation):
+    root = packet(tmp_path)
     answer = json.loads((root / "answers.json").read_text())[0]
     private = json.loads((root / "private-map.json").read_text())
     private[0]["id"] = identity
@@ -222,14 +207,14 @@ def test_independent_review_subject_cannot_change_or_drop_fields(evaluation_tmp_
     assert not (root / "rejected-quality.json").exists()
 
 
-def test_template_freezes_prospective_output_and_complete_collector(evaluation_tmp_path, monkeypatch):
+def test_template_freezes_prospective_output_and_complete_collector(tmp_path, monkeypatch):
     catalog = Path(__file__).parent / "fixtures/catalog.json"
-    target, client = evaluation_tmp_path / "python.exe", evaluation_tmp_path / "codex.exe"
+    target, client = tmp_path / "python.exe", tmp_path / "codex.exe"
     target.touch()
     client.write_bytes(b"provider-free-metadata-client")
-    frozen = evaluation_tmp_path / "protocol.json"
+    frozen = tmp_path / "protocol.json"
     args = cli.parser().parse_args(["template", "--catalog", str(catalog),
-        "--adapter", "ordinary", "--target-python", str(target), "--target-repo", str(evaluation_tmp_path), "--revision", "main",
+        "--adapter", "ordinary", "--target-python", str(target), "--target-repo", str(tmp_path), "--revision", "main",
         "--client", str(client), "--model", "frozen", "--track", "controlled",
         "--format", "json", "--output", str(frozen), "--paired"])
     source = b"clean installed bytes"
@@ -256,12 +241,12 @@ def test_run_cannot_be_selected_without_explicit_native_opt_in():
         cli.parser().parse_args(["run", "--run", "dir", "--authorization", "auth", "--auth-home", "home"])
 
 
-def test_template_rejects_installed_revision_mismatch_before_client(evaluation_tmp_path, monkeypatch):
-    catalog = evaluation_tmp_path / "catalog.json"
+def test_template_rejects_installed_revision_mismatch_before_client(tmp_path, monkeypatch):
+    catalog = tmp_path / "catalog.json"
     write(catalog, {"workloads": []})
-    target = evaluation_tmp_path / "python.exe"
+    target = tmp_path / "python.exe"
     target.touch()
-    args = SimpleNamespace(catalog=catalog, target_python=target, target_repo=evaluation_tmp_path, revision="main")
+    args = SimpleNamespace(catalog=catalog, target_python=target, target_repo=tmp_path, revision="main")
     responses = iter([b"a" * 40 + b"\n", b"src/colony/__init__.py\n", b"clean git bytes"])
     monkeypatch.setattr(cli, "_git", lambda *a: next(responses))
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout='{"colony/__init__.py":"different"}'))

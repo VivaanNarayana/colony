@@ -13,11 +13,11 @@ from mcp.client.stdio import stdio_client
 from scripts.token_evaluation.runtime import environment
 
 
-def parameters(root, evaluation_tmp_path):
+def parameters(root, tmp_path):
     script = Path(__file__).resolve().parents[2] / 'scripts/token_evaluation/research.py'
     return StdioServerParameters(command=sys.executable,
         args=['-I', str(script), '--root', str(root), '--max-calls', '6',
-              '--files', '["alpha.py","notes.txt"]'], env=environment(evaluation_tmp_path))
+              '--files', '["alpha.py","notes.txt"]'], env=environment(tmp_path))
 
 
 def text_only(result):

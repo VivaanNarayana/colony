@@ -123,17 +123,12 @@ class _UnbudgetedHints:
         )
 
 
-def _occupied_end(start, text):
-    """A terminating newline occupies its own line, up to the next line's start."""
-    return start + text.count("\n") - text.endswith("\n")
-
-
 def _overlaps(occupied, ref, start, end):
     return any(r == ref and start <= last and end >= first for r, first, last in occupied)
 
 
-def _verified_hint_text(repo, source, starts, whole_file_limit, options):
-    # Keep one character of lookahead to distinguish a clipped separator from a blank line.
+def _verified_hint_text(repo, source, starts, whole_file_limit, explicit_bounds, options):
+    # Read a source once and retain only text that could be delivered.
     lines = _source_lines(repo, source, **options)
     if lines is None:
         return None
@@ -141,18 +136,20 @@ def _verified_hint_text(repo, source, starts, whole_file_limit, options):
     tails, offset = {}, 0
     for number, line in enumerate(lines, 1):
         if number in starts:
-            tails[number] = file_text[offset : offset + _MAX_EXCERPT_CHARS + 1]
+            tails[number] = file_text[offset : offset + _MAX_EXCERPT_CHARS]
             if len(tails) == len(starts):
                 break
         offset += len(line) + 1
     whole = file_text if whole_file_limit is not None and len(file_text) <= whole_file_limit else None
-    return whole, tails, len(file_text)
+    excerpts = (tails[line][:length] for line, length in explicit_bounds if line in tails)
+    shortest = min((len(text) for text in excerpts if text.strip()), default=None)
+    return whole, tails, shortest, len(file_text)
 
 
 def _fitting_read(hint, verified, budget):
     if verified is None:
         return None
-    whole, tails, file_length = verified
+    whole, tails, shortest, file_length = verified
     if hint.line not in tails:
         # A verified zero-byte file has no line to slice. Only its marker can cite it.
         if file_length == 0 and hint.kind != "excerpt":
@@ -166,34 +163,23 @@ def _fitting_read(hint, verified, budget):
         return 1, whole, True
     if hint.kind == "whole" or len(excerpt) > budget:
         return None
-    if hint.kind == "prefix" and not excerpt.strip():
-        # Only reaching the verified EOF makes a whitespace-only marker usable.
-        if len(excerpt) == file_length:
+    if hint.kind == "prefix":
+        if shortest is not None and shortest <= budget:
+            return None
+        # The local slice must reach EOF. A blank tail cut at the excerpt limit
+        # looks identical to a whole blank file until compared with its full length.
+        if len(excerpt) == file_length and not excerpt.strip():
             return 1, excerpt, True
-        return None
+        if not hint.length:
+            return None
     return hint.line, excerpt, False
 
 
-def _has_available_excerpt(excerpts, verified, budget, used, occupied):
-    for hint in excerpts:
-        if hint.slot in used:
-            continue
-        read = _fitting_read(hint, verified, budget)
-        if read is not None:
-            start, text, _ = read
-            if text.strip() and not _overlaps(occupied, hint.slot[0], start, _occupied_end(start, text)):
-                return True
-    return False
-
-
-def _unbudgeted_reads(repo, by_ref, hints, options, whole_files, recall_bounds):
+def _unbudgeted_reads(repo, by_ref, hints, options, whole_files):
     candidates = hints.candidates(whole_files)
-    starts, explicit = {}, {}
+    starts = {}
     for hint in candidates:
-        ref = hint.slot[0]
-        starts.setdefault(ref, set()).add(hint.line)
-        if whole_files and hint.kind == "excerpt":
-            explicit.setdefault(ref, []).append(hint)
+        starts.setdefault(hint.slot[0], set()).add(hint.line)
 
     verified, used, occupied, selected = {}, set(), [], []
     complete_refs = set()
@@ -202,30 +188,25 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files, recall_bounds):
     # delivery slots. A blank may fill a spare slot after all usable reads.
     for _ in range(limit):
         first_blank = None
-        defer_prefix = {}
         for hint in candidates:
             ref = hint.slot[0]
             if hint.slot in used or ref in complete_refs:
+                continue
+            if whole_files and hint.kind == "prefix" and any(r == ref for r, _, _ in occupied):
                 continue
             if ref not in verified:
                 marked = whole_files and ref in hints.marker_positions
                 verified[ref] = _verified_hint_text(
                     repo, by_ref[ref], starts[ref], min(16000, budget) if marked else None,
-                    options,
+                    hints.excerpts.get(ref, ()) if marked else (), options,
                 )
             read = _fitting_read(hint, verified[ref], budget)
             if read is None:
                 continue
             start, text, complete = read
-            end = _occupied_end(start, text)
+            end = start + text.count("\n")
             if _overlaps(occupied, ref, start, end):
                 continue
-            if whole_files and hint.kind == "prefix":
-                if ref not in defer_prefix:
-                    defer_prefix[ref] = _has_available_excerpt(explicit.get(ref, ()), verified[ref],
-                                                               budget, used, occupied)
-                if defer_prefix[ref]:
-                    continue
             if text.strip() or (whole_files and complete):
                 break
             if first_blank is None or (complete and not first_blank[-1]):
@@ -241,17 +222,6 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files, recall_bounds):
         if not whole_files and hint.kind == "excerpt" and not any(r == ref for r, _, _ in occupied):
             position = min(position, hints.marker_positions.get(ref, position))
         read = {"ref": ref, "line": start, "text": text, "complete_file": complete}
-        if recall_bounds:
-            read["end_line"] = end
-            if text.endswith("\n"):
-                if complete:
-                    read["end_line"] += 1
-                else:
-                    _, tails, _ = verified[ref]
-                    following = tails[start][len(text) : len(text) + 1]
-                    if following in ("", "\n"):
-                        read["end_line"] += 1
-                        read["trailing_blank_line"] = True
         selected.append(((not whole_files and hint.kind == "prefix", position), read))
         occupied.append((ref, start, end))
         used.add(hint.slot)
@@ -263,12 +233,12 @@ def _unbudgeted_reads(repo, by_ref, hints, options, whole_files, recall_bounds):
 
 def _local_reads(
     repo, sources, remote_evidence, whole_files, *, adaptive=False,
-    compact_bundle=False, path_allowed=None, recall_bounds=False,
+    compact_bundle=False, path_allowed=None,
 ):
     by_ref = {source.ref: source for source in sources}
     options = {"path_allowed": path_allowed} if path_allowed is not None else {}
     if isinstance(remote_evidence, _UnbudgetedHints):
-        return _unbudgeted_reads(repo, by_ref, remote_evidence, options, whole_files, recall_bounds)
+        return _unbudgeted_reads(repo, by_ref, remote_evidence, options, whole_files)
     hints = remote_evidence if isinstance(remote_evidence, list) else []
     selected, occupied, budget = [], [], 24000 if whole_files else 4800
     # Compact adaptive responses can require all eight bounded source cores.
@@ -332,7 +302,6 @@ def verify_lookup(
     whole_files=False,
     context_budget: ContextBudget | None = None,
     path_allowed=None,
-    recall_bounds=False,
 ):
     """A server's checkout or receipt alone cannot certify the caller's working tree."""
     if not isinstance(result, dict):
@@ -382,8 +351,6 @@ def verify_lookup(
             sources,
             hints,
             whole_files or compact,
-            **({"recall_bounds": True} if recall_bounds and reason == "matched"
-               and result.get("match_kind") == "answer" and context_budget is None else {}),
             **({"compact_bundle": True} if compact else {}),
             **({"adaptive": True} if context_budget is not None else {}),
             **({"path_allowed": path_allowed} if path_allowed is not None else {}),
@@ -393,11 +360,6 @@ def verify_lookup(
         ):
             # Every advertised adaptive core is required; a partial saved-answer
             # hit must not survive one failed local span or source check.
-            raise ValueError()
-        if (context_budget is None and result.get("match_kind") != "evidence"
-                and not any(item["complete_file"] or item["text"].strip() for item in evidence)):
-            # A second wire representation of a blank prefix may be an explicit
-            # partial excerpt. It cannot by itself release a saved Git answer.
             raise ValueError()
         if not evidence or capture(repo, context.repository_id) != context:
             raise ValueError()

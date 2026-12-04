@@ -17,7 +17,7 @@ def put(path, value):
 
 
 @pytest.fixture
-def run(evaluation_tmp_path):
+def run(tmp_path):
     task = {"id": "trace", "phase": "learn", "expected_use": "optional",
             "question": "Fixture question",
             "oracle": {"facts": {"timeout": 1500},
@@ -29,7 +29,7 @@ def run(evaluation_tmp_path):
                 "track": "natural", "quality_review": review_policy(), "output": {"contract": OUTPUT_CONTRACT,
                 "format": "free_text", "answer_policy": "last_agent_message"},
                 "workloads": [{"id": "gateway", "snapshots": [], "tasks": [task]}]}
-    put(evaluation_tmp_path / "run.json", {"contract": "colony.token-evaluation-run/1",
+    put(tmp_path / "run.json", {"contract": "colony.token-evaluation-run/1",
                                "protocol": protocol, "protocol_sha256": digest(protocol),
                                "files": {}, "fidelity": {"native_evidence": False}})
     rows = []
@@ -39,21 +39,21 @@ def run(evaluation_tmp_path):
                   {"type": "item.completed", "item": {"type": "agent_message", "text": "1500"}},
                   {"type": "turn.completed", "usage": {"input_tokens": 100,
                    "cached_input_tokens": 40, "output_tokens": 20}}]
-        path = evaluation_tmp_path / "logs" / f"{identity}.events.jsonl"
+        path = tmp_path / "logs" / f"{identity}.events.jsonl"
         path.parent.mkdir(exist_ok=True)
         path.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
         row = {"id": identity, "arm": arm, "workload": "gateway", "task": "trace",
                "state": "completed", "seconds": 1, "events": path.name,
                "events_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-        put(evaluation_tmp_path / "control" / f"{identity}-invocation.json", row)
+        put(tmp_path / "control" / f"{identity}-invocation.json", row)
         rows.append(row)
-    (evaluation_tmp_path / "control" / "attempts.jsonl").write_text("\n".join(map(json.dumps, rows)))
-    masked = mask(evaluation_tmp_path, evaluation_tmp_path / "masked")
-    labels = json.loads((evaluation_tmp_path / "masked" / "private-map.json").read_text())
+    (tmp_path / "control" / "attempts.jsonl").write_text("\n".join(map(json.dumps, rows)))
+    masked = mask(tmp_path, tmp_path / "masked")
+    labels = json.loads((tmp_path / "masked" / "private-map.json").read_text())
     quality = {"contract": "colony.agent-quality/2",
                "protocol_sha256": digest(protocol), "policy": review_policy(), "labels": labels, "reviews": []}
-    put(evaluation_tmp_path / "quality.json", quality)
-    return evaluation_tmp_path, quality, masked
+    put(tmp_path / "quality.json", quality)
+    return tmp_path, quality, masked
 
 
 def test_mask_and_cached_accounting_no_adoption(run):

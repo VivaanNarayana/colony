@@ -18,8 +18,8 @@ def local_o200k_tokenizer(monkeypatch):
 
 
 @pytest.fixture(scope="session")
-def evaluator(evaluation_tmp_root):
-    root = evaluation_tmp_root / "pr15-overlay-export"
+def evaluator(tmp_path_factory):
+    root = tmp_path_factory.mktemp("pr15-overlay") / "export"
     receipt = prepare(root)
     with isolated_evaluator(root, receipt) as historical:
         yield historical

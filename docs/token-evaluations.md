@@ -94,8 +94,7 @@ original pinned collector. They are not migrated or relabeled. Regression tests
 use synthetic events and local MCP calls, never worker/reviewer model sessions.
 Run `tests/token_evaluations/test_batch_adapter_integration.py` against both the
 legacy target and a batch-capable installed target (or a read-only source export
-on `PYTHONPATH`). The default run requires batch support. Add `--legacy-batch-target`
-when testing a single-read target to check its schema and skip batch-only cases.
+on `PYTHONPATH`); skips on a legacy target do not validate the batch transport.
 
 ## Task-adapter coverage in prospective runs
 

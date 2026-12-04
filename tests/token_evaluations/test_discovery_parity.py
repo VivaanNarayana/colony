@@ -13,7 +13,7 @@ from colony.security import issue
 from scripts.token_evaluation.runtime import environment
 
 
-def test_task_and_no_colony_discovery_have_identical_contract_and_accounting(identity, tmp_path, evaluation_tmp_path):
+def test_task_and_no_colony_discovery_have_identical_contract_and_accounting(identity, tmp_path):
     client, repo, _ = identity
     grant = client.keyfile.grant.model_copy(update={
         'scopes': [Scope(namespace='bench', pull=True, push=True)]})
@@ -29,7 +29,7 @@ def test_task_and_no_colony_discovery_have_identical_contract_and_accounting(ide
                  '--repo', str(repo), '--question', 'Explain the source'] if task else
                 ['-I', str(scripts / 'research.py'), '--root', str(repo)])
         args += ['--max-calls', '6', '--files', '["alpha.py", "notes.txt"]']
-        params = StdioServerParameters(command=sys.executable, args=args, env=environment(evaluation_tmp_path))
+        params = StdioServerParameters(command=sys.executable, args=args, env=environment(tmp_path))
         async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
             await session.initialize()
             tools = {t.name: t.model_dump() for t in (await session.list_tools()).tools

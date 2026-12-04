@@ -21,14 +21,14 @@ def test_pinned_export_is_complete_and_contains_no_application(evaluator):
     assert not (evaluator.root / ".git").exists()
 
 
-def test_export_refuses_existing_and_repository_outputs(evaluation_tmp_path):
-    existing = evaluation_tmp_path / "existing"
+def test_export_refuses_existing_and_repository_outputs(tmp_path):
+    existing = tmp_path / "existing"
     existing.mkdir()
     marker = existing / "preserve.txt"
     marker.write_text("retained", encoding="utf-8")
     with pytest.raises(ValueError, match="new and outside"):
         pr15_evaluation.prepare(existing)
-    repository = evaluation_tmp_path / "repository"
+    repository = tmp_path / "repository"
     repository.mkdir()
     forbidden = repository / "forbidden-export"
     with pytest.raises(ValueError, match="new and outside"):
@@ -37,13 +37,13 @@ def test_export_refuses_existing_and_repository_outputs(evaluation_tmp_path):
     assert marker.read_text(encoding="utf-8") == "retained"
 
 
-def test_changed_patch_rejected_before_export(evaluation_tmp_path, monkeypatch):
-    overlay = evaluation_tmp_path / "overlay"
+def test_changed_patch_rejected_before_export(tmp_path, monkeypatch):
+    overlay = tmp_path / "overlay"
     shutil.copytree(pr15_evaluation.OVERLAY, overlay)
     with (overlay / "correction.patch").open("ab") as stream:
         stream.write(b"corruption")
     monkeypatch.setattr(pr15_evaluation, "OVERLAY", overlay)
-    output = evaluation_tmp_path / "export"
+    output = tmp_path / "export"
     with pytest.raises(ValueError, match="manifest/patch"):
         pr15_evaluation.prepare(output)
     assert not output.exists()

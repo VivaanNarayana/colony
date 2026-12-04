@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic_core import to_json
 
 from colony.models import Source
-from colony.recall import MAX_RECALL_BYTES, flat_module_available, suggested_path
+from colony.recall import MAX_RECALL_BYTES, suggested_path
 from colony.retrieval import fused_score, keyword_coverage, rank
 from colony.security import PATTERNS
 from colony.validation import repo_file
@@ -456,7 +456,6 @@ def excerpts(
     compact_bundle: bool = False,
     expand_first_file: bool = False,
     complete_recall: bool = False,
-    recall_bounds: bool = False,
 ) -> list[dict]:
     unique = {s.ref: s for s in sources}
     if (
@@ -559,17 +558,9 @@ def excerpts(
             text = "\n".join(cache[ref][line - 1 : line + 31])
         text = text[:limit]
         end = start + text.count("\n")
-        # Only a source line actually known to be empty can be cited after the
-        # final separator. A character cap can stop just before a nonempty line.
-        item = {"ref": ref, "line": start, "text": text, "complete_file": False}
-        if (complete_recall or recall_bounds) and text.endswith("\n"):
-            if cache[ref][end - 1]:
-                end -= 1
-            else:
-                item["trailing_blank_line"] = True
         if any(r == ref and start <= b and end >= a for r, a, b in occupied):
             continue
-        selected.append(item)
+        selected.append({"ref": ref, "line": start, "text": text, "complete_file": False})
         occupied.append((ref, start, end))
         budget -= len(text)
     if adaptive and len(selected) == 2 and selected[0]["ref"] == selected[1]["ref"]:
@@ -608,12 +599,11 @@ def excerpts(
             span = {"ref": path, "line": 1, "text": text, "complete_file": True}
             # Count the list separator and the end coordinate added at task delivery.
             size = 1 + len(to_json({**span, "end_line": 1 + text.count("\n")}))
-            if len(text) <= budget and size <= MAX_RECALL_BYTES and flat_module_available(root, path):
+            if len(text) <= budget and size <= MAX_RECALL_BYTES:
                 # Compare the final displayed excerpt, after windowing and clipping.
                 for ranked in selected:
                     ranked["complete_file"] = (
                         ranked["line"] == 1 and ranked["text"] == small_files.get(ranked["ref"])
                     )
-                span["recall_attachment"] = True
                 selected.append(span)
     return selected

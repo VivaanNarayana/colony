@@ -6,13 +6,13 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
 import time
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from test_git_context import git as fixture_git
 
 from colony import context, git_client, mcp, store
 from colony.client import Client
@@ -69,10 +69,9 @@ def publish(client, repo, count=3, *, ending="\n", content="Finding. " * 200, gi
     trail = Trail(id="a" * 32, namespace="team", question="Explain the configured values",
                   content=content, sources=sources)
     if git:
-        fixture_git(repo, "init", "-b", "fixture")
-        fixture_git(repo, "config", "core.autocrlf", "false")
-        fixture_git(repo, "add", "--", ".")
-        fixture_git(repo, "commit", "-m", "fixture")
+        for args in [["init", "-b", "fixture"], ["config", "core.autocrlf", "false"],
+                     ["add", "--", "."], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"]]:
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
     options = {"repo": repo, "repository_id": "project"} if git else {}
     result = client.push(trail, **options)
     assert result["stored"]
@@ -212,7 +211,7 @@ def test_compact_git_rereads_all_sources_and_withholds_mismatched_saved_answer(t
     assert len(responses[-1]["current_repository_reads"]) == 3
     origin = git_client.capture(repo, "project")
     # A different current branch must get source evidence, not the saved answer.
-    fixture_git(repo, "checkout", "-b", "other")
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "other"], check=True, capture_output=True)
     mismatched = ask_mcp(client, repo, ContextBudget(max_tokens=4096), git=True)
     assert mismatched["hit"] and mismatched["match_kind"] == "evidence"
     assert "content" not in mismatched and mismatched["git"]["compatibility"] != "matched"
