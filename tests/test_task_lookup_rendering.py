@@ -821,11 +821,14 @@ def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
     ]
     assert ("Answer from sufficient excerpts." in hit["provenance"]) is (case == "matching")
     assert "recall_attachment" not in hit
-    if case.startswith("selector-"):
+    if case in {"selector-changed", "selector-oversized"}:
         assert hit["suggested_read"] == {"path": "caller.py"}
         assert "Recheck the local selecting file with suggested_read." in hit["provenance"]
     else:
         assert "suggested_read" not in hit
+    if case == "selector-missing":
+        assert "The local selecting file could not be verified." in hit["provenance"]
+        assert "Recheck implementation selection using authorized local sources." in hit["provenance"]
     if case == "missing":
         assert not local_checks and direct.isError
     else:

@@ -2,13 +2,14 @@
 
 import ast
 import hashlib
+import os
 import stat
 from importlib.machinery import EXTENSION_SUFFIXES, BuiltinImporter, FrozenImporter, all_suffixes
 from typing import NamedTuple
 
 from pydantic_core import to_json
 
-from colony.validation import repo_contents
+from colony.validation import repo_contents, repo_file
 
 RECALL_PREFERENCE = "colony-recall-dependency"
 RECALL_BOUNDS_PREFERENCE = "colony-recall-bounds"
@@ -119,13 +120,7 @@ def flat_module_available(root, path, path_allowed=None):
         return False
 
 
-def recall_source_matches(
-    root, path, content_hash, path_allowed=None, *, attachment_allowed=None, max_bytes=MAX_RECALL_BYTES,
-):
-    """Match a bounded read of exactly one authorized caller source."""
-    if root is None:
-        return False
-
+def _recall_path_policy(path, path_allowed, attachment_allowed):
     def source_only(ref):
         return (
             ref == path
@@ -133,8 +128,18 @@ def recall_source_matches(
             and (attachment_allowed is None or attachment_allowed(ref) is True)
         )
 
+    return source_only
+
+
+def recall_source_matches(
+    root, path, content_hash, path_allowed=None, *, attachment_allowed=None, max_bytes=MAX_RECALL_BYTES,
+):
+    """Match a bounded read of exactly one authorized caller source."""
+    if root is None:
+        return False
     try:
-        _, data = repo_contents(root, path, path_allowed=source_only, max_bytes=max_bytes)
+        allowed = _recall_path_policy(path, path_allowed, attachment_allowed)
+        _, data = repo_contents(root, path, path_allowed=allowed, max_bytes=max_bytes)
     except (OSError, ValueError):
         return False
     return hashlib.sha256(data).hexdigest() == content_hash
@@ -146,17 +151,15 @@ def recall_read_hint(path):
 
 
 def selector_recheck_allowed(root, ref, path_allowed=None, *, attachment_allowed=None):
-    """Allow a hint for a named local path, including a presently missing file."""
+    """Suggest only an existing source admitted by the caller's path policy."""
     if root is None:
         return False
     try:
-        return (
-            (path_allowed is None or path_allowed(ref) is True)
-            and (attachment_allowed is None or attachment_allowed(ref) is True)
-            and (root / ref).resolve().relative_to(root.resolve()).as_posix() == ref
-        )
-    except Exception:
+        allowed = _recall_path_policy(ref, path_allowed, attachment_allowed)
+        path = repo_file(root, ref, path_allowed=allowed)
+    except (OSError, ValueError):
         return False
+    return os.access(path, os.R_OK)
 
 
 def suggested_dependency(evidence, refs, validated):
