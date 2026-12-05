@@ -1,5 +1,27 @@
 # Memory-use token evaluations
 
+## Charged startup filenames in prospective collection (version /20)
+
+For a task-adapter comparison, add `--startup-file-list` to `template` to enable
+the candidate's startup list. Main and No-Colony use the same frozen collector
+with their existing startup behavior. The fixture adapter supplies the exact list
+of frozen snapshot paths and reserves one unit on the existing research ledger
+when the product runtime admits a listing. A withheld or interrupted delivery
+after admission still spends that unit.
+
+The attempt journal binds the startup receipt to its frozen scope and includes
+the hash of the initialization response forwarded through the native stdio
+bridge. Completed candidate sessions require a matched initialization record,
+even when there were no worker tool calls. `transport_forwarded` describes the
+MCP bridge boundary. A model-bound input capture is needed to verify what the
+host included in the first inference.
+
+`startup_research_units` contributes to `research_calls` and `research_admitted`.
+`physical_mcp_calls` and `research_tool_calls` count worker tool activity, and
+`first_mcp_action` identifies the first approved physical call observed. Startup
+filenames and receipts stay outside the source evidence and the blinded review
+packet. Version `/19` and earlier runs retain their original pinned collectors.
+
 ## Publication and lookup reasons in prospective reviews (version /19)
 
 Offline review receipts preserve recognized reason codes for each tool. Reviewers

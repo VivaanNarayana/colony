@@ -1,11 +1,13 @@
 """Opt-in transparent stdio observer. Metadata only; never a model or completion hook."""
 import argparse
+import hashlib
 import json
 import queue
 import subprocess
 import sys
 import threading
 from contextlib import closing, suppress
+from pathlib import Path
 
 EVENT_LIMIT = 256
 
@@ -115,7 +117,11 @@ class Trace:
                 result = msg.get('result', {})
                 if not isinstance(result, dict):
                     raise ValueError()
-                if operation == 'tools/list':
+                if operation == 'initialize' and 'error' not in msg:
+                    instructions = result.get('instructions')
+                    if isinstance(instructions, str):
+                        return hashlib.sha256(instructions.encode('utf-8')).hexdigest()
+                elif operation == 'tools/list':
                     names = {t.get('name') for t in result.get('tools', []) if isinstance(t, dict)
                              and isinstance(t.get('name'), str)}
                     present = 'publish' in names
@@ -171,7 +177,7 @@ class Trace:
                        'abstention_reason': 'unobserved'}, final=True)
 
 
-def relay(command, output, eligible):
+def relay(command, output, eligible, startup_output=None):
     stream = MetadataSink(output)
     trace = Trace(stream, eligible)
     try:
@@ -198,9 +204,14 @@ def relay(command, output, eligible):
         for line in iter(process.stdout.readline, b''):
             # Record the notification generation before the host can react to it.
             # Observation only enqueues metadata; it never performs filesystem I/O.
-            trace.observe('response', line)
+            instructions_hash = trace.observe('response', line)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
+            if startup_output is not None and instructions_hash is not None:
+                attempt_id = Path(startup_output).name.removesuffix('.startup.wire.json')
+                with open(startup_output, 'x', encoding='utf-8') as startup_stream:
+                    json.dump({'attempt_id': attempt_id, 'instructions_sha256': instructions_hash}, startup_stream)
+                startup_output = None
         return process.wait()
     finally:
         if process.poll() is None:
@@ -218,9 +229,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
     parser.add_argument('--eligible', action='store_true', help='Trusted host eligibility, never source intent')
+    parser.add_argument('--startup-output', help='Record the first initialize instructions relayed to the host')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
         parser.error('A child MCP command is required')
-    raise SystemExit(relay(command, args.output, args.eligible))
+    raise SystemExit(relay(command, args.output, args.eligible, args.startup_output))

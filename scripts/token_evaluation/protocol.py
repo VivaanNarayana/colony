@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/19"
+CONTRACT = "colony.token-evaluation/20"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -162,6 +162,12 @@ def _validate_manifest(manifest):
     require(manifest.get("track") in {"natural", "controlled"}, "Unknown evaluation track")
     for key in ("target", "client", "limits", "research", "output"):
         require(isinstance(manifest.get(key), dict), "Missing " + key)
+    if "startup_file_list" in manifest["target"]:
+        require(manifest["target"]["startup_file_list"] is True
+                and manifest["target"].get("adapter") == "task",
+                "Startup file list is an opt-in for the candidate task adapter")
+    require("startup_file_list" not in manifest.get("main_target", {}),
+            "Startup file list is candidate-only")
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")

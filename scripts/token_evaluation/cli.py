@@ -77,6 +77,8 @@ def template(args):
     target = _target(args.target_python, args.target_repo, args.revision,
                      getattr(args, "mcp_arg", []), getattr(args, "setup_arg", []), getattr(args, "server_arg", []))
     target['adapter'] = args.adapter
+    if getattr(args, 'startup_file_list', False):
+        target['startup_file_list'] = True
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
         if any(main_flags):
@@ -197,6 +199,8 @@ def parser():
     command.add_argument("--paired", action="store_true", help="Explicit two-arm diagnostic; default is candidate/main/one No-Colony")
     command.add_argument('--adapter', choices=('ordinary', 'task'), required=True)
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))
+    command.add_argument('--startup-file-list', action='store_true',
+                         help='Enable charged startup filenames only on the candidate task adapter')
     command.add_argument('--host-discovery', help='Retained native-client tool-refresh trace; required by task-mode launch preflight')
     for flag in ("main-target-python", "main-target-repo", "main-revision"):
         command.add_argument("--" + flag)

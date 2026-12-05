@@ -11,6 +11,7 @@ import re
 import secrets
 from pathlib import Path
 
+from . import startup
 from .adapters import allowed_tool, research_call, research_units
 from .evidence import _objects, _research, evaluate_mechanisms, verify_current_reads
 from .output import instruction
@@ -71,13 +72,16 @@ def extract_answer(events_path, policy):
             "phase_guaranteed": bool(phases) and all(p is not None for p in phases)}
 
 
-def activity(events_path, adapter='ordinary'):
+def activity(events_path, adapter='ordinary', *, startup_observation=None, maximum=None):
     """Observe exact completed MCP calls and every JSON content block; never infer reuse."""
     counts = dict.fromkeys(("colony_calls", "research_calls", "hits", "misses", "stored",
                             "claimed_current_reads", "stale", "miss_or_research_advice", "claimed_validated_hits", "safe_refusals", "claimed_evidence_hits", "cache_misses", "unapproved_calls",
                             "task_adapter_calls", "task_read_attempts", "task_publish_attempts", "task_reference_results",
                             "research_admitted", "research_denied", "research_succeeded", "research_failed",
-                            "research_receipt_calls", "research_unresolved_units"), 0)
+                            "research_receipt_calls", "research_unresolved_units", "startup_research_units",
+                            "physical_mcp_calls", "research_tool_calls"), 0)
+    counts['first_mcp_action'] = None
+    reservations = []
     seen, completed, charged = {}, set(), {}
     for number, line in enumerate(Path(events_path).read_text(encoding="utf-8").splitlines()):
         event = json.loads(line)
@@ -104,6 +108,10 @@ def activity(events_path, adapter='ordinary'):
         colony = server == "colony"
         allowed = allowed_tool(server, tool, adapter)
         if first:
+            counts['physical_mcp_calls'] += 1
+            counts['research_tool_calls'] += research_call(server, tool)
+            if allowed and counts['first_mcp_action'] is None:
+                counts['first_mcp_action'] = server + '.' + tool
             counts["unapproved_calls"] += not allowed
             counts["colony_calls"] += colony
             counts['task_adapter_calls'] += colony and tool in {'read', 'research', 'publish'}
@@ -128,6 +136,7 @@ def activity(events_path, adapter='ordinary'):
             if (len(budgets) == 1 and budgets[0]['admitted'] + budgets[0]['denied'] == charged[identity]
                     and (not failed or budgets[0]['succeeded'] == 0)):
                 budget = budgets[0]
+                reservations.append(budget)
                 counts['research_receipt_calls'] += 1
                 for key in ('admitted', 'denied', 'succeeded'):
                     counts['research_' + key] += budget[key]
@@ -170,6 +179,22 @@ def activity(events_path, adapter='ordinary'):
             if tool in {"push", "publish"}:
                 counts["stored"] += value.get("stored") is True
     counts['research_unresolved_units'] = counts['research_calls'] - counts['research_admitted'] - counts['research_denied']
+    if startup_observation and startup_observation['status'] != 'disabled':
+        units = startup_observation['charged_units']
+        counts['startup_research_units'] = units
+        counts['research_calls'] += units
+        counts['research_admitted'] += units
+        counts['research_succeeded'] += startup_observation['transport_forwarded']
+        counts['research_failed'] += units - startup_observation['transport_forwarded']
+        if maximum is not None:
+            remaining = maximum - units
+            for receipt in sorted(reservations, key=lambda value: (value['remaining'], value['admitted']), reverse=True):
+                remaining -= receipt['admitted']
+                _require(receipt['remaining'] == remaining and remaining >= 0
+                         and (not receipt['denied'] or not remaining),
+                         'Research quota receipts disagree with the startup charge')
+            _require(counts['research_unresolved_units'] == 0,
+                     'Startup accounting requires complete research quota receipts')
     return counts
 
 
@@ -186,6 +211,7 @@ def _load(run_dir):
         frozen = (root / relative).resolve(strict=True)
         _require(frozen.is_relative_to(root) and _sha(frozen) == expected_hash, "Frozen source changed")
     _require(isinstance(manifest, dict), "Missing frozen protocol")
+    maximum = manifest.get('research', {}).get('max_calls', 6)
     tasks = {(w["id"], t["id"]): t for w in manifest["workloads"] for t in w["tasks"]}
     expected = {(arm, *key) for arm in evaluation_arms(manifest) for key in tasks}
     records = [json.loads(line) for line in (root / "control" / "attempts.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -203,7 +229,7 @@ def _load(run_dir):
         results[identity] = record
     _require({p.name for p in (root / "control").glob("*-invocation.json")} ==
              {f"{identity}-invocation.json" for identity in results}, "Unlisted invocation")
-    rows, seen, logs = [], set(), set()
+    rows, seen, logs, startup_sessions, startup_files = [], set(), set(), set(), set()
     for identity, invocation in invocations.items():
         record = results[identity]
         key = tuple(invocation[k] for k in ("arm", "workload", "task"))
@@ -230,6 +256,16 @@ def _load(run_dir):
         answer = extract_answer(path, manifest["output"]["answer_policy"])
         workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
         current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
+        configured = key[0] == 'colony' and startup.enabled(manifest)
+        startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
+            current['files'] if current else {}, maximum, configured=configured,
+            completed=state == 'completed')
+        if configured:
+            startup_files.update(p.name for p in startup.paths(root, identity).values() if p.is_file())
+        if startup_observation['charged_units']:
+            session = startup_observation['session_id']
+            _require(session not in startup_sessions, 'Duplicate startup session identity')
+            startup_sessions.add(session)
         _require(isinstance(task.get("question"), str), "Missing frozen review question")
         event_values = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         receipt_projection = collect_tool_receipts(event_values, current["files"] if current else {})
@@ -241,8 +277,11 @@ def _load(run_dir):
                      "source_sha256": digest({"snapshot": task.get("snapshot"), "files": current["files"] if current else {}}),
                      "citation_sha256": digest(task["oracle"]),
                      "label_sha256": digest(task["rubric"]), **answer,
+                     'startup_file_list': startup_observation,
                      "activity": activity(path, 'ordinary' if invocation['arm'] == 'no_colony' else
-                                          arm_protocol(manifest, invocation['arm']).get('target', {}).get('adapter', 'ordinary')),
+                                          arm_protocol(manifest, invocation['arm']).get('target', {}).get('adapter', 'ordinary'),
+                                          startup_observation=startup_observation,
+                                          maximum=maximum if state == 'completed' else None),
                      **native_usage(path)})
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
@@ -260,6 +299,8 @@ def _load(run_dir):
                      "Scheduled task order changed")
     actual = {p.resolve() for p in (root / "logs").rglob("*.events.jsonl") if p.is_file()}
     _require(actual == logs, "Unlisted/missing log files")
+    _require({p.name for suffix in startup.RECORD_SUFFIXES.values()
+              for p in (root / 'control').glob('*' + suffix)} == startup_files, 'Unlisted startup trace')
     return run, manifest, rows
 
 
@@ -514,7 +555,8 @@ def report(run_dir, quality_path, output_path):
                   key: sum(r['activity'][key] for r in rows if r['arm'] == arm)
                   for key in ('research_calls', 'research_admitted', 'research_denied',
                               'research_succeeded', 'research_failed', 'research_receipt_calls',
-                              'research_unresolved_units')
+                              'research_unresolved_units', 'startup_research_units', 'physical_mcp_calls',
+                              'research_tool_calls')
               } for arm in evaluation_arms(manifest)},
               "output": manifest["output"], "arms": arms, "attempts": rows,
               "comparisons": comparisons,

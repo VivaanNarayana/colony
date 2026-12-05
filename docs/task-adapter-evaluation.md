@@ -1,10 +1,17 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/19` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/20` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
 historical runs with this implementation.
+
+Use `template --startup-file-list` with `--adapter task` to opt in on the
+candidate. The installed candidate runtime decides whether the frozen task scope
+qualifies at initialization. The fixture adapter shares the existing quota across
+startup, discovery and reads. Preflight checks the initialized transport and
+reconciles the first real read against the charge. Completed candidate receipts
+include a matched initialization record for both listing and fallback routes.
 
 Version `/17` shares the exact source-listing and literal-search descriptions and
 argument schemas between the task boundary and No-Colony research server. Search

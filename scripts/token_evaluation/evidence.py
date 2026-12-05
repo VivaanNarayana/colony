@@ -391,7 +391,8 @@ def evaluate_mechanisms(root, manifest, rows):
                         current_partial = reads
                         research = []  # only research AFTER the partial retrieval fills its gaps
         decision['source_scope_covered'] = covers(scope_reads, required)
-        decision['research_attempts'] = sum(research_attempts.values())
+        startup_units = row.get('startup_file_list', {}).get('charged_units', 0)
+        decision['research_attempts'] = sum(research_attempts.values()) + startup_units
         decision['unresolved_mcp_calls'] = len(unresolved_calls)
-        decision['useful_reuse'] = decision['hit'] and not research_attempts and not unresolved_calls
+        decision['useful_reuse'] = decision['hit'] and not decision['research_attempts'] and not unresolved_calls
     return decisions

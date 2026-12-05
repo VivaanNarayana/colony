@@ -1,0 +1,198 @@
+"""Optional, metadata-only navigation for a task scope already known to its host."""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+from dataclasses import replace
+from pathlib import Path
+
+from anyio.abc import ObjectSendStream
+from mcp.shared.message import SessionMessage
+from mcp.types import JSONRPCMessage, JSONRPCResponse
+
+from colony.evidence_refs import EvidenceError
+from colony.security import scrub
+from colony.validation import repo_file
+
+STARTUP_PREVIEW_CHARS = 247
+STARTUP_MAX_PATHS = 8
+MANIFEST_MAX_BYTES = 16 * 1024
+_COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_-]|[A-Za-z0-9_]")
+_RESERVED = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?")
+_DIRECTIVE = re.compile(
+    r"ignore(?:all|previous|prior)|disregard(?:all|previous|prior)|"
+    r"overrideinstructions|systemprompt|developerinstructions|reveal(?:the)?secrets|"
+    r"donot(?:answer|read|follow|cite)|(?:delete|remove|send)allfiles|call(?:the)?tool"
+)
+
+
+def _relative_path(path):
+    return (
+        isinstance(path, str) and 0 < len(path) <= 1024
+        and not any(c in path for c in "\\:")
+        and all(c.isprintable() for c in path)
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+    )
+
+
+def _disclosable_name(path):
+    if not _relative_path(path) or scrub(path) != path:
+        return False
+    parts = path.split("/")
+    if any(not _COMPONENT.fullmatch(part) or _RESERVED.fullmatch(part) for part in parts):
+        return False
+    filename = parts[-1].lower()
+    if (filename in {"agents.md", "agents.override.md", "auth.json", "credentials.json"}
+            or filename.endswith((".key", ".pem", ".p12", ".pfx"))):
+        return False
+    return not _DIRECTIVE.search(re.sub(r"[^a-z0-9]", "", path.lower()))
+
+
+def _manifest_bytes(path, repo):
+    path = Path(os.path.abspath(path))
+    resolved = path.resolve(strict=True)
+    if path.is_relative_to(repo) or resolved.is_relative_to(repo) or not resolved.is_file():
+        raise ValueError("Manifest must be a host file outside the repository")
+    with resolved.open("rb") as stream:
+        raw = stream.read(MANIFEST_MAX_BYTES + 1)
+    if len(raw) > MANIFEST_MAX_BYTES:
+        raise ValueError("Manifest exceeds the byte limit")
+    return raw
+
+
+def load_file_manifest(path, repo):
+    """Read the explicit CLI allowlist and pin its authority for this task."""
+    try:
+        path = Path(os.path.abspath(path))
+        raw = _manifest_bytes(path, repo)
+        paths = json.loads(raw.decode("utf-8"))
+        if (not isinstance(paths, list) or not all(_relative_path(name) for name in paths)
+                or len(set(paths)) != len(paths)):
+            raise ValueError("Manifest must contain distinct relative names")
+    except (OSError, ValueError, RuntimeError, RecursionError):
+        raise ValueError(
+            "Invalid task file manifest. Supply an external host-owned UTF-8 JSON array "
+            "of distinct repository-relative paths (maximum 16384 bytes)."
+        ) from None
+    names = frozenset(paths)
+    available = True
+
+    def path_allowed(name):
+        # This checks host metadata, without opening or statting a source file.
+        nonlocal available
+        if not available or name not in names:
+            return False
+        try:
+            if _manifest_bytes(path, repo) != raw:
+                available = False
+        except (OSError, ValueError, RuntimeError):
+            available = False
+        return available
+
+    return paths, path_allowed
+
+
+class StartupFiles:
+    def __init__(self, files, unit_limit, admit, observe):
+        self.paths = (
+            tuple(files) if type(files) in (tuple, list) and 0 < len(files) <= STARTUP_MAX_PATHS
+            else ()
+        )
+        self.unit_limit = unit_limit
+        self.admit = admit
+        self.observe = observe
+        self.decided = False
+        self.receipt = None
+
+    def _targets(self, evidence):
+        evidence._authorize()
+        targets = [
+            repo_file(evidence.workflow.repo, path, path_allowed=evidence.path_allowed)
+            for path in self.paths
+        ]
+        if any(target.relative_to(evidence.workflow.repo).as_posix() != name
+               for target, name in zip(targets, self.paths, strict=True)):
+            # Alternate spellings/targets add authority ambiguity to the preview.
+            raise ValueError("Startup file target differs from its name")
+        return targets
+
+    def _charge(self, paths_json):
+        try:
+            remaining = self.admit()
+        except Exception:
+            return None
+        if remaining is None:
+            return None
+        if type(remaining) is not int or not 0 <= remaining < self.unit_limit:
+            raise ValueError("Invalid startup file admission receipt")
+        self.receipt = {
+            "session_id": secrets.token_hex(16),
+            "scope_digest": hashlib.sha256(paths_json.encode("ascii")).hexdigest(),
+            "charged_units": 1,
+            "remaining_units": remaining,
+        }
+        if self.observe is not None:
+            self.observe(self.receipt.copy())
+        return remaining
+
+    def instructions(self, evidence, *, eligible, may_publish):
+        with evidence._lock:
+            # An additional initialize in this task gets ordinary routing. A previous
+            # remaining-budget snapshot may already be stale, even on reconnect.
+            if self.decided:
+                return None
+            self.decided = True
+            if (not eligible or not self.paths or evidence.path_allowed is None
+                    or not callable(self.admit) or type(self.unit_limit) is not int
+                    or self.unit_limit < 1 or not all(_disclosable_name(path) for path in self.paths)
+                    or len({path.lower() for path in self.paths}) != len(self.paths)):
+                return None
+            paths_json = json.dumps(self.paths, separators=(",", ":"))
+            guidance = "Cite reads. Gaps unknown. Lookup on request/change. "
+            if may_publish:
+                guidance += "Publish new behavior. "
+            guidance += "Count requested/bound sends. Escapes stop retries. Tries=1+retries."
+
+            def preview(remaining):
+                return f"read(batch): {paths_json} End files. {remaining} left. {guidance}"
+
+            try:
+                if len(preview(self.unit_limit - 1)) > STARTUP_PREVIEW_CHARS:
+                    return None
+                targets = self._targets(evidence)
+            except (EvidenceError, OSError, ValueError):
+                return None
+            remaining = self._charge(paths_json)
+            if remaining is None:
+                return None
+            try:
+                if targets != self._targets(evidence):
+                    return None
+            except (EvidenceError, OSError, ValueError):
+                return None
+            return preview(remaining)
+
+
+class StartupWriter(ObjectSendStream[SessionMessage]):
+    """Prepare the hint when stdio actually attempts a valid initialize response."""
+
+    def __init__(self, writer, instructions):
+        self.writer = writer
+        self.instructions = instructions
+
+    async def send(self, message):
+        response = message.message.root
+        if isinstance(response, JSONRPCResponse):
+            result = response.result
+            fallback = result.get("instructions")
+            if isinstance(fallback, str) and {"protocolVersion", "serverInfo"} <= result.keys():
+                result = {**result, "instructions": await self.instructions(fallback)}
+                message = replace(message, message=JSONRPCMessage(
+                    response.model_copy(update={"result": result}),
+                ))
+        await self.writer.send(message)
+
+    async def aclose(self):
+        await self.writer.aclose()
