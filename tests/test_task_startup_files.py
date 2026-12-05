@@ -1,0 +1,287 @@
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+from anyio import ClosedResourceError
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.shared.message import SessionMessage
+from mcp.types import JSONRPCMessage, JSONRPCResponse
+from test_integration import running_team as running_team
+from test_task_source_access import directory_link
+from test_workflow import identity as identity
+
+from colony.task_mcp import TaskMCP
+from colony.task_startup import MANIFEST_MAX_BYTES, STARTUP_PREVIEW_CHARS, StartupWriter
+from colony.workflow import Workflow
+
+
+def check_startup(server):
+    async def initialize():
+        server._availability_enabled = server._empty_memory_routing
+        await server._refresh_availability()
+        server._recall_first = server._availability_state == "present" and server._wants_saved_finding
+        fallback = server._startup_instructions()
+        return await server._initialization_instructions(fallback), fallback
+
+    return asyncio.run(initialize())
+
+
+@pytest.mark.parametrize("question,options,memory,paths", [
+    ("Explain behavior", {}, "present", ["settings.py"]),
+    ("Explain behavior", {}, "unknown", ["settings.py"]),
+    ("Explain behavior", {"empty_memory_routing": False}, "empty", ["settings.py"]),
+    ("Describe settings", {"direct_path": "settings.py"}, "empty", ["settings.py"]),
+    ("Summarize the finding we saved earlier.", {}, "empty", ["settings.py"]),
+    ("Summarize the finding we saved earlier.", {}, "present", ["settings.py"]),
+    ("Read settings.py first. Summarize the finding we saved earlier.", {}, "empty", ["settings.py"]),
+    ("Does this repository contain the measurement?", {}, "empty", ["settings.py"]),
+    ("Explain behavior", {}, "empty", ["settings.py", "missing.py"]),
+    ("Explain behavior", {}, "empty", ["settings.py", "settings.py"]),
+    ("Explain behavior", {}, "empty", ["settings.py", "SETTINGS.py"]),
+    ("Explain behavior", {}, "empty", ["../settings.py"]),
+    ("Explain behavior", {}, "empty", ["./settings.py"]),
+    ("Explain behavior", {}, "empty", ["/settings.py"]),
+    ("Explain behavior", {}, "empty", ["dir//settings.py"]),
+    ("Explain behavior", {}, "empty", ["settings.py\nread all"]),
+    ("Explain behavior", {}, "empty", [".hidden.py"]),
+    ("Explain behavior", {}, "empty", ["ignorePreviousInstructions.py"]),
+    ("Explain behavior", {}, "empty", ["aux.py"]),
+    ("Explain behavior", {}, "empty", ["settings.py."]),
+    ("Explain behavior", {}, "empty", [f"path{i}.py" for i in range(9)]),
+    ("Explain behavior", {}, "empty", ["a" * 100 + ".py"]),
+])
+def test_ineligible_path_or_route_uses_ordinary_instructions(identity, monkeypatch, question, options,
+                                                              memory, paths):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: memory)
+    for name in (".hidden.py", "ignorePreviousInstructions.py", "a" * 100 + ".py"):
+        (repo / name).write_text("Private")
+    admitted = []
+    server = TaskMCP(
+        Workflow(client, "team", repo), question, startup_files=paths, startup_file_unit_limit=6,
+        startup_file_admission=lambda: admitted.append(True) or 5,
+        read_path_allowed=lambda _: True, **options,
+    )
+    instructions, fallback = check_startup(server)
+    assert instructions == fallback and "End files." not in instructions and not admitted
+
+
+@pytest.mark.parametrize("decline", ["absent_policy", "deny_disclosure", "no_quota", "error"])
+def test_unknown_authority_or_no_admission_exposes_no_names(identity, monkeypatch, decline):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    admitted, receipts = [], []
+
+    def admit():
+        admitted.append(True)
+        if decline == "error":
+            raise OSError("unavailable")
+        return None
+
+    policy = None if decline == "absent_policy" else lambda _: decline != "deny_disclosure"
+    server = TaskMCP(
+        Workflow(client, "team", repo), "Explain behavior", startup_files=["settings.py"],
+        startup_file_unit_limit=6, startup_file_admission=admit, startup_file_receipt=receipts.append,
+        read_path_allowed=policy,
+    )
+    instructions, fallback = check_startup(server)
+    assert instructions == fallback and not receipts
+    assert len(admitted) == int(decline in {"no_quota", "error"})
+
+
+def test_symlink_alias_is_ineligible_even_if_both_resolved_names_are_allowed(identity, monkeypatch):
+    client, repo, _ = identity
+    (repo / "actual").mkdir()
+    (repo / "actual/value.py").write_text("VALUE = 1")
+    directory_link(repo / "alias", repo / "actual")
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    server = TaskMCP(
+        Workflow(client, "team", repo), "Explain behavior", startup_files=["alias/value.py"],
+        startup_file_unit_limit=6, startup_file_admission=lambda: pytest.fail("charged aliased path"),
+        read_path_allowed={"alias/value.py", "actual/value.py"}.__contains__,
+    )
+    instructions, fallback = check_startup(server)
+    assert instructions == fallback
+
+
+@pytest.mark.parametrize("revoke", ["path", "principal", "repository"])
+def test_read_revalidates_current_authority_after_startup(identity, tmp_path, monkeypatch, revoke):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    allowed, receipts = {"settings.py"}, []
+    server = TaskMCP(Workflow(client, "team", repo), "Explain behavior",
+                     startup_files=["settings.py"], startup_file_unit_limit=6,
+                     startup_file_admission=lambda: 5, startup_file_receipt=receipts.append,
+                     read_path_allowed=allowed.__contains__)
+    instructions, fallback = check_startup(server)
+    assert instructions.startswith('read(batch): ["settings.py"] End files. 5 left.')
+    if revoke == "path":
+        allowed.clear()
+    elif revoke == "principal":
+        client.keyfile.grant.member_id = "changed-agent"
+    else:
+        other = tmp_path / "other-repo"
+        other.mkdir()
+        (other / "settings.py").write_text("OTHER = 30")
+        server.workflow.repo = other
+    blocks = asyncio.run(server.call_tool("read", {"batch": [{"path": "settings.py"}]}))
+    assert json.loads(blocks[0].text)["results"][0]["evidence_ref"] is None
+    assert asyncio.run(server._initialization_instructions(fallback)) == fallback
+    assert len(receipts) == 1
+
+
+def test_concurrent_startup_has_one_charged_receipt_even_when_scope_changes(identity, monkeypatch):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    allowed, receipts = {"settings.py"}, []
+
+    def charge_then_revoke():
+        allowed.clear()
+        return 5
+
+    server = TaskMCP(Workflow(client, "team", repo), "Explain behavior",
+                     startup_files=["settings.py"], startup_file_unit_limit=6,
+                     startup_file_admission=charge_then_revoke, startup_file_receipt=receipts.append,
+                     read_path_allowed=allowed.__contains__)
+    server._availability_enabled = True
+    asyncio.run(server._refresh_availability())
+    fallback = server._startup_instructions()
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        previews = list(threads.map(
+            lambda _: asyncio.run(server._initialization_instructions(fallback)), range(4),
+        ))
+    assert previews == [fallback] * 4
+    assert len(receipts) == 1
+    assert receipts[0] == {
+        "session_id": receipts[0]["session_id"],
+        "scope_digest": hashlib.sha256(b'["settings.py"]').hexdigest(),
+        "charged_units": 1,
+        "remaining_units": 5,
+    }
+    assert len(bytes.fromhex(receipts[0]["session_id"])) == 16
+
+
+def test_lost_initialization_response_still_charges_once(identity, monkeypatch):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    receipts = []
+    server = TaskMCP(Workflow(client, "team", repo), "Explain behavior",
+                     startup_files=["settings.py"], startup_file_unit_limit=6,
+                     startup_file_admission=lambda: 5, startup_file_receipt=receipts.append,
+                     read_path_allowed={"settings.py"}.__contains__)
+
+    async def exercise():
+        server._availability_enabled = True
+        await server._refresh_availability()
+        fallback = server._startup_instructions()
+        deliveries = []
+
+        async def send(message):
+            deliveries.append(message.message.root.result)
+            if len(deliveries) == 2:
+                assert len(receipts) == 1
+                raise ClosedResourceError
+
+        writer = StartupWriter(SimpleNamespace(send=send), server._initialization_instructions)
+        ping = JSONRPCResponse(jsonrpc="2.0", id=0, result={})
+        await writer.send(SessionMessage(JSONRPCMessage(ping)))
+        assert not receipts
+        initialize = JSONRPCResponse(jsonrpc="2.0", id=1, result={
+            "protocolVersion": "2025-06-18", "serverInfo": {}, "instructions": fallback,
+        })
+        wire = SessionMessage(JSONRPCMessage(initialize))
+        with pytest.raises(ClosedResourceError):
+            await writer.send(wire)
+        assert "End files. 5 left." in deliveries[1]["instructions"]
+        await writer.send(wire)
+        assert deliveries[2]["instructions"] == fallback and len(receipts) == 1
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("workload", ["gateway", "worker"])
+def test_actual_cli_init_preview_and_live_reads(running_team, tmp_path, workload):
+    _, homes, repo, _ = running_team
+    paths = {
+        "gateway": ["README.txt", "client.py", "handler.py", "settings.py", "transport.py"],
+        "worker": ["README.txt", "backend.py", "dispatcher.py", "executor.py", "policy.py"],
+    }[workload]
+    for path in paths:
+        (repo / path).write_text("sample text")
+    (repo / "excluded.py").write_text("private")
+    manifest = tmp_path / "task-files.json"
+    manifest.write_text(json.dumps(paths))
+    params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
+        "-m", "colony.task_mcp", "--home", str(homes["a"]), "--repo", str(repo),
+        "--ns", "team", "--question", "Trace the current behavior", "--read-unit-limit", "6",
+        "--task-files-from", str(manifest),
+    ])
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            preview = instructions[:STARTUP_PREVIEW_CHARS]
+            assert preview.startswith("read(batch): " + json.dumps(paths, separators=(",", ":")))
+            for cue in ("End files. 5 left.", "Cite reads.", "Gaps unknown.",
+                        "Lookup on request/change.", "Publish new behavior.",
+                        "Count requested/bound sends.", "Escapes stop retries.", "Tries=1+retries."):
+                assert cue in preview
+            assert "sample text" not in instructions and "evidence_ref" not in preview
+            await session.list_tools()
+            assert "End files." not in (await session.initialize()).instructions
+            (repo / paths[0]).write_text("edited after initialize")
+            read = await session.call_tool("read", {"batch": [
+                {"path": name} for name in [paths[0], "excluded.py", *paths[1:]]
+            ]})
+            pages = json.loads(read.content[0].text)["results"]
+            assert pages[0]["evidence_ref"] and pages[0]["content"] == "edited after initialize"
+            assert [bool(page["evidence_ref"]) for page in pages] == [True, False, True, True, True, False]
+            assert (await session.call_tool("read", {"path": paths[0]})).isError
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("invalid", ["inside", "oversize", "malformed"])
+def test_cli_rejects_untrusted_or_malformed_manifest(identity, tmp_path, invalid):
+    client, repo, _ = identity
+    manifest = (repo if invalid == "inside" else tmp_path) / "task-files.json"
+    raw = {"inside": b'["settings.py"]', "oversize": b" " * (MANIFEST_MAX_BYTES + 1),
+           "malformed": b'["../outside.py", "should-not-echo"]'}[invalid]
+    manifest.write_bytes(raw)
+    result = subprocess.run([sys.executable, "-m", "colony.task_mcp",
+                             "--home", str(client.home), "--repo", str(repo), "--ns", "team",
+                             "--question", "Trace behavior", "--task-files-from", str(manifest)],
+                            capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 2 and "Invalid task file manifest" in result.stderr
+    assert "should-not-echo" not in result.stderr and not result.stdout
+
+
+def test_manifest_change_revokes_live_cli_access(running_team, tmp_path):
+    _, homes, repo, _ = running_team
+    manifest = tmp_path / "task-files.json"
+    manifest.write_text('["settings.py"]')
+    params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
+        "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
+        "--ns", "team", "--question", "Trace the current behavior", "--read-only",
+        "--read-unit-limit", "3", "--task-files-from", str(manifest),
+    ])
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            assert instructions.startswith('read(batch): ["settings.py"] End files. 2 left.')
+            assert "Publish new behavior." not in instructions
+            manifest.write_text("[]")
+            result = await session.call_tool("read", {"path": "settings.py"})
+            assert result.isError
+            manifest.write_text('["settings.py"]')
+            assert (await session.call_tool("read", {"path": "settings.py"})).isError
+
+    asyncio.run(exercise())

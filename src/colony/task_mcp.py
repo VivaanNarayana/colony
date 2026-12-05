@@ -23,6 +23,7 @@ from colony.evidence_refs import EvidenceError, EvidenceSession
 from colony.models import ContextBudget
 from colony.recall import suggested_path
 from colony.task_reads import ReadAccess
+from colony.task_startup import StartupFiles, StartupWriter, load_file_manifest
 from colony.workflow import Workflow
 
 RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
@@ -122,9 +123,9 @@ def _question_prose(question: str) -> str:
     return re.sub(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’", "…", question)
 
 
-def _requests_repository_containment(question: str) -> bool:
+def _requests_repository_containment(question: str, *, respect_file_first=True) -> bool:
     prose = _question_prose(question)
-    if _FILE_FIRST.search(prose):
+    if respect_file_first and _FILE_FIRST.search(prose):
         return False
     for sentence in re.split(r"(?<=[.!?;])\s+|\n+", prose.strip()):
         match = _CONTAINMENT.match(sentence)
@@ -141,9 +142,9 @@ def _requests_repository_containment(question: str) -> bool:
     return False
 
 
-def _requests_saved_finding(question: str) -> bool:
+def _requests_saved_finding(question: str, *, respect_file_first=True) -> bool:
     prose = _question_prose(question)
-    if _FILE_FIRST.search(prose):
+    if respect_file_first and _FILE_FIRST.search(prose):
         return False
     # Conditional instructions and examples do not request an unconditional first lookup.
     sentences = re.split(r"(?<=[.!?;])\s+|\n+", prose)
@@ -271,7 +272,8 @@ class TaskMCP(FastMCP):
     def __init__(self, workflow, question: str, *, direct_path: str | None = None,
                  remember: bool = False, context_budget: ContextBudget | None = None,
                  empty_memory_routing: bool = True, trace_reads: bool = False,
-                 read_admission=None, read_path_allowed=None):
+                 read_admission=None, read_path_allowed=None, startup_files=None,
+                 startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
         self.workflow = workflow
@@ -309,6 +311,15 @@ class TaskMCP(FastMCP):
         self._containment = (direct_path is None and not self._wants_saved_finding
                              and _requests_repository_containment(question))
         ordinary_source = direct_path is None and not (self._wants_saved_finding or self._containment)
+        self._startup_files = None
+        self._startup_source_route = False
+        if startup_files is not None:
+            self._startup_files = StartupFiles(startup_files, startup_file_unit_limit,
+                                               startup_file_admission, startup_file_receipt)
+            self._startup_source_route = ordinary_source and not (
+                _requests_saved_finding(question, respect_file_first=False)
+                or _requests_repository_containment(question, respect_file_first=False)
+            )
         answer = "Respect budgets and explain contradictions. " + ANSWER_POLICY
         if self._containment:
             self._base_instructions = "Cite matches. " + answer + " " + RETRY_GUIDANCE.rstrip()
@@ -567,6 +578,22 @@ class TaskMCP(FastMCP):
         lead = READ_ROUTING if self._wants_saved_finding else SOURCE_ROUTING
         return lead + lookup + " " + self._base_instructions
 
+    async def _initialization_instructions(self, fallback):
+        startup = self._startup_files
+        if startup.decided:
+            return fallback
+        if self._startup_source_route:
+            await self._refresh_availability()
+        preview = startup.instructions(
+            self.evidence,
+            eligible=self._startup_source_route and self._availability_state == "empty",
+            may_publish=self._may_publish,
+        )
+        if preview is None:
+            return fallback
+        return (preview + " The names cover the host's task scope. Use current reads as evidence. "
+                "Each requested file spends one unit. " + self._base_instructions)
+
     async def run_stdio_async(self):
         self._availability_enabled = self._empty_memory_routing
         await self._refresh_availability()
@@ -575,6 +602,8 @@ class TaskMCP(FastMCP):
         self._mcp_server.instructions = self._startup_instructions()
         # Advertise dynamic discovery; supported hosts refresh on the notification.
         async with stdio_server() as (reader, writer):
+            if self._startup_files is not None:
+                writer = StartupWriter(writer, self._initialization_instructions)
             await self._mcp_server.run(reader, writer, self._mcp_server.create_initialization_options(
                 notification_options=NotificationOptions(tools_changed=True),
             ))
@@ -631,11 +660,20 @@ def main(argv=None):
                         help="Enable bounded static-import bundles; external quota hosts need per-entry admission")
     parser.add_argument("--read-unit-limit", type=int,
                         help="Shared source-read units across reads, batches and trace expansion")
+    parser.add_argument("--task-files-from", type=Path,
+                        help="External host-owned JSON array defining the task's allowed file paths")
     args = parser.parse_args(argv)
     budget = _context_budget(args)
     workflow = Workflow(Client(args.home), args.ns, args.repo,
                         read_only=args.read_only, repository_id=args.repository_id)
+    paths = path_allowed = None
+    if args.task_files_from is not None:
+        try:
+            paths, path_allowed = load_file_manifest(args.task_files_from, workflow.repo)
+        except ValueError as exc:
+            parser.error(str(exc))
     admit = None
+    admit_startup = None
     if args.read_unit_limit is not None:
         if args.read_unit_limit < 0:
             parser.error("read-unit-limit must be nonnegative")
@@ -646,9 +684,15 @@ def main(argv=None):
                 return False
             remaining -= 1
             return True
+
+        def admit_startup():
+            return remaining if admit() else None
+
     server = TaskMCP(workflow, args.question, direct_path=args.direct_path, remember=args.remember,
                      context_budget=budget, empty_memory_routing=not args.no_empty_memory_routing,
-                     trace_reads=args.trace_reads, read_admission=admit)
+                     trace_reads=args.trace_reads, read_admission=admit, read_path_allowed=path_allowed,
+                     startup_files=paths, startup_file_unit_limit=args.read_unit_limit,
+                     startup_file_admission=admit_startup)
     if args.read_unit_limit is not None:
         server._base_instructions += (
             f" Host source-read allowance: {args.read_unit_limit} units total, shared by "

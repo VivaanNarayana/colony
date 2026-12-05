@@ -265,6 +265,60 @@ Use `--no-empty-memory-routing` to disable the probe. Explicit direct-file tasks
 already route to reads and do not make the startup probe. Embedded hosts can opt
 into the same lifecycle through the stdio runner; construction alone does no I/O.
 
+## Opt-in startup file list
+
+A trusted launcher can supply the complete file scope it already has for a task.
+Put canonical repository-relative POSIX paths in a UTF-8 JSON array and store the
+manifest outside the checkout, in a location writable only by the host. For
+example, a manifest could contain `["src/handler.go","src/policy.go"]`.
+
+```sh
+python -m colony.task_mcp --home /private/identity --repo /project --ns team \
+  --question "Trace how the handler applies retry policy" \
+  --read-unit-limit 6 --task-files-from /private/task-files.json
+```
+
+The manifest defines the CLI's authorized read paths for this task. Reads,
+lookup evidence, and publication references use that policy. Keep the manifest
+unchanged for the session. A changed or unavailable manifest denies reads until
+the host starts a fresh task with a trusted manifest. An unreadable, invalid,
+checkout-owned, or over-16 KiB manifest is rejected at launch. The adapter
+checks both the supplied location and its resolved target.
+
+When the store is confirmed empty and the task starts from source, the
+initialize response can include up to eight names and the remaining research
+units. Use `read(batch=...)` for the paths needed to answer. The 247-character
+preview cap includes the names, end marker, and the active routing and evidence
+guidance. If the complete list and guidance exceed that cap, or a name is
+ambiguous, hidden, instruction-like, missing, or unauthorized, the adapter
+uses ordinary routing with the same read allowlist. It also uses ordinary
+routing for direct, recall, and repository containment tasks, present or
+unknown memory, disabled empty-memory routing, and unavailable admission.
+The startup list requires `--read-unit-limit`. The manifest also serves as an
+independent read allowlist. A task list cannot establish repository-wide absence. The
+response contains file names and routing only. Source text and evidence
+references come from subsequent authorized reads.
+
+The preview spends one discovery unit from the same allowance as reads. The
+server reserves it when attempting the first initialize response. A dropped
+response or a revocation during admission still counts as a charged attempt.
+Repeated initialization uses ordinary routing so it cannot expose a stale
+budget snapshot. Tool-catalogue refreshes do not spend a discovery unit.
+Live reads check the path and identity again and charge one unit per attempt.
+
+Embedded hosts can pass `startup_files`, `startup_file_unit_limit`,
+`startup_file_admission`, and the current `read_path_allowed(path)` policy to
+`TaskMCP` for a source-first task. A supplied list asserts that the host has the
+complete task scope and is allowed to disclose it. Use a single shared ledger.
+`startup_file_admission()` atomically reserves one unit and returns the integer
+remaining count, or returns `None` without debiting when admission is denied.
+`startup_file_unit_limit` is the upper bound used to check preview length before
+reserving. The opt-in `startup_file_receipt(receipt)` callback runs before the
+response is sent. Its host-only record carries a task-session ID, SHA-256 of the
+compact ordered path JSON, one charged unit, and the remaining count. It
+records a navigation attempt and cannot mint a read reference. Leave out
+`startup_files` to retain the ordinary startup policy.
+
 ## Opt-in dependency bundles
 
 `--trace-reads` additionally exposes `trace_read(paths=[...], max_files=8)`.
