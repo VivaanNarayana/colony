@@ -50,6 +50,7 @@ from colony.retrieval import (
     procedural_text,
     rank,
     requires_procedure,
+    terms,
 )
 from colony.retrieval_diagnostics import emit
 from colony.security import fingerprint, private_write, scrub
@@ -722,6 +723,7 @@ class Store:
                     max_age,
                     include_evidence_files=include_evidence_files,
                     git_context=git_context,
+                    allow_paraphrase=answer.get("reason") == "no_relevant_trail",
                     **options,
                 )
                 or answer
@@ -772,6 +774,41 @@ class Store:
             return packed
         return result
 
+    def _paraphrased_evidence(self, question, candidates, scores, lexical, db, requested):
+        """Use prior questions and findings to select corroborating current passages."""
+        query_terms = terms(question)
+        supported = []
+        for (linked, text), logit, coverage in zip(candidates, scores, lexical, strict=True):
+            cosine = 1 - linked[0]["distance"]
+            # A stored finding alone cannot make an unrelated source passage eligible.
+            if cosine >= 0.50 and len(query_terms & terms(text)) >= 2:
+                supported.append((linked, evidence_score(cosine, logit, coverage)))
+        supported.sort(key=lambda item: item[1], reverse=True)
+
+        # Bound model work by distinct trails, even if many share the same source.
+        trails = {}
+        for linked, _ in supported:
+            for row in linked:
+                if len(trails) >= CANDIDATES:
+                    break
+                if row["id"] in trails:
+                    continue
+                if requested is not None and self._git_receipt(db, row["id"], requested)[
+                    "compatibility"
+                ] not in {"matched", "not_applicable"}:
+                    continue
+                trails[row["id"]] = row
+        if not trails:
+            return []
+        contexts = [passage(row["question"], self.read_content(row["content_ref"]))
+                    for row in trails.values()]
+        relevance = dict(zip(trails, rank(question, contexts), strict=True))
+        # Negative cross-encoder logits can still identify related paraphrases.
+        # These are source navigation hints, never a relaxed saved-answer gate.
+        admitted = {trail_id for trail_id, logit in relevance.items() if logit >= -2.0}
+        return [([row], score) for linked, score in supported for row in linked
+                if row["id"] in admitted]
+
     def find_evidence(
         self,
         question,
@@ -785,6 +822,7 @@ class Store:
         restricted_trail_id: str | None = None,
         required_source_identities: frozenset[tuple[str, str]] | None = None,
         expand_first_file: bool = False,
+        allow_paraphrase: bool = False,
     ):
         """Reuse previously cited sources, never index or search untouched repository files."""
         requested = self._git_request(git_context)
@@ -865,6 +903,9 @@ class Store:
                 key=lambda item: item[1],
                 reverse=True,
             )
+            contextual = not ordered and allow_paraphrase and not requires_procedure(question)
+            if contextual:
+                ordered = self._paraphrased_evidence(question, candidates, scores, lexical, db, requested)
             # A candidate can be retired during reranking. Serialize the final state
             # check with lifecycle writes before validating/returning current evidence.
             db.execute("BEGIN IMMEDIATE")
@@ -879,6 +920,8 @@ class Store:
                     if requested is not None:
                         git_receipt = self._git_receipt(db, row["id"], requested)
                         if git_receipt["compatibility"] == "repository_mismatch":
+                            continue
+                        if contextual and git_receipt["compatibility"] not in {"matched", "not_applicable"}:
                             continue
                     sources = self.sources(db, row["id"])
                     if required_source_identities is not None and frozenset(
@@ -896,6 +939,7 @@ class Store:
                         (alternatives[0]["ref"], alternatives[0]["line"])
                         for alternatives, score in ordered
                         if score >= relevance - 0.15
+                        and (not contextual or alternatives[0]["id"] == row["id"])
                         and (alternatives[0]["ref"], alternatives[0]["content_hash"]) in permitted
                     ][:8]
                     evidence = excerpts(

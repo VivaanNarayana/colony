@@ -17,6 +17,12 @@ requested answer detail. The host's other authorized research tools remain usabl
 Successful `read` and unbudgeted `research` calls each return one compact JSON text block.
 Parse that block for source text, citation bounds and evidence references.
 
+When a paraphrased question misses both saved answers and direct source matches,
+Colony can use an earlier question and its finding to locate relevant passages
+in that finding's cited files. The resulting evidence hit quotes current source
+lines. Consumers should use those lines to decide which parts of the question
+they can answer.
+
 For `research()` without a context budget, a validated `match_kind: "evidence"`
 hit delivers each selected span in `evidence`. Consumers that previously read
 the generated top-level `content` summary should read each entry's `text` and
