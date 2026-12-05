@@ -30,6 +30,6 @@ Make the cut at the model-facing task boundary, immediately after the existing c
 ## Acceptance
 
 - Every evidence-only fixture delivers every selected span and binding in a single representation. The stale and unverified body markers appear zero times. The validated answer retains its authored text and supporting citations.
-- Each explicit task lookup makes one client lookup. For saved-finding recall, the renderer may verify an authorized local file that selects a suggested dependency. Read-only recall can also verify a small attachment and its supporting excerpts. The checks use the source hashes and limits in the [task integration guide](task-mcp.md#empty-memory-source-first-routing). They add no network request, retry or publication. Protected-path denial and Git mismatch retain their respective outcomes.
+- Each explicit task lookup makes one client lookup. Rendering adds no request, retry, file read or publication. Protected-path denial and Git mismatch retain their respective outcomes.
 - Run the task routing, source-access, stdio, adaptive-lookup and evaluator evidence tests, followed by the full suite and Ruff. Compare ordinary MCP, raw client/API responses and configured adaptive receipts with the base revision. These interfaces sit outside the proposed change.
 - Report the replay as a change in model-facing response size. A claim about gross worker tokens needs a separate matched evaluation that includes cached input, output, learning, reuse, failures and independently graded answer quality.

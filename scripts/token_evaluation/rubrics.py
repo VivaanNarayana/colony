@@ -7,7 +7,6 @@ COMPLETION = (
     "Use its oracle to identify required deliverables, not to fill omissions in the answer. "
     "When repository containment is requested, leaving containment unknown is incomplete. "
     "Completeness does not certify factual truth or evidence support; judge those separately. "
-    "Credit supplied facts and citations wherever they appear. The format gate checks key placement. "
     "Record missing deliverables as completion omissions, never as grounding failures."
 )
 CORRECTNESS = (

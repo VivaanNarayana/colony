@@ -27,7 +27,7 @@ from .quality import CONTRACT as QUALITY_CONTRACT
 from .read_contract import split_reads
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
-from .task_evidence import lookup_value, single_copy_evidence, verified_reads
+from .task_evidence import lookup_value, verified_reads
 from .tool_receipts import collect as collect_tool_receipts
 from .tool_receipts import digest as receipt_digest
 from .usage import native_usage
@@ -73,7 +73,7 @@ def extract_answer(events_path, policy):
 
 def activity(events_path, adapter='ordinary'):
     """Observe exact completed MCP calls and every JSON content block; never infer reuse."""
-    counts = dict.fromkeys(("single_copy_evidence_hits", "colony_calls", "lookup_attempts", "publication_attempts", "research_calls", "hits", "misses", "stored",
+    counts = dict.fromkeys(("colony_calls", "research_calls", "hits", "misses", "stored",
                             "claimed_current_reads", "stale", "miss_or_research_advice", "claimed_validated_hits", "safe_refusals", "claimed_evidence_hits", "cache_misses", "unapproved_calls",
                             "task_adapter_calls", "task_read_attempts", "task_publish_attempts", "task_reference_results",
                             "research_admitted", "research_denied", "research_succeeded", "research_failed",
@@ -106,8 +106,6 @@ def activity(events_path, adapter='ordinary'):
         if first:
             counts["unapproved_calls"] += not allowed
             counts["colony_calls"] += colony
-            counts["lookup_attempts"] += colony and tool in {"ask", "research"}
-            counts["publication_attempts"] += colony and tool in {"push", "publish"}
             counts['task_adapter_calls'] += colony and tool in {'read', 'research', 'publish'}
             counts['task_publish_attempts'] += colony and tool == 'publish'
         units = research_units(server, tool, item.get('arguments'))
@@ -151,11 +149,7 @@ def activity(events_path, adapter='ordinary'):
                 counts['task_reference_results'] += sum(isinstance(v.get('evidence_ref'), str)
                     and 'error' not in v for _, v in split_reads(item, value))
             if tool in {"ask", "research"}:
-                if tool == "research":
-                    if (allowed and len(result["content"]) == 1 and not result.get("is_error")
-                            and result.get("structuredContent") is None and result.get("structured_content") is None):
-                        counts["single_copy_evidence_hits"] += single_copy_evidence(value)
-                    value = lookup_value(value)
+                value = lookup_value(value) if tool == 'research' else value
                 counts["hits"] += value.get("hit") is True
                 counts["claimed_validated_hits"] += (value.get("hit") is True
                     and value.get("status") == "validated"
@@ -521,12 +515,6 @@ def report(run_dir, quality_path, output_path):
                   for key in ('research_calls', 'research_admitted', 'research_denied',
                               'research_succeeded', 'research_failed', 'research_receipt_calls',
                               'research_unresolved_units')
-              } for arm in evaluation_arms(manifest)},
-              "grading_cost": {"included_in_worker_usage": False, "status": "unavailable"},
-              "mechanism_coverage": {arm: {
-                  "single_copy_evidence": ("observed" if any(
-                      r["activity"]["single_copy_evidence_hits"] for r in rows if r["arm"] == arm
-                  ) else "unexercised")
               } for arm in evaluation_arms(manifest)},
               "output": manifest["output"], "arms": arms, "attempts": rows,
               "comparisons": comparisons,

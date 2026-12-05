@@ -86,12 +86,10 @@ def _windows_handle_path(stream):
     return buffer.value
 
 
-def repo_contents(
-    root: Path, ref: str, *, path_allowed=None, expected_target=None, max_bytes: int = MAX_SOURCE_BYTES,
-) -> tuple[Path, bytes]:
+def repo_contents(root: Path, ref: str, *, path_allowed=None, expected_target=None) -> tuple[Path, bytes]:
     """Authorize the requested and resolved names, then read the authorized object once."""
     path = repo_file(root, ref, path_allowed=path_allowed, expected_target=expected_target)
-    if path_allowed is None and max_bytes == MAX_SOURCE_BYTES:
+    if path_allowed is None:
         return path, path.read_bytes()
     with ExitStack() as stack:
         if os.name == "nt":
@@ -122,13 +120,9 @@ def repo_contents(
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE_BYTES:
             raise ValueError("Source is missing or exceeds 2 MB")
-        if info.st_size > max_bytes:
-            raise ValueError("Source exceeds read limit")
-        data = stream.read(min(max_bytes, MAX_SOURCE_BYTES) + 1)
+        data = stream.read(MAX_SOURCE_BYTES + 1)
         if len(data) > MAX_SOURCE_BYTES:
             raise ValueError("Source exceeds 2 MB")
-        if len(data) > max_bytes:
-            raise ValueError("Source exceeds read limit")
         return path, data
 
 

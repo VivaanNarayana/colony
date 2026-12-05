@@ -17,40 +17,34 @@ class MetadataSink:
         self.items = queue.Queue(maxsize=EVENT_LIMIT + 1)  # Events plus final summary.
         self.closed = threading.Event()
         self.failed = threading.Event()
-        self.admission = threading.Lock()
         self.worker = threading.Thread(target=self._write, args=(output,), daemon=True)
         self.worker.start()
 
     def write(self, value):
-        with self.admission:
-            if self.closed.is_set() or self.failed.is_set():
-                raise OSError('Diagnostics unavailable')
-            try:
-                self.items.put_nowait(value)
-            except queue.Full:
-                self.failed.set()
-                raise OSError('Diagnostics capacity exceeded') from None
+        if self.closed.is_set() or self.failed.is_set():
+            raise OSError('Diagnostics unavailable')
+        try:
+            self.items.put_nowait(value)
+        except queue.Full:
+            self.failed.set()
+            raise OSError('Diagnostics capacity exceeded') from None
 
     def flush(self):
         pass  # The writer owns all filesystem operations, including open/close.
 
-    def close(self, *, drain=False):
-        with self.admission:
-            self.closed.set()
-        # Even a normal child exit must reach the host if optional storage stalls.
-        self.worker.join(timeout=1.0 if drain else 0.2)
+    def close(self):
+        self.closed.set()
+        self.worker.join(timeout=0.2)
 
     def _write(self, output):
         try:
             with closing(open(output, 'x', encoding='utf-8')) as stream:
                 while not self.failed.is_set():
-                    # Admission is closed before we check the queue. A timeout
-                    # from an earlier get cannot discard a newly queued summary.
-                    if self.closed.is_set() and self.items.empty():
-                        break
                     try:
                         value = self.items.get(timeout=0.05)
                     except queue.Empty:
+                        if self.closed.is_set():
+                            break
                         continue
                     stream.write(value)
                     stream.flush()
@@ -121,13 +115,7 @@ class Trace:
                 result = msg.get('result', {})
                 if not isinstance(result, dict):
                     raise ValueError()
-                if operation == 'initialize' and 'error' not in msg:
-                    # The adapter can narrow the host's grant. Older targets
-                    # advertised no policy and used the original host rule.
-                    match result.get('capabilities'):
-                        case {'experimental': {'colony/publication': {'eligible': False}}}:
-                            self.eligible = False
-                elif operation == 'tools/list':
+                if operation == 'tools/list':
                     names = {t.get('name') for t in result.get('tools', []) if isinstance(t, dict)
                              and isinstance(t.get('name'), str)}
                     present = 'publish' in names
@@ -206,7 +194,6 @@ def relay(command, output, eligible):
                 process.stdin.close()
 
     threading.Thread(target=requests, daemon=True).start()
-    normal_exit = False
     try:
         for line in iter(process.stdout.readline, b''):
             # Record the notification generation before the host can react to it.
@@ -214,9 +201,7 @@ def relay(command, output, eligible):
             trace.observe('response', line)
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
-        code = process.wait()
-        normal_exit = code == 0
-        return code
+        return process.wait()
     finally:
         if process.poll() is None:
             process.terminate()
@@ -225,9 +210,8 @@ def relay(command, output, eligible):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        if normal_exit:
-            trace.finish()
-        stream.close(drain=normal_exit)
+        trace.finish()
+        stream.close()
 
 
 if __name__ == '__main__':

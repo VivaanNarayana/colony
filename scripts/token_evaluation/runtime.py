@@ -10,7 +10,7 @@ import sqlite3
 import subprocess
 import time
 import urllib.request
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from pathlib import Path
 
 from .adapters import task_mode
@@ -101,73 +101,35 @@ def _stop(process):
 
 
 @contextmanager
-def _readiness_log(path):
-    stream = None
-    with suppress(OSError):
-        stream = path.open("x", encoding="utf-8")
-    try:
-        yield stream
-    finally:
-        if stream is not None:
-            with suppress(OSError):
-                stream.close()
-
-
-@contextmanager
 def server(team, protocol, env):
     root = Path(team["run_dir"])
     logs = root / "logs"
     logs.mkdir(exist_ok=True)
     log = logs / (Path(team["workspace"]).parent.name + "-server.log")
-    with log.open("xb") as stream, _readiness_log(log.with_suffix(".readiness.jsonl")) as stages:
-        started = time.monotonic()
-
-        def record(stage, **details):
-            if stages is None:
-                return
-            elapsed = round((time.monotonic() - started) * 1000)
-            # Metadata writes cannot mask a child failure or prevent cleanup.
-            with suppress(OSError):
-                print(json.dumps({"stage": stage, "elapsed_ms": elapsed, **details}), file=stages, flush=True)
-
-        record("launch")
+    with log.open("xb") as stream:
+        process = subprocess.Popen([protocol["target"]["python"], "-I", "-m", "colony.cli", *team["serve_args"], "--offline", *protocol["target"].get("server_args", [])],
+                                   env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=os.name != "nt",
+                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
         try:
-            command = [protocol["target"]["python"], "-I", "-m", "colony.cli", *team["serve_args"],
-                       "--offline", *protocol["target"].get("server_args", [])]
-            process = subprocess.Popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                                       start_new_session=os.name != "nt",
-                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        except OSError as exc:
-            record("launch_failed", error=type(exc).__name__)
-            raise
-        try:
-            record("waiting_for_health")
-            last_error = None
             deadline = time.monotonic() + 60
             while True:
-                if (exit_code := process.poll()) is not None:
-                    record("child_exited", exit_code=exit_code, last_probe=last_error)
+                if process.poll() is not None:
                     raise RuntimeError("Owned Colony server exited before readiness; see retained server log")
                 try:
                     with urllib.request.urlopen(team["server"] + "/health", timeout=1) as response:
                         healthy = response.status == 200
-                except OSError as exc:
-                    last_error = type(exc).__name__
+                except OSError:
                     healthy = False
                 if healthy:
                     break
                 if time.monotonic() >= deadline:
-                    record("health_timeout", last_probe=last_error)
                     raise TimeoutError("Owned Colony server readiness timed out")
                 time.sleep(0.1)
-            record("healthy")
             if trail_count(team) != 0:
                 raise ValueError("Fresh fixture store contains preexisting trails")
-            record("empty_store_verified")
             yield team
         finally:
             _stop(process)
-            record("stopped", exit_code=process.poll())
 
 
 async def _mcp_preflight(team, protocol, repo, env):

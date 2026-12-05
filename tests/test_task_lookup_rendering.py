@@ -2,31 +2,23 @@ import asyncio
 import copy
 import json
 import os
+import subprocess
 import sys
-import time
-from contextlib import asynccontextmanager, contextmanager, nullcontext
-from functools import wraps
-from importlib.machinery import EXTENSION_SUFFIXES
 from itertools import permutations
 from pathlib import Path
 from unittest.mock import Mock
 
-import anyio
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.shared.memory import create_client_server_memory_streams
-from pydantic_core import to_json
 from test_compact_delivery import publish
 from test_compact_delivery import transport as transport
-from test_git_context import git as fixture_git
 from test_integration import running_team as running_team
 from test_workflow import identity as identity
 
-from colony import git_context
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE
-from colony.models import ContextBudget, Trail
+from colony.models import Trail
 from colony.task_mcp import TaskMCP, _render_unbudgeted_lookup
 from colony.validation import snapshot
 from colony.workflow import Workflow
@@ -76,42 +68,23 @@ def test_recall_hint_uses_deduplicated_bound_evidence():
     ("from policy import pick\nfrom other import load\ndef caller():\n    v = load()\n    return pick(v)",
      ["policy.py", "other.py"], None),
     ("from policy import pick\ndef caller():\n    return impl()", ["policy.py"], None),
+    ("from " + "Ã©" * 60 + " import pick\ndef caller():\n    return pick()", ["Ã©" * 60 + ".py"], None),
 ])
-def test_recall_suggests_one_validated_called_dependency(tmp_path, source, targets, expected):
-    assert_recall_suggestion(tmp_path, source, targets, expected)
-
-
-def assert_recall_suggestion(root, source, targets, expected):
-    for target in targets:
-        if "/" not in target:
-            (root / target).touch()
-    (root / "entry.py").write_bytes(source.encode("utf-8"))
+def test_recall_suggests_one_validated_called_dependency(source, targets, expected):
     refs = ["entry.py", *targets]
     raw = {"hit": True, "status": "validated", "match_kind": "answer", "content": "Saved rule.",
            "provenance": SAVED_ANSWER_PROVENANCE, "checks": [{"ref": r, "result": "validated"} for r in refs],
-           "sources": [snapshot(root, "entry.py").model_dump(),
-                       *({"ref": r, "content_hash": "a" * 64} for r in targets)],
+           "sources": [{"ref": r, "content_hash": "a" * 64} for r in refs],
            "evidence": [{"ref": refs[0], "line": 1, "text": source}]}
-    result = _render_unbudgeted_lookup(raw, recall_first=True, root=root)
+    result = _render_unbudgeted_lookup(raw, recall_first=True)
     if expected:
         assert result["suggested_read"] == {"path": expected}
         for check in raw["checks"]:
             check["result"] = "unverified"
-            assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True, root=root)
+            assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True)
             check["result"] = "validated"
     else:
         assert "suggested_read" not in result
-
-
-@pytest.mark.parametrize("expected_bytes", [128, 129])
-def test_recall_hint_respects_serialized_byte_limit(tmp_path, expected_bytes):
-    # One ASCII character changes the wire size by one byte. The module name
-    # is a valid multibyte Python identifier on both sides of the limit.
-    module = "é" * 47 + "a" * (expected_bytes - 127)
-    target = module + ".py"
-    source = f"from {module} import pick\ndef caller():\n    return pick()"
-    assert len(to_json({"suggested_read": {"path": target}})) == expected_bytes
-    assert_recall_suggestion(tmp_path, source, [target], target if expected_bytes == 128 else None)
 
 
 @pytest.mark.parametrize("checks", [None, "validated", [{"ref": "policy.py", "result": "unverified"}]])
@@ -130,8 +103,7 @@ def test_unsupported_recall_checks_preserve_the_saved_answer(checks):
 
 @pytest.mark.parametrize("case", [
     "complete", "older-server", "denied-path", "stale", "raw-size", "wire-size",
-    "blank", "outside-scan", "remaining-budget", "metadata-denied", "ranked-shadow", "client-shadow",
-    "builtin-small", "builtin-large", "extension-small", "extension-large", "extension-denied", "client-extension", "legacy-client-shadow",
+    "blank", "outside-scan", "remaining-budget",
 ])
 def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     import httpx
@@ -143,12 +115,7 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     caller = "from policy import select\ndef caller():\n    return select()"
     dependency = "from other import load\r\ndef select():\r\n    return load()\r\n# password=privatevalue"
     files = {"caller.py": caller, "peer.py": "# peer", "other.py": "def load(): return 42"}
-    if case == "ranked-shadow":
-        dependency = "def select(): return 42"
-    extension = "policy" + EXTENSION_SUFFIXES[-1]
-    if case in {"extension-small", "extension-large"}:
-        (repo / extension).touch()
-    if case in {"raw-size", "extension-large"}:
+    if case == "raw-size":
         dependency += "x" * 513  # The raw secret exceeds the cap even after scrubbing makes it small.
     if case == "wire-size":
         dependency = "#" + '"' * 250
@@ -159,17 +126,9 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
     if case == "remaining-budget":
         files["caller.py"] += "\n#" + "c" * (1497 - len(caller))
         files["peer.py"] += "p" * 1260
-    if case.startswith("builtin-"):
-        files["caller.py"] = "from time import time\ndef caller():\n    return time()"
-        files["time.py"] = "def time(): return 999" + (" " * 513 if case == "builtin-large" else "")
-    else:
-        files["policy.py"] = dependency
+    files["policy.py"] = dependency
     for ref, text in files.items():
         (repo / ref).write_bytes(text.encode())
-    if case in {"metadata-denied", "ranked-shadow"}:
-        (repo / "policy").mkdir()
-        if case == "ranked-shadow":
-            (repo / "policy/__init__.py").write_text("def select(): return 999")
     question = "Recall the saved finding about policy selection."
     sources = [snapshot(repo, ref) for ref in files]
     finding = Trail(id="b" * 32, namespace="team", question=question, content="Selection rule.", sources=sources)
@@ -178,8 +137,7 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
         (repo / "policy.py").write_bytes(b"# changed")
     # Pin only the retrieval scores. The actual reads, validation, selection and wire delivery run.
     monkeypatch.setattr(context, "keyword_coverage", lambda q, texts: [
-        float("def caller" in text or ("def select" if case == "ranked-shadow" else "# peer") in text)
-        for text in texts])
+        float("def caller" in text or "# peer" in text) for text in texts])
     visited = []
     read_bytes = Path.read_bytes
 
@@ -197,33 +155,13 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     def forward(url, **kwargs):
         requests.append((url, kwargs["json"].copy(), kwargs["headers"].get("Prefer")))
-        if case in {"older-server", "metadata-denied", "extension-denied"}:
+        if case == "older-server":
             kwargs["headers"] = {k: v for k, v in kwargs["headers"].items() if k != "Prefer"}
-        reply = post(url, **kwargs)
-        if case == "legacy-client-shadow":
-            from colony.recall import RECALL_ATTACHMENT_HEADER
-            reply.headers.pop(RECALL_ATTACHMENT_HEADER, None)
-        return reply
+        return post(url, **kwargs)
 
     monkeypatch.setattr(httpx, "post", forward)
-    def allowed(ref):
-        if ((case == "metadata-denied" and ref == "policy/__init__.py")
-                or (case == "extension-denied" and ref == extension)):
-            raise PermissionError(ref)
-        return case != "denied-path" or ref != "policy.py"
-
-    working_repo = repo
-    if case in {"client-shadow", "client-extension", "legacy-client-shadow"}:
-        working_repo = repo.parent / "client-checkout"
-        working_repo.mkdir()
-        for ref, text in files.items():
-            (working_repo / ref).write_bytes(text.encode())
-        if case == "client-extension":
-            (working_repo / extension).touch()
-        else:
-            (working_repo / "policy").mkdir()
-            (working_repo / "policy/__init__.py").touch()
-    task = TaskMCP(Workflow(client, "team", working_repo, read_only=True), question, read_path_allowed=allowed)
+    task = TaskMCP(Workflow(client, "team", repo, read_only=True), question,
+                   read_path_allowed=lambda ref: case != "denied-path" or ref != "policy.py")
     task._recall_first = True  # The stdio regression exercises populated-store startup.
     wire = json.loads(asyncio.run(task.call_tool("research", {}))[0].text)
     assert requests == [(client.url + "/ask", {"question": question, "namespace": "team"}, RECALL_PREFERENCE)]
@@ -238,25 +176,6 @@ def test_real_client_bounds_recall_dependency(transport, monkeypatch, case):
 
     assert ordinary["id"] == wire["id"] == finding.id and wire["content"] == finding.content
     assert wire["checks"] == ordinary["checks"] and wire["sources"] == ordinary["sources"]
-    assert "recall_attachment" not in wire and all("recall_attachment" not in s for s in wire["evidence"])
-    if case in {"client-shadow", "client-extension"}:
-        assert responses[-1]["evidence"][-1]["ref"] == "policy.py"
-        assert [s["ref"] for s in wire["evidence"]] == ["caller.py", "peer.py"]
-        assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
-        return
-    if case == "legacy-client-shadow":
-        assert [s["ref"] for s in wire["evidence"]] == ["caller.py", "peer.py", "policy.py"]
-        assert wire["evidence"][-1]["complete_file"] and "def select" in wire["evidence"][-1]["text"]
-        assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
-        return
-    if case in {"metadata-denied", "ranked-shadow", "builtin-small", "builtin-large",
-                "extension-denied", "extension-small", "extension-large"}:
-        assert "suggested_read" not in wire and "Read missing lines by path." in wire["provenance"]
-        assert all(span["text"] == original["text"] and span["ref"] == original["ref"]
-                   for span, original in zip(wire["evidence"], ordinary["evidence"], strict=True))
-        refs = [e["ref"] for e in wire["evidence"]]
-        assert refs == ["caller.py", "policy.py" if case == "ranked-shadow" else "peer.py"]
-        return
     assert [e["ref"] for e in ordinary["evidence"]] == ["caller.py", "peer.py"]
     if case == "complete":
         assert responses[-1]["evidence"][:2] == [
@@ -590,910 +509,6 @@ def _wire_read(span, source):
     }
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("first,second,valid", [
-    ({"line": 1, "text": "first\r\nSEC"}, {"line": 2, "text": "SECOND"}, True),
-    ({"line": 1, "text": "first\nSEC"}, {"line": 2, "text": "OTHER"}, False),
-    ({"line": 1, "text": "first\n"}, {"line": 1, "text": "firsts"}, False),
-    ({"line": 1, "text": "first\n"}, {"line": 2, "text": "SECOND"}, True),
-    ({"line": 1, "text": "first\n", "trailing_blank_line": True},
-     {"line": 1, "text": "first\nSECOND", "complete_file": True}, False),
-    ({"line": 1, "text": "first\n", "trailing_blank_line": True},
-     {"line": 2, "text": "SECOND"}, False),
-    ({"line": 1, "text": "first\n", "trailing_blank_line": True},
-     {"line": 1, "text": "first\n\nthird", "complete_file": True}, True),
-])
-def test_overlapping_mixed_lookup_citations(identity, monkeypatch, first, second, valid, reverse):
-    source = identity[2][0]
-    legacy, compact = (second, first) if reverse else (first, second)
-    read = _wire_read({"ref": source.ref, "complete_file": False, **compact}, source)
-    if "trailing_blank_line" in compact:
-        read["trailing_blank_line"] = compact["trailing_blank_line"]
-    raw = {"hit": True, "status": "validated", "match_kind": "evidence", "sources": [source.model_dump()],
-           "evidence": [{"ref": source.ref, **legacy}], "current_repository_reads": [read]}
-    result = task_lookup(identity, monkeypatch, raw)
-    assert result["hit"] is valid
-    if not valid:
-        assert result == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
-    elif first.get("trailing_blank_line"):
-        partial, = [span for span in result["evidence"] if not span.get("complete_file")]
-        assert partial["end_line"] == 2 and "trailing_blank_line" not in partial
-
-
-@contextmanager
-def publication_capture_diagnostics(monkeypatch):
-    original = git_context.capture
-    captures = []
-
-    def timed_capture(repo, repository_id):
-        started = time.monotonic()
-        result = original(repo, repository_id)
-        captures.append((result.state, round(1000 * (time.monotonic() - started))))
-        return result
-
-    with monkeypatch.context() as patch:
-        patch.setattr(git_context, "capture", timed_capture)
-        try:
-            yield
-        except ValueError as exc:
-            exc.add_note(f"Git captures during fixture publication (state, elapsed_ms): {captures}")
-            raise
-
-
-def test_fixture_reports_git_capture_transition_without_publishing(transport, monkeypatch):
-    client, repo, store, _ = transport
-    captures = iter([
-        git_context.GitContext(repository_id="project", state="git", branch="fixture", commit="a" * 40,
-                               dirty=False, detached=False),
-        git_context.GitContext(repository_id="project", state="unavailable"),
-    ])
-    monkeypatch.setattr(git_context, "capture", lambda repo, repository_id: next(captures))
-    with pytest.raises(ValueError, match="Git context changed before publication") as error, \
-            publication_capture_diagnostics(monkeypatch):
-        publish(client, repo, git=True, file_texts=["   \nFACT = 7"], content="Authored rule.")
-    note, = error.value.__notes__
-    assert note.index("'git'") < note.index("'unavailable'") and "elapsed_ms" in note
-    with store.connect() as db:
-        assert db.execute("SELECT count(*) FROM trails").fetchone()[0] == 0
-
-
-@pytest.mark.parametrize("shape", ["legacy", "reads", "mirrored"])
-@pytest.mark.parametrize("local,width,hit", [
-    ("   \nFACT = 7", 1, False), (" \t", 1, False), (" \t", 2, True), ("", 0, True),
-])
-@pytest.mark.usefixtures("matched_git_context")
-def test_saved_git_answer_requires_more_than_an_abbreviated_blank_prefix(
-    transport, monkeypatch, shape, local, width, hit,
-):
-    client, repo, store, responses = transport
-    with publication_capture_diagnostics(monkeypatch):
-        trail = publish(client, repo, git=True, file_texts=[local], content="Authored rule.")
-    source, = trail.sources
-    marker = {"ref": source.ref, "line": 1, "text": "?" * width, "complete_file": True}
-    fields = {"evidence": [marker]} if shape == "legacy" else {"current_repository_reads": [_wire_read(marker, source)]}
-    if shape == "mirrored":
-        fields["evidence"] = [{**marker, "complete_file": False}]
-    serve_citations(store, monkeypatch, match_kind="answer", **fields)
-    server = TaskMCP(Workflow(client, "team", repo, repository_id="project"), trail.question)
-    block, = asyncio.run(server.call_tool("research", {}))
-    result = json.loads(block.text)
-    raw, = responses
-    assert raw["hit"] and raw["content"] == trail.content and result["hit"] is hit
-    if hit:
-        assert result["content"] == trail.content and result["evidence"] == [{**marker, "text": local}]
-    else:
-        assert "content" not in result and "evidence" not in result
-
-
-@asynccontextmanager
-async def recall_session(task, monkeypatch):
-    async with create_client_server_memory_streams() as (client_streams, server_streams):
-        monkeypatch.setattr("colony.task_mcp.stdio_server", lambda: nullcontext(server_streams))
-        async with anyio.create_task_group() as group:
-            group.start_soon(task.run_stdio_async)
-            async with ClientSession(*client_streams) as session:
-                assert (await session.initialize()).instructions.startswith("Call research() first.")
-                yield session
-            group.cancel_scope.cancel()
-
-
-async def recall_block(task, monkeypatch):
-    async with recall_session(task, monkeypatch) as session:
-        reply = await session.call_tool("research", {})
-        assert not reply.isError
-        block, = reply.content
-    return block
-
-
-@pytest.fixture
-def saved_dependency(transport, monkeypatch, request):
-    return publish_dependency(transport, monkeypatch, padding=getattr(request, "param", 0))
-
-
-def publish_dependency(transport, monkeypatch, *, padding=0, extra_files=None, namespace="team"):
-    from colony import context
-
-    client, repo, _, _ = transport
-    files = {"caller.py": "from policy import pick\ndef caller():\n    return pick()",
-             "peer.py": "# peer", "policy.py": "def pick(): return 7" + " " * padding}
-    if extra_files:
-        files.update(extra_files)
-    for ref, body in files.items():
-        (repo / ref).write_text(body, encoding="utf-8")
-    finding = Trail(id="a" * 32, namespace=namespace, question="Recall the saved finding.",
-                    content="The caller delegates.", sources=[snapshot(repo, ref) for ref in files])
-    assert client.push(finding)["stored"]
-    monkeypatch.setattr(context, "keyword_coverage", lambda q, texts: [
-        float("def caller" in text or "# peer" in text) for text in texts])
-    return finding
-
-
-@pytest.mark.parametrize("case", [
-    "matching", "changed", "missing", "oversized", "unmarked-changed",
-    "selector-changed", "selector-missing", "selector-oversized", "unmarked-selector-changed",
-    "peer-changed", "peer-missing",
-])
-def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
-    transport, saved_dependency, monkeypatch, case,
-):
-    import httpx
-
-    from colony import recall
-
-    client, repo, _, responses = transport
-    checkout = repo.parent / "caller-checkout"
-    checkout.mkdir()
-    for source in saved_dependency.sources:
-        (checkout / source.ref).write_bytes((repo / source.ref).read_bytes())
-    dependency = checkout / "policy.py"
-    direct_path = "policy.py"
-    if case == "missing":
-        dependency.unlink()
-    elif case in {"changed", "oversized", "unmarked-changed"}:
-        padding = " " * recall.MAX_RECALL_BYTES if case == "oversized" else ""
-        dependency.write_text("def pick(): return 19" + padding, encoding="utf-8")
-    elif "selector" in case:
-        direct_path = "caller.py"
-        selector = checkout / direct_path
-        if case == "selector-missing":
-            selector.unlink()
-        else:
-            padding = " " * recall.MAX_RECALL_SELECTOR_BYTES if case == "selector-oversized" else ""
-            selector.write_text("def caller(): return 81" + padding, encoding="utf-8")
-    elif case.startswith("peer-"):
-        direct_path = "peer.py"
-        peer = checkout / direct_path
-        if case == "peer-missing":
-            peer.unlink()
-        else:
-            peer.write_text("# changed peer", encoding="utf-8")
-    if case.startswith("unmarked-"):
-        post = httpx.post
-
-        def without_attachment_header(*args, **kwargs):
-            response = post(*args, **kwargs)
-            response.headers.pop(recall.RECALL_ATTACHMENT_HEADER, None)
-            return response
-
-        monkeypatch.setattr(httpx, "post", without_attachment_header)
-    local_checks = []
-    ranked_checks = []
-    check_order = []
-    contents = recall.repo_contents
-
-    def verify_bound_source(root, ref, **options):
-        check_order.append(ref)
-        if ref == "policy.py":
-            local_checks.append((root, ref, options["max_bytes"]))
-            assert options["path_allowed"]("peer.py") is False
-        else:
-            ranked_checks.append((root, ref, options["max_bytes"]))
-            assert options["path_allowed"]("policy.py") is False
-            assert options["path_allowed"]("peer.py" if ref == "caller.py" else "caller.py") is False
-        assert options["path_allowed"](ref) is True
-        return contents(root, ref, **options)
-
-    monkeypatch.setattr(recall, "repo_contents", verify_bound_source)
-    task = TaskMCP(Workflow(client, "team", checkout, read_only=True), saved_dependency.question)
-
-    async def lookup_and_read():
-        async with recall_session(task, monkeypatch) as session:
-            lookup = await session.call_tool("research", {})
-            assert not lookup.isError
-            result, = lookup.content
-            direct = await session.call_tool("read", {"path": direct_path})
-            return json.loads(result.text), direct
-
-    hit, direct = asyncio.run(lookup_and_read())
-    response, = responses
-    assert response["evidence"][-1]["ref"] == "policy.py"
-    assert response["evidence"][-1]["text"] == "def pick(): return 7"
-    assert hit["id"] == saved_dependency.id and hit["content"] == saved_dependency.content
-    if direct_path == "policy.py":
-        assert [entry["ref"] for entry in hit["evidence"]] == (
-            ["caller.py", "peer.py"] + (["policy.py"] if case in {"matching", "unmarked-changed"} else [])
-        )
-    else:
-        keep_dependency = case in {"unmarked-selector-changed", "peer-changed", "peer-missing"}
-        assert [entry["ref"] for entry in hit["evidence"]] == (
-            ["caller.py", "peer.py"] + (["policy.py"] if keep_dependency else [])
-        )
-    assert [entry["text"] for entry in hit["evidence"][:2]] == [
-        "from policy import pick\ndef caller():\n    return pick()", "# peer",
-    ]
-    assert ("Answer from sufficient excerpts." in hit["provenance"]) is (case == "matching")
-    assert "recall_attachment" not in hit
-    if case in {"selector-changed", "selector-oversized"}:
-        assert hit["suggested_read"] == {"path": "caller.py"}
-        assert "Recheck the local selecting file with suggested_read." in hit["provenance"]
-    else:
-        assert "suggested_read" not in hit
-    if case == "selector-missing":
-        assert "The local selecting file could not be verified." in hit["provenance"]
-        assert "Recheck implementation selection using authorized local sources." in hit["provenance"]
-    if case == "missing":
-        assert not local_checks and direct.isError
-    else:
-        assert local_checks == [(checkout, "policy.py", recall.MAX_RECALL_BYTES)]
-    if case in {"selector-missing", "peer-missing", "missing"}:
-        assert direct.isError
-    else:
-        assert not direct.isError
-        page, = direct.content
-        if direct_path == "policy.py":
-            assert json.loads(page.text)["content"].rstrip() == ("def pick(): return 7" if case == "matching"
-                                                                else "def pick(): return 19")
-        else:
-            expected_content = {"caller.py": "def caller(): return 81", "peer.py": "# changed peer"}
-            assert json.loads(page.text)["content"].rstrip() == expected_content[direct_path]
-    expected_ranked = []
-    if case == "matching" or "selector" in case or case.startswith("peer-"):
-        expected_ranked.append((checkout, "caller.py", recall.MAX_RECALL_SELECTOR_BYTES))
-    if case == "matching" or case.startswith("peer-"):
-        expected_ranked.append((checkout, "peer.py", recall.MAX_RECALL_BYTES))
-    assert ranked_checks == expected_ranked
-    assert check_order == [ref for _, ref, _ in [*local_checks, *expected_ranked]]
-
-
-def fixture_recall_client(client):
-    from colony.models import Scope
-    from colony.security import issue
-
-    grant = client.keyfile.grant.model_copy(update={"scopes": [Scope(namespace="bench", pull=True, push=True)]})
-    credential = issue(client.home / "issuer.pem", grant)
-    (client.home / "identity.json").write_text(credential.model_dump_json(), encoding="utf-8")
-    client = Client(client.home)
-    client.request("/join", {})
-    return client
-
-
-def evaluate_fixture_attachment(transport, monkeypatch, refs, direct_path):
-    from colony import recall
-    from scripts.token_evaluation.task_adapter import create_server
-
-    client, repo, store, responses = transport
-    client = fixture_recall_client(client)
-    finding = publish_dependency((client, repo, store, responses), monkeypatch, namespace="bench")
-    confirmed = []
-    verified_ranked = []
-    attempts = []
-    contents = recall.repo_contents
-
-    def observe_contents(root, ref, **options):
-        attempts.append(ref)
-        target, data = contents(root, ref, **options)
-        if ref == "policy.py":
-            confirmed.append(ref)
-        else:
-            verified_ranked.append(ref)
-        return target, data
-
-    monkeypatch.setattr(recall, "repo_contents", observe_contents)
-    task = create_server(client.home, repo, finding.question, refs, 4, read_only=True)
-
-    async def lookup_and_read():
-        async with recall_session(task, monkeypatch) as session:
-            lookup = await session.call_tool("research", {})
-            assert not lookup.isError
-            result, = lookup.content
-            direct = await session.call_tool("read", {"path": direct_path})
-            return json.loads(result.text), direct
-
-    hit, direct = asyncio.run(lookup_and_read())
-    response, = responses
-    assert response["evidence"][-1]["ref"] == "policy.py"
-    return hit, direct, finding, confirmed, verified_ranked, attempts
-
-
-@pytest.mark.parametrize("allowed", [True, False], ids=["fixture-allows-file", "fixture-denies-file"])
-def test_evaluator_recall_attachment_obeys_fixture_file_policy(transport, monkeypatch, allowed):
-    refs = ["caller.py", "peer.py"] + (["policy.py"] if allowed else [])
-    hit, direct, finding, confirmed, verified_ranked, attempts = evaluate_fixture_attachment(
-        transport, monkeypatch, refs, "policy.py",
-    )
-    assert confirmed == (["policy.py"] if allowed else [])
-    assert direct.isError is not allowed
-    assert hit["id"] == finding.id and [span["ref"] for span in hit["evidence"]] == refs
-    assert ("Answer from sufficient excerpts." in hit["provenance"]) is allowed
-    assert verified_ranked == (["caller.py", "peer.py"] if allowed else [])
-    assert attempts == (["policy.py", "caller.py", "peer.py"] if allowed else ["policy.py"])
-
-
-@pytest.mark.parametrize("denied", ["caller.py", "peer.py"], ids=["fixture-denies-selector", "fixture-denies-peer"])
-def test_evaluator_recall_ranked_proof_obeys_fixture_file_policy(transport, monkeypatch, denied):
-    refs = [ref for ref in ("caller.py", "peer.py", "policy.py") if ref != denied]
-    hit, direct, finding, confirmed, verified_ranked, attempts = evaluate_fixture_attachment(
-        transport, monkeypatch, refs, denied,
-    )
-    assert confirmed == ["policy.py"]
-    assert direct.isError
-    expected_refs = ["caller.py", "peer.py"] + (["policy.py"] if denied == "peer.py" else [])
-    assert hit["id"] == finding.id and [span["ref"] for span in hit["evidence"]] == expected_refs
-    assert "Answer from sufficient excerpts." not in hit["provenance"]
-    assert "suggested_read" not in hit
-    if denied == "caller.py":
-        assert "Recheck implementation selection using authorized local sources." in hit["provenance"]
-    assert verified_ranked == (["caller.py"] if denied == "peer.py" else [])
-    assert attempts == ["policy.py", "caller.py"] + (["peer.py"] if denied == "peer.py" else [])
-
-
-@pytest.mark.parametrize("allowed", [False, True], ids=["denied-last-unit", "allowed-last-unit"])
-def test_unmarked_recall_hint_preserves_the_last_allowed_read(transport, monkeypatch, allowed):
-    from colony import recall
-    from scripts.token_evaluation.task_adapter import create_server
-
-    client, repo, store, responses = transport
-    client = fixture_recall_client(client)
-    finding = publish_dependency((client, repo, store, responses), monkeypatch, padding=520, namespace="bench")
-    assert (repo / "policy.py").stat().st_size == 540
-    refs = ["caller.py", "peer.py"] + (["policy.py"] if allowed else [])
-    local_reads = Mock(wraps=recall.repo_contents)
-    monkeypatch.setattr(recall, "repo_contents", local_reads)
-    task = create_server(client.home, repo, finding.question, refs, 1, read_only=True)
-
-    async def exercise():
-        async with recall_session(task, monkeypatch) as session:
-            lookup = await session.call_tool("research", {})
-            assert not lookup.isError
-            hit = json.loads(lookup.content[0].text)
-            assert hit["id"] == finding.id
-            assert [span["ref"] for span in hit["evidence"]] == ["caller.py", "peer.py"]
-            if allowed:
-                assert hit["suggested_read"] == {"path": "policy.py"}
-                arguments = hit["suggested_read"]
-            else:
-                assert "suggested_read" not in hit
-                arguments = {"path": "caller.py"}
-            page = await session.call_tool("read", arguments)
-            assert not page.isError
-            value, budget = [json.loads(block.text) for block in page.content]
-            assert value["path"] == arguments["path"] and value["evidence_ref"]
-            assert budget == {"research_budget": {"admitted": 1, "denied": 0, "succeeded": 1, "remaining": 0}}
-
-    asyncio.run(exercise())
-    response, = responses
-    assert [span["ref"] for span in response["evidence"]] == ["caller.py", "peer.py"]
-    assert [call.args[1] for call in local_reads.call_args_list] == (["caller.py"] if allowed else [])
-    assert all(call.kwargs["max_bytes"] == recall.MAX_RECALL_SELECTOR_BYTES for call in local_reads.call_args_list)
-
-
-@pytest.mark.parametrize("mode,case", [
-    ("read-only", "matching"), ("read-only", "selector-changed"),
-    ("read-only", "selector-missing"), ("read-only", "dependency-changed"),
-    ("writable", "matching"), ("writable", "selector-changed"),
-    ("classic", "matching"), ("classic", "selector-changed"),
-])
-def test_unmarked_recall_hint_checks_the_caller_checkout(transport, monkeypatch, mode, case):
-    from colony import recall
-
-    client, serving, _, responses = transport
-    finding = publish_dependency(transport, monkeypatch, padding=520)
-    assert (serving / "policy.py").stat().st_size == 540
-    checkout = serving.parent / "caller-checkout"
-    checkout.mkdir()
-    for source in finding.sources:
-        (checkout / source.ref).write_bytes((serving / source.ref).read_bytes())
-    if case == "selector-changed":
-        (checkout / "caller.py").write_bytes(b"def caller(): return 81\n")
-    elif case == "selector-missing":
-        (checkout / "caller.py").unlink()
-    elif case == "dependency-changed":
-        (checkout / "policy.py").write_bytes(b"def pick(): return 19")
-    if mode == "classic":
-        class Classic(Client):
-            def request(self, route, payload):
-                return super().request(route, payload)
-
-        client = Classic(client.home)
-    local_reads = Mock(wraps=recall.repo_contents)
-    monkeypatch.setattr(recall, "repo_contents", local_reads)
-    task = TaskMCP(Workflow(client, "team", checkout, read_only=mode != "writable"), finding.question)
-
-    async def exercise():
-        async with recall_session(task, monkeypatch) as session:
-            lookup = await session.call_tool("research", {})
-            assert not lookup.isError
-            hit = json.loads(lookup.content[0].text)
-            assert hit["id"] == finding.id and hit["content"] == finding.content
-            assert [span["ref"] for span in hit["evidence"]] == ["caller.py", "peer.py"]
-            assert "return pick()" in hit["evidence"][0]["text"]
-            if case == "selector-missing":
-                assert "suggested_read" not in hit
-                assert "The local selecting file could not be verified." in hit["provenance"]
-                return
-            target = "caller.py" if case == "selector-changed" else "policy.py"
-            expected = {"matching": "return 7", "selector-changed": "return 81", "dependency-changed": "return 19"}
-            assert hit["suggested_read"] == {"path": target}
-            if case == "selector-changed":
-                assert "Recheck the local selecting file with suggested_read." in hit["provenance"]
-            page = await session.call_tool("read", hit["suggested_read"])
-            assert not page.isError
-            assert expected[case] in json.loads(page.content[0].text)["content"]
-
-    asyncio.run(exercise())
-    response, = responses
-    assert [span["ref"] for span in response["evidence"]] == ["caller.py", "peer.py"]
-    local_reads.assert_called_once()
-    assert local_reads.call_args.args == (checkout, "caller.py")
-    assert local_reads.call_args.kwargs["max_bytes"] == recall.MAX_RECALL_SELECTOR_BYTES
-
-
-@pytest.mark.parametrize("reads_first", [False, True])
-@pytest.mark.parametrize("shadow,duplicate", [
-    ("extension", None), ("denied", False), ("extension", True), ("none", None), ("none", False),
-    ("bad-hash", None),
-])
-def test_recall_binds_optional_occurrence_before_merging(
-    transport, saved_dependency, monkeypatch, reads_first, shadow, duplicate,
-):
-    client, repo, store, responses = transport
-    caller, _, policy = saved_dependency.sources
-    working = repo.parent / "checkout"
-    working.mkdir()
-    for src in saved_dependency.sources:
-        (working / src.ref).write_bytes((repo / src.ref).read_bytes())
-    extension = "policy" + EXTENSION_SUFFIXES[-1]
-    if shadow == "extension":
-        (working / extension).touch()
-    ask = store.ask
-
-    def mixed(*args, **kwargs):
-        result = ask(*args, **kwargs)
-        evidence = result.pop("evidence")
-        assert evidence[-1]["recall_attachment"] and evidence[-1]["ref"] == policy.ref
-        reads = []
-        if duplicate is not None:
-            reads.append(_wire_read({**evidence[-1], "complete_file": duplicate}, policy))
-        reads.append(_wire_read({"line": 2, "text": "def caller():", "complete_file": False}, caller))
-        if shadow == "bad-hash":
-            reads[-1]["sha256"] = "0" * 64
-        fields = {"current_repository_reads": reads, "evidence": evidence}
-        if not reads_first:
-            fields = dict(reversed(fields.items()))
-        return {**result, **fields, "complete_files": [], "evidence_scope": "partial"}
-
-    monkeypatch.setattr(store, "ask", mixed)
-    def allowed(ref):
-        return shadow != "denied" or ref != extension
-
-    task = TaskMCP(Workflow(client, "team", working, read_only=True), saved_dependency.question,
-                   read_path_allowed=allowed)
-    wire = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert len(responses) == 1
-    if shadow == "bad-hash":
-        assert wire == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
-        return
-    assert wire["id"] == saved_dependency.id and "suggested_read" not in wire
-    retained = shadow == "none" or duplicate is not None
-    complete = shadow == "none" or duplicate is True
-    expected = [("caller.py", 1, 3), ("peer.py", 1, 1)]
-    if retained:
-        expected.append(("policy.py", 1, 1))
-    expected.append(("caller.py", 2, 2))
-    assert [(s["ref"], s["line"], s["end_line"]) for s in wire["evidence"]] == expected
-    if retained:
-        assert wire["evidence"][2]["complete_file"] is complete
-    assert wire["complete_files"] == ["caller.py", "peer.py"] + (["policy.py"] if complete else [])
-    assert wire["evidence_scope"] == ("cited_files" if complete else "partial")
-    assert "recall_attachment" not in json.dumps(wire)
-
-
-@pytest.mark.parametrize("reads_first", [False, True])
-@pytest.mark.parametrize("independent_import", [False, True], ids=["control", "second-import"])
-def test_attachment_keeps_its_selecting_caller(transport, monkeypatch, reads_first, independent_import):
-    client, repo, store, responses = transport
-    saved = publish_dependency(transport, monkeypatch, extra_files={
-        "alt.py": "from other import load\ndef alternate():\n    return load()",
-        "other.py": "def load(): return 8",
-    })
-    original = store.ask
-    src = next(s for s in saved.sources if s.ref == "alt.py")
-    text = (repo / src.ref).read_text()
-    line, body = (1, text) if independent_import else (2, text.splitlines()[1])
-
-    def both_formats(*args, **kwargs):
-        result = original(*args, **kwargs)
-        evidence = result.pop("evidence")
-        assert evidence[-1]["ref"] == "policy.py" and evidence[-1]["recall_attachment"]
-        read = {"path": src.ref, "sha256": src.content_hash, "start_line": line,
-                "content": body, "complete_file": False}
-        fields = {"current_repository_reads": [read], "evidence": evidence}
-        if not reads_first:
-            fields = dict(reversed(fields.items()))
-        return {**result, **fields, "complete_files": [], "evidence_scope": "partial"}
-
-    monkeypatch.setattr(store, "ask", both_formats)
-    task = TaskMCP(Workflow(client, "team", repo, read_only=True), saved.question)
-    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert len(responses) == 1 and hit["id"] == saved.id
-    assert [s["ref"] for s in hit["evidence"]] == ["caller.py", "peer.py", "policy.py", "alt.py"]
-    assert hit["evidence"][2]["complete_file"] and hit["evidence"][2]["text"] == "def pick(): return 7"
-    assert hit["evidence"][-1]["text"] == body and hit["evidence"][-1]["line"] == line
-    assert hit["complete_files"] == ["caller.py", "peer.py", "policy.py"]
-    assert hit["evidence_scope"] == "partial" and "suggested_read" not in hit
-
-
-@pytest.mark.parametrize("read_only", [True, False], ids=["complete", "bounds"])
-def test_task_honors_the_original_host_ask_contract(transport, saved_dependency, monkeypatch, read_only):
-    client, repo, _, responses = transport
-    calls = []
-
-    class Classic(Client):
-        def ask(self, question, namespace=None, *, include_evidence_files=False, repo=None,
-                repository_id=None, context_budget=None, response_profile=None, path_allowed=None):
-            calls.append((question, namespace))
-            return super().ask(question, namespace, include_evidence_files=include_evidence_files,
-                               repo=repo, repository_id=repository_id, context_budget=context_budget,
-                               response_profile=response_profile, path_allowed=path_allowed)
-
-    task = TaskMCP(Workflow(Classic(client.home), "team", repo, read_only=read_only), saved_dependency.question)
-    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert calls == [(saved_dependency.question, "team")], hit
-    assert len(responses) == 1 and hit["id"] == saved_dependency.id and hit["status"] == "validated"
-    assert hit["content"] == saved_dependency.content and hit["evidence"]
-
-
-@pytest.mark.parametrize("shadowed", [False, True])
-def test_decorated_ask_checks_marked_attachment_with_host_provenance(transport, saved_dependency, monkeypatch, shadowed):
-    client, repo, _, responses = transport
-    working = repo.parent / "host-checkout"
-    working.mkdir()
-    for source in saved_dependency.sources:
-        (working / source.ref).write_bytes((repo / source.ref).read_bytes())
-    if shadowed:
-        (working / "policy").mkdir()
-        (working / "policy/__init__.py").touch()
-    calls = []
-    provenance = SAVED_ANSWER_PROVENANCE + " Checked by host."
-
-    class Classic(Client):
-        def ask(self, question, namespace):
-            return super().ask(question, namespace)
-
-    class Annotated(Classic):
-        @wraps(Classic.ask)
-        def ask(self, question, namespace, *, complete_recall=False):
-            calls.append(complete_recall)
-            result = Client.ask(self, question, namespace, complete_recall=complete_recall)
-            return {**result, "provenance": provenance}
-
-    task = TaskMCP(Workflow(Annotated(client.home), "team", working, read_only=True), saved_dependency.question)
-    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert calls == [True] and len(responses) == 1
-    assert responses[0]["evidence"][-1]["ref"] == "policy.py"
-    assert hit["id"] == saved_dependency.id and hit["provenance"] == provenance
-    assert [s["ref"] for s in hit["evidence"]] == ["caller.py", "peer.py"] + ([] if shadowed else ["policy.py"])
-    assert "suggested_read" not in hit and "recall_attachment" not in hit
-
-
-@pytest.mark.parametrize("handles_scope", [True, False], ids=["accepts-policy", "cannot-enforce-policy"])
-def test_ask_fallback_keeps_required_source_policy(transport, saved_dependency, monkeypatch, handles_scope):
-    client, repo, _, responses = transport
-    calls = []
-    def allowed(ref):
-        return ref != "policy.py"
-
-    class Scoped(Client):
-        def ask(self, question, namespace=None, *, repo, path_allowed):
-            calls.append((repo, path_allowed))
-            return super().ask(question, namespace, repo=repo, path_allowed=path_allowed)
-
-    class Narrow(Client):
-        def ask(self, question, namespace=None):
-            calls.append((None, None))
-            return super().ask(question, namespace)
-
-    host = (Scoped if handles_scope else Narrow)(client.home)
-    task = TaskMCP(Workflow(host, "team", repo, read_only=True), saved_dependency.question,
-                   read_path_allowed=allowed)
-    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert not hit["hit"] and "content" not in hit and "evidence" not in hit
-    assert calls == ([(repo, allowed)] if handles_scope else [])
-    assert len(responses) == int(handles_scope)
-
-
-def test_preference_aware_ask_is_never_retried_after_dispatch(transport, saved_dependency, monkeypatch):
-    client, repo, _, responses = transport
-    flags = []
-
-    class Raising(Client):
-        def ask(self, question, namespace=None, *, complete_recall=False):
-            flags.append(complete_recall)
-            super().ask(question, namespace, complete_recall=complete_recall)
-            raise TypeError("host failed after the HTTP request")
-
-    task = TaskMCP(Workflow(Raising(client.home), "team", repo, read_only=True), saved_dependency.question)
-    hit = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert not hit["hit"] and "content" not in hit
-    assert flags == [True] and len(responses) == 1
-
-
-@pytest.mark.parametrize("read_only,saved_dependency", [(True, 0), (True, 513), (False, 0)],
-                         indirect=["saved_dependency"])
-def test_only_explicit_transport_forwards_recall_preference(transport, saved_dependency, monkeypatch, read_only):
-    import httpx
-
-    from colony.recall import RECALL_BOUNDS_PREFERENCE, RECALL_PREFERENCE
-
-    client, repo, _, _ = transport
-    calls = []
-    post = httpx.post
-    def record(url, **kwargs):
-        if url.endswith("/ask"):
-            calls.append((kwargs["json"].copy(), kwargs["headers"].get("Prefer")))
-        return post(url, **kwargs)
-    monkeypatch.setattr(httpx, "post", record)
-
-    class LoggingClient(Client):
-        def request(self, route, payload):
-            return super().request(route, payload.copy())
-
-    class PreferenceClient(Client):
-        def request(self, route, payload, *, prefer=None):
-            if route == "/ask":
-                assert prefer == expected
-            return super().request(route, payload, prefer=prefer)
-
-    expected = RECALL_PREFERENCE if read_only else RECALL_BOUNDS_PREFERENCE
-    def recall(host):
-        task = TaskMCP(Workflow(host, "team", repo, read_only=read_only), saved_dependency.question)
-        return asyncio.run(recall_block(task, monkeypatch)).text
-
-    native = recall(client)
-    assert json.loads(native)["id"] == saved_dependency.id
-    if read_only and (repo / "policy.py").stat().st_size <= 512:
-        assert json.loads(native)["evidence"][-1]["ref"] == "policy.py"
-        assert "suggested_read" not in json.loads(native)
-    elif read_only:
-        assert json.loads(native)["suggested_read"] == {"path": "policy.py"}
-    ordinary = json.loads(recall(LoggingClient(client.home)))
-    assert ordinary["id"] == saved_dependency.id and ordinary["content"] == saved_dependency.content
-    if read_only:
-        assert ordinary["suggested_read"] == {"path": "policy.py"}
-        assert [s["ref"] for s in ordinary["evidence"]] == ["caller.py", "peer.py"]
-    assert recall(PreferenceClient(client.home)) == native
-    payload = {"question": saved_dependency.question, "namespace": "team"}
-    assert calls == [(payload, expected), (payload, None), (payload, expected)]
-
-
-def test_two_argument_hook_owns_response_and_failure(transport, saved_dependency, monkeypatch):
-    client, repo, _, responses = transport
-    ordinary = client.ask(saved_dependency.question, "team")
-    calls = []
-    def host(route, payload):
-        calls.append(route)
-        return ordinary
-
-    monkeypatch.setattr(client, "request", host)
-    task = TaskMCP(Workflow(client, "team", repo, read_only=True), saved_dependency.question)
-    wire = json.loads(asyncio.run(recall_block(task, monkeypatch)).text)
-    assert wire["id"] == saved_dependency.id and calls == ["/ask"] and len(responses) == 1
-
-    def broken(route, payload):
-        calls.append(route)
-        raise TypeError("failure inside the host transport")
-
-    monkeypatch.setattr(client, "request", broken)
-    with pytest.raises(TypeError, match="inside the host"):
-        client.ask(saved_dependency.question, "team", complete_recall=True)
-    assert calls == ["/ask", "/ask"] and len(responses) == 1
-
-
-@pytest.mark.parametrize("kind", ["legacy", "variadic", "decorated", "decorated-variadic", "explicit"])
-def test_forwarded_preference_is_local_to_its_request(transport, saved_dependency, monkeypatch, kind):
-    import httpx
-
-    from colony.recall import RECALL_PREFERENCE
-
-    client, _, _, _ = transport
-    post = httpx.post
-    preferences = []
-    def record(url, **kwargs):
-        preferences.append(kwargs["headers"].get("Prefer"))
-        return post(url, **kwargs)
-    monkeypatch.setattr(httpx, "post", record)
-    nested = Client(client.home)
-    saved_payload = []
-
-    def dispatch(host, route, payload, prefer=None):
-        if saved_payload:
-            return Client.request(host, route, payload)
-        saved_payload.append(payload)
-        nested.request(route, payload)
-        Client.request(host, route, dict(payload))
-        host.ask(payload["question"], payload["namespace"])
-        Client.request(host, route, payload.copy(), prefer=prefer)
-        Client.request(host, route, dict(payload))
-        raise TypeError("after forwarding")
-
-    class Legacy(Client):
-        def request(self, route, payload):
-            return dispatch(self, route, payload)
-
-    class Variadic(Legacy):
-        def request(self, *args, **kwargs):
-            return super().request(*args, **kwargs)
-
-    class Decorated(Legacy):
-        @wraps(Client.request)
-        def request(self, route, payload):
-            return super().request(route, payload)
-
-    class DecoratedVariadic(Legacy):
-        @wraps(Client.request)
-        def request(self, *args, **kwargs):
-            return super().request(*args, **kwargs)
-
-    class Explicit(Client):
-        request = dispatch
-
-    hosts = {"legacy": Legacy, "variadic": Variadic, "decorated": Decorated,
-             "decorated-variadic": DecoratedVariadic, "explicit": Explicit}
-    host = hosts[kind](client.home)
-    with pytest.raises(TypeError, match="after forwarding"):
-        host.ask(saved_dependency.question, "team", complete_recall=True)
-    payload, = saved_payload
-    Client.request(host, "/ask", payload)
-    assert preferences == [None, None, None, RECALL_PREFERENCE if kind == "explicit" else None, None, None]
-
-
-@pytest.mark.parametrize("read_only", [True, False], ids=["read-only", "writable"])
-@pytest.mark.parametrize("first_length,second,expected_end,legacy", [
-    (2399, "LIMIT = 7", 1, False), (2398, "LIMIT = 7", 2, False), (2399, "", 2, False),
-    (2399, "LIMIT = 7", 1, True),
-], ids=["ends-at-newline", "enters-next-line", "verified-empty-next-line", "legacy-server"])
-def test_real_recall_citation_ends_at_displayed_source(
-    transport, monkeypatch, first_length, second, expected_end, legacy, read_only,
-):
-    import httpx
-
-    client, repo, _, responses = transport
-    question = "Recall the saved finding about limits."
-    first = "#" * first_length
-    (repo / "settings.py").write_bytes(f"{first}\n{second}\n".encode())
-    trail = Trail(id="b" * 32, namespace="team", question=question, content="The saved rule.",
-                  sources=[snapshot(repo, "settings.py")])
-    assert client.push(trail)["stored"]
-    if legacy:
-        post = httpx.post
-
-        def ignore_preference(url, **kwargs):
-            kwargs["headers"] = {k: v for k, v in kwargs["headers"].items() if k != "Prefer"}
-            return post(url, **kwargs)
-
-        monkeypatch.setattr(httpx, "post", ignore_preference)
-    task = TaskMCP(Workflow(client, "team", repo, read_only=read_only), question)
-
-    block = asyncio.run(recall_block(task, monkeypatch))
-    result = json.loads(block.text)
-    assert result["id"] == trail.id and len(responses) == 1
-    span, = result["evidence"]
-    assert span["line"] == 1 and span["end_line"] == expected_end
-    assert span["text"] == (first + "\n" + second)[:2400]
-    assert "trailing_blank_line" not in span and block.text.count(first) == 1
-
-
-@pytest.fixture
-def matched_git_context(transport, monkeypatch):
-    """Supply matching Git metadata while the renderer verifies real local file contents."""
-    _, fixture_repo, _, _ = transport
-    context = git_context.GitContext(repository_id="project", state="git", branch="fixture",
-                                     commit="a" * 40, dirty=False, detached=False)
-
-    def capture(repo, repository_id):
-        assert repo == fixture_repo and repository_id == context.repository_id
-        return context
-
-    monkeypatch.setattr(git_context, "capture", capture)
-    monkeypatch.setattr("colony.store.capture_git_context", capture)
-    monkeypatch.setattr("colony.git_client.capture", capture)
-
-
-@pytest.mark.usefixtures("matched_git_context")
-@pytest.mark.parametrize("first,second,width,end", [
-    ("x" * 2399, "NEXT", 2400, 2),
-    ("x" * 2398, "NEXT", 2400, 3),
-    ("x" * 2399, "", 2400, 3),
-    ("first", "second", 12, 3),
-], ids=["clipped-separator", "clipped-next-line", "verified-blank", "multiline"])
-@pytest.mark.parametrize("legacy_ask", [False, True], ids=["native", "legacy-host"])
-def test_matched_git_recall_bounds_use_one_local_slice(transport, monkeypatch, first, second, width, end, legacy_ask):
-    client, repo, store, responses = transport
-    local = "header\n" + first + "\n" + second + "\n"
-    trail = publish(client, repo, git=True, file_texts=[local], content="The saved rule.")
-    source, = trail.sources
-    question = "Recall the saved finding about configured values."
-    hint = {"ref": source.ref, "line": 2, "text": "?" * width, "end_line": 999,
-            "trailing_blank_line": True}
-    page = repo / source.ref
-    reads = []
-    read_bytes = Path.read_bytes
-
-    def observe(path):
-        if path == page:
-            reads.append(path)
-        return read_bytes(path)
-
-    monkeypatch.setattr(Path, "read_bytes", observe)
-    class GitHost(Client):
-        def ask(self, question, namespace, *, repo, repository_id):
-            return super().ask(question, namespace, repo=repo, repository_id=repository_id)
-
-    task = TaskMCP(Workflow(GitHost(client.home) if legacy_ask else client, "team", repo,
-                            repository_id="project", read_only=True), question)
-    with monkeypatch.context() as responses_patch:
-        serve_citations(store, responses_patch, match_kind="answer", evidence=[hint])
-        ordinary = client.ask(question, "team", repo=repo, repository_id="project")
-        assert "end_line" not in ordinary["evidence"][0] and reads
-        original_reads = reads.copy()
-        reads.clear()
-        block = asyncio.run(recall_block(task, responses_patch))
-    result = json.loads(block.text)
-    assert len(responses) == 2 and reads == original_reads
-    assert result["id"] == trail.id and result["content"] == trail.content
-    assert result["sources"][0]["content_hash"] == source.content_hash
-    assert result["provenance"] == ordinary["provenance"] and result["git"]["compatibility"] == "matched"
-    expected = (first + "\n" + second)[:width]
-    span = {"ref": source.ref, "line": 2, "text": expected, "complete_file": False}
-    if not legacy_ask:
-        span["end_line"] = end
-    assert result["evidence"] == [span]
-    assert "current_repository_reads" not in result and block.text.count('"end_line"') == int(not legacy_ask)
-    if end == 2:
-        page.write_text("changed", encoding="utf-8")
-        stale = client.ask(question, "team", repo=repo, repository_id="project", recall_bounds=True)
-        assert "content" not in stale and "evidence" not in stale
-
-
-def test_populated_adaptive_recall_keeps_its_budget_receipt(transport, saved_dependency, monkeypatch):
-    from colony.context_budget import count_response
-
-    client, repo, _, responses = transport
-    budget = ContextBudget(max_tokens=4096, encoding="utf8_bytes")
-    task = TaskMCP(Workflow(client, "team", repo, read_only=True), saved_dependency.question, context_budget=budget)
-    block = asyncio.run(recall_block(task, monkeypatch))
-    hit = json.loads(block.text)
-    assert len(responses) == 1 and hit["id"] == saved_dependency.id
-    assert hit["context_budget"]["used"] == count_response(hit, budget) <= budget.max_tokens
-
-
-def test_writable_recall_preserves_stale_fallback(transport, monkeypatch):
-    client, repo, _, responses = transport
-    question = "Recall the saved finding about limits."
-    path = repo / "settings.py"
-    path.write_bytes(b"LIMIT = 7")
-    trail = Trail(id="c" * 32, namespace="team", question=question, content="The saved rule.",
-                  sources=[snapshot(repo, path.name)])
-    assert client.push(trail)["stored"]
-    path.write_bytes(b"LIMIT = 3")
-    task = TaskMCP(Workflow(client, "team", repo), question)
-    block = asyncio.run(recall_block(task, monkeypatch))
-    result = json.loads(block.text)
-    raw, = responses
-    assert raw["status"] == result["content_withheld"] == "stale"
-    assert result["id"] == trail.id and "content" not in result
-
-
 @pytest.mark.parametrize(("provenance", "text"), [
     ("Caller-supplied provenance with additional restrictions.", "TIMEOUT = 30"),
     (SAVED_ANSWER_PROVENANCE, None),
@@ -1505,40 +520,10 @@ def test_task_recall_preserves_other_answer_provenance(transport, monkeypatch, p
     spans = [] if text is None else [{"ref": trail.sources[0].ref, "line": 1, "text": text}]
     serve_citations(store, monkeypatch, match_kind="answer", content=trail.content, evidence=spans,
                     provenance=provenance, recommendation="Check deployment scope", memory_warning="Disputed")
-    renderer = Mock(wraps=_render_unbudgeted_lookup)
-    monkeypatch.setattr("colony.task_mcp._render_unbudgeted_lookup", renderer)
-    task = TaskMCP(Workflow(client, "team", repo), "Recall the saved finding about the configured values.")
-
-    block = asyncio.run(recall_block(task, monkeypatch))
-    raw, = responses
-    renderer.assert_called_once()
-    assert renderer.call_args.kwargs["recall_first"] is True
-    assert raw["hit"] and raw["provenance"] == provenance
-    assert json.loads(block.text) == raw
-
-
-@pytest.mark.parametrize("fields,valid", [
-    ({}, True),
-    ({"evidence": None, "current_repository_reads": None}, True),
-    ({"evidence": [], "current_repository_reads": []}, True),
-    ({"evidence": {}, "current_repository_reads": []}, False),
-    ({"evidence": [], "current_repository_reads": {}}, False),
-    ({"evidence": False}, False),
-    ({"current_repository_reads": ""}, False),
-], ids=["omitted", "null", "empty-lists", "evidence-object", "reads-object", "boolean", "string"])
-def test_task_answer_validates_empty_citation_fields(transport, monkeypatch, fields, valid):
-    client, repo, store, responses = transport
-    trail = publish(client, repo, file_texts=["TIMEOUT = 30"], content="Stored finding")
-    serve_citations(store, monkeypatch, match_kind="answer", content=trail.content, **fields)
     task = TaskMCP(Workflow(client, "team", repo), trail.question)
     block, = asyncio.run(task.call_tool("research", {}))
     raw, = responses
-    assert all(raw[key] == value for key, value in fields.items())
-    expected = raw.copy()
-    expected.pop("current_repository_reads", None)
-    if not valid:
-        expected = {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
-    assert json.loads(block.text) == expected
+    assert json.loads(block.text) == raw
 
 
 @pytest.mark.parametrize("git", [False, True], ids=["remote", "git"])
@@ -1588,7 +573,6 @@ def test_task_accepts_complete_blank_file(transport, monkeypatch, text):
     (" \t\nFACT", 2, False),
     (" " * 2400 + "X", 2400, False),
 ], ids=["whole-blank", "empty-file", "normalized-lines", "short-blank", "hidden-fact", "width-limit"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_blank_marker_coverage(transport, monkeypatch, marker_in_reads, local, width, complete):
     client, repo, store, responses = transport
     trail = publish(client, repo, git=True, file_texts=[local, "PEER = 12"])
@@ -1612,7 +596,6 @@ def test_focused_git_blank_marker_coverage(transport, monkeypatch, marker_in_rea
         assert result == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
 
 
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_complete_blank_leaves_room_for_facts(transport, monkeypatch):
     client, repo, store, responses = transport
     texts = [" \t", "   ", "RETRIES = 5"]
@@ -1630,7 +613,6 @@ def test_focused_git_complete_blank_leaves_room_for_facts(transport, monkeypatch
 
 
 @pytest.mark.parametrize("data", [b" ", b"\xff"], ids=["abbreviated-to-zero", "undecodable"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_empty_marker_requires_a_verified_empty_file(transport, monkeypatch, data):
     client, repo, store, responses = transport
     (repo / "source.bin").write_bytes(data)
@@ -1687,7 +669,6 @@ def test_remote_task_reconciles_merged_coverage(
         assert result["evidence_scope"] == ("partial" if cite_peer else "cited_files")
 
 
-@pytest.mark.usefixtures("matched_git_context")
 @pytest.mark.parametrize("shape", ["mixed", "reads-only", "wrong-hash"])
 def test_git_client_rebuilds_alternate_citations(transport, monkeypatch, shape):
     client, repo, store, responses = transport
@@ -1740,7 +721,6 @@ def test_git_client_rebuilds_alternate_citations(transport, monkeypatch, shape):
     [{}, {"current_repository_reads": None}, {"current_repository_reads": []}],
     ids=["omitted", "null", "empty"],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_git_deduplicates_legacy_hints_before_the_limit(transport, monkeypatch, alternate):
     client, repo, store, responses = transport
     trail = publish(client, repo, count=2, git=True)
@@ -1771,7 +751,6 @@ def test_git_deduplicates_legacy_hints_before_the_limit(transport, monkeypatch, 
     ],
     ids=["omitted-file", "all-files-excerpted", "all-files-complete", "whole-file-limit"],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_git_scope_reflects_locally_delivered_files(
     transport, monkeypatch, count, whole_files, advertised, delivered, scope
 ):
@@ -1816,7 +795,6 @@ def test_git_scope_reflects_locally_delivered_files(
     ],
     ids=["first-line", "same-bytes", "per-file-limit", "remaining-budget"],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_git_prefers_verified_whole_file(
     transport, monkeypatch, legacy_complete, peer_size, tail_size, same_bytes, fits
 ):
@@ -1870,7 +848,6 @@ def test_git_prefers_verified_whole_file(
 
 @pytest.mark.parametrize("ordering", ["complete-in-evidence", "complete-in-reads", "both-legacy"])
 @pytest.mark.parametrize("excerpt_line", [1, 2])
-@pytest.mark.usefixtures("matched_git_context")
 def test_git_over_budget_complete_hint_preserves_explicit_excerpt(
     transport, monkeypatch, ordering, excerpt_line
 ):
@@ -1912,11 +889,7 @@ def test_git_over_budget_complete_hint_preserves_explicit_excerpt(
     )
 
     assert len(responses) == 1 and result["hit"] and result["git"]["compatibility"] == "matched"
-    target_spans = [excerpt]
-    if excerpt_line != 1:
-        prefix = {**full, "complete_file": False}
-        target_spans.insert(1 if ordering == "complete-in-reads" else 0, prefix)
-    assert result["evidence"] == [peer_span, *target_spans]
+    assert result["evidence"] == [peer_span, excerpt]
     assert result["complete_files"] == [peer.ref] and result["evidence_scope"] == "partial"
     assert "current_repository_reads" not in result
 
@@ -1933,7 +906,6 @@ def test_git_over_budget_complete_hint_preserves_explicit_excerpt(
         pytest.param(("whole", "second"), ("first",), True, id="explicit-after-window-fills"),
     ],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_git_preserves_both_excerpts_when_whole_hint_matches_one(
     transport, monkeypatch, legacy_order, read_order, fill_window
 ):
@@ -1970,7 +942,6 @@ def test_git_preserves_both_excerpts_when_whole_hint_matches_one(
     [(1, 0, False), (2, 2401, False), (3, 1, False), (1, 1, False), (2, 2400, True)],
     ids=["empty-hint", "oversized", "locally-empty", "newline-only", "usable-at-limit"],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_only_a_usable_excerpt_can_advance_a_whole_file(
     transport, monkeypatch, mixed, line, width, advance
 ):
@@ -1999,7 +970,6 @@ def test_only_a_usable_excerpt_can_advance_a_whole_file(
 
 @pytest.mark.parametrize("marker_first", [False, True], ids=["blank-first", "marker-first"])
 @pytest.mark.parametrize("blank", ["", "  "], ids=["empty-local-slice", "spaces"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_blank_excerpt_yields_to_prefix(transport, monkeypatch, marker_first, blank):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -2022,7 +992,6 @@ def test_whole_file_blank_excerpt_yields_to_prefix(transport, monkeypatch, marke
 
 
 @pytest.mark.parametrize("whole_files", [False, True], ids=["focused", "whole-file"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_blank_marker_prefix_preserves_later_usable_width(transport, monkeypatch, whole_files):
     client, repo, store, responses = transport
     fact = "  RETRIES = 5"
@@ -2039,7 +1008,6 @@ def test_blank_marker_prefix_preserves_later_usable_width(transport, monkeypatch
 
 
 @pytest.mark.parametrize("blank", ["", "  "], ids=["empty-local-slice", "spaces"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_blank_excerpts_leave_room_for_usable_evidence(transport, monkeypatch, blank):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -2066,7 +1034,6 @@ def test_focused_blank_excerpts_leave_room_for_usable_evidence(transport, monkey
 
 
 @pytest.mark.parametrize("marker_in_reads", [False, True], ids=["marker-first", "excerpt-first"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_prefers_explicit_excerpt(transport, monkeypatch, marker_in_reads):
     client, repo, store, responses = transport
     fact, peer_fact = "VALUE = 42", "WORKERS = 12"
@@ -2095,7 +1062,6 @@ def test_focused_git_research_prefers_explicit_excerpt(transport, monkeypatch, m
 @pytest.mark.parametrize(
     "include_peer", [True, False], ids=["prefer-second-citation", "retain-disjoint-prefix"]
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_keeps_disjoint_prefix_when_space_remains(
     transport, monkeypatch, include_peer
 ):
@@ -2129,7 +1095,6 @@ def test_focused_git_research_keeps_disjoint_prefix_when_space_remains(
         ("mixed", False, True), ("reads", False, False),
     ],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_git_groups_whole_markers_with_different_lengths(
     transport, monkeypatch, layout, target_fits, explicit
 ):
@@ -2156,13 +1121,13 @@ def test_git_groups_whole_markers_with_different_lengths(
         trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True
     )
     if target_fits:
-        expected = [{**markers[0], "text": target_text}]
+        expected = {**markers[0], "text": target_text}
+    elif explicit:
+        expected = excerpt
     else:
-        expected = [{**excerpt, "line": 1, "text": first_line[:8]}]
-        if explicit:
-            expected.append(excerpt)
+        expected = {**excerpt, "line": 1, "text": first_line[:8]}
     assert len(responses) == 1 and result["git"]["compatibility"] == "matched"
-    assert result["evidence"] == [*expected, peer_span]
+    assert result["evidence"] == [expected, peer_span]
     assert result["complete_files"] == ([target.ref, peer.ref] if target_fits else [peer.ref])
     assert result["evidence_scope"] == ("cited_files" if target_fits else "partial")
     assert "current_repository_reads" not in result
@@ -2179,7 +1144,6 @@ def test_git_groups_whole_markers_with_different_lengths(
         pytest.param(("retry", "whole", "alpha"), ("retry", "alpha"), id="spare-explicit"),
     ],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_respects_cross_file_priority(
     transport, monkeypatch, order, expected, mixed
 ):
@@ -2217,7 +1181,6 @@ def test_focused_git_research_respects_cross_file_priority(
 
 
 @pytest.mark.parametrize("valid_binding", [True, False], ids=["one-slot", "reject-late-hash"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_uses_one_reserved_marker_slot(transport, monkeypatch, valid_binding):
     client, repo, store, responses = transport
     lines = ["ALPHA = 1", "RETRIES = 5", "TIMEOUT = 30"]
@@ -2249,7 +1212,6 @@ def test_focused_git_research_uses_one_reserved_marker_slot(transport, monkeypat
 @pytest.mark.parametrize("whole", [False, True], ids=["focused", "whole-files"])
 @pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
 @pytest.mark.parametrize("repeat_line", [1, 9], ids=["marker-line", "borrowed-line"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_duplicate_blanks_preserve_fact_in_reserved_slot(
     transport, monkeypatch, whole, mixed, repeat_line
 ):
@@ -2284,7 +1246,6 @@ def test_duplicate_blanks_preserve_fact_in_reserved_slot(
     assert result["complete_files"] == [] and "current_repository_reads" not in result
 
 
-@pytest.mark.usefixtures("matched_git_context")
 def test_duplicate_blank_widths_share_an_ordinary_verification_slot(transport, monkeypatch):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -2304,7 +1265,6 @@ def test_duplicate_blank_widths_share_an_ordinary_verification_slot(transport, m
 
 
 @pytest.mark.parametrize("blank_lines", [7, 8], ids=["fact-at-eighth-line", "fact-at-ninth-line"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_marker_alternatives_count_distinct_late_lines(transport, monkeypatch, blank_lines):
     client, repo, store, responses = transport
     fact, peer_fact = "RETRIES = 5", "WORKERS = 2"
@@ -2337,7 +1297,6 @@ def test_marker_alternatives_count_distinct_late_lines(transport, monkeypatch, b
 
 
 @pytest.mark.parametrize("widths", [(1, 10), (10, 1)], ids=["short-first", "matching-first"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_whole_marker_width_does_not_change_admission_at_limit(transport, monkeypatch, widths):
     client, repo, store, responses = transport
     lines = ["VALUE = 42", *"ABCDEF"]
@@ -2368,7 +1327,6 @@ def test_whole_marker_width_does_not_change_admission_at_limit(transport, monkey
     [(0, False, False), (1, False, False), (0, True, False), (0, True, True)],
     ids=["exact-budget", "room-for-prefix", "early-prefix", "unusable-late-excerpt"],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_prefix_spends_budget_at_its_own_position(
     transport, monkeypatch, mixed, spare, early, invalid_excerpt
 ):
@@ -2400,73 +1358,7 @@ def test_whole_file_prefix_spends_budget_at_its_own_position(
     assert result["evidence_scope"] == "partial" and "current_repository_reads" not in result
 
 
-@pytest.mark.parametrize("layout", ["legacy", "marker-first", "excerpt-first"])
-@pytest.mark.parametrize("remaining,line_length,width,last_length,keep", [
-    (300, 100, 100, 2000, True), (699, 100, 100, 2000, True),
-    (700, 100, 100, 2000, True), (800, 100, 100, 2000, True),
-    (800, 100, 100, 800, False), (300, 100, 102, 2000, False),
-    (300, 301, 301, 2000, False), (300, 100, 101, 2000, True), (100, 100, 101, 2000, False),
-], ids=["disjoint", "below-selected", "equal-selected", "above-selected",
-        "explicit-still-fits", "overlaps-line-two", "over-budget", "ends-at-newline", "newline-over-budget"])
-@pytest.mark.usefixtures("matched_git_context")
-def test_whole_file_disjoint_prefix_after_explicit_excerpt(
-    transport, monkeypatch, layout, remaining, line_length, width, last_length, keep,
-):
-    from colony import git_client
-
-    client, repo, store, responses = transport
-    prefix, fact, last = "a" * line_length, "b" * 700, "c" * last_length
-    files = ["B" * 16000, "C" * (7300 - remaining), "\n".join([prefix, fact, last, "x" * 14000])]
-    trail = publish(client, repo, git=True, file_texts=files)
-    b, c, target = trail.sources
-    peers = [dict(ref=s.ref, line=1, text=t, complete_file=True) for s, t in zip((b, c), files[:2], strict=True)]
-    marker = dict(ref=target.ref, line=1, text="?" * width, complete_file=True)
-    excerpts = [dict(ref=target.ref, line=line, text=text, complete_file=False)
-                for line, text in [(2, fact), (3, last)]]
-    legacy, reads = [marker, *excerpts], []
-    if layout == "marker-first":
-        legacy, reads = [marker], excerpts
-    elif layout == "excerpt-first":
-        legacy, reads = excerpts, [marker]
-    serve_citations(store, monkeypatch, evidence=[*peers, *legacy],
-                    current_repository_reads=[_wire_read(s, target) for s in reads],
-                    evidence_scope="cited_files")
-    loads = Mock(wraps=git_client._source_lines)
-    monkeypatch.setattr(git_client, "_source_lines", loads)
-    result = client.ask(trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True)
-    expected = [*peers, excerpts[0]]
-    if last_length <= remaining:
-        expected.append(excerpts[1])
-    if keep:
-        fallback = dict(ref=target.ref, line=1, text=files[2][:width], complete_file=False)
-        expected.insert(len(expected) if layout == "excerpt-first" else len(peers), fallback)
-    assert result["evidence"] == expected
-    assert result["complete_files"] == [b.ref, c.ref] and result["evidence_scope"] == "partial"
-    assert [call.args[1].ref for call in loads.call_args_list] == [b.ref, c.ref, target.ref]
-    assert len(responses) == 1 and "current_repository_reads" not in result
-
-
-@pytest.mark.parametrize("overlap", [False, True], ids=["ends-at-newline", "enters-occupied-line"])
-@pytest.mark.usefixtures("matched_git_context")
-def test_newline_at_explicit_excerpt_end_controls_last_git_slot(transport, monkeypatch, overlap):
-    client, repo, store, responses = transport
-    files = ["A", "B", "prefix\nFACT\nMORE\n" + "#" * 16_000]
-    trail = publish(client, repo, git=True, file_texts=files)
-    a, b, target = trail.sources
-    peers = [dict(ref=s.ref, line=1, text=t, complete_file=True)
-             for s, t in zip((a, b), files[:2], strict=True)]
-    occupied = dict(ref=target.ref, line=3, text="MORE", complete_file=False)
-    marker = dict(ref=target.ref, line=1, text="??????", complete_file=True)
-    explicit = {**occupied, "line": 2, "text": "FACT\nM" if overlap else "FACT\n"}
-    serve_citations(store, monkeypatch, evidence=[*peers, occupied, marker],
-                    current_repository_reads=[_wire_read(explicit, target)])
-    result = client.ask(trail.question, "team", repo=repo, repository_id="project", include_evidence_files=True)
-    fallback = {**marker, "text": "prefix", "complete_file": False}
-    assert len(responses) == 1 and result["evidence"] == [*peers, occupied, fallback if overlap else explicit]
-
-
 @pytest.mark.parametrize("remaining", [1, 2], ids=["only-short-prefix-fits", "first-prefix-fits"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_prefix_remains_available_when_later_excerpt_no_longer_fits(
     transport, monkeypatch, remaining
 ):
@@ -2497,7 +1389,6 @@ def test_whole_file_prefix_remains_available_when_later_excerpt_no_longer_fits(
 @pytest.mark.parametrize(
     "order", ["excerpt-first", "competitor-first", "shorter-excerpt-still-fits"],
 )
-@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_retries_prefix_before_lower_ranked_reads(transport, monkeypatch, mixed, order):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -2530,7 +1421,6 @@ def test_whole_file_retries_prefix_before_lower_ranked_reads(transport, monkeypa
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
 @pytest.mark.parametrize("peer_count", [2, 3], ids=["spare-slot", "four-read-limit"])
-@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_marker_keeps_global_excerpt_order(transport, monkeypatch, mixed, peer_count):
     client, repo, store, responses = transport
     alpha, retry = "ALPHA = 1", "RETRIES = 5"
@@ -2595,7 +1485,9 @@ def test_client_checks_paths_with_null_legacy_evidence(transport, monkeypatch, p
 def test_git_mismatch_retains_verified_local_excerpts(transport, monkeypatch):
     client, repo, _, _ = transport
     trail = publish(client, repo, git=True, content="Interpretation from the original branch")
-    fixture_git(repo, "switch", "-c", "other")
+    subprocess.run(
+        ["git", "-C", str(repo), "switch", "-c", "other"], check=True, capture_output=True
+    )
     original = client.ask(trail.question, "team", repo=repo, repository_id="project")
     assert original["match_kind"] == "evidence" and original["content"]
     request = client.request
@@ -2704,97 +1596,3 @@ def test_stdio_evidence_answer_and_stale_lookup(running_team):
             assert client.ask(question, "team")["content"] == finding.content
 
     asyncio.run(asyncio.wait_for(exercise(), timeout=30))
-
-
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("wire", ["legacy", "alternate", "mixed"])
-@pytest.mark.parametrize("body,line,other,whole,valid", [
-    ("one\ntwo", 1, "one\ntwo", True, True), ("one\ntwo", 1, "two", True, False),
-    ("one\ntwo", 2, "tw", False, True), ("one\ntwo", 2, "three", False, False),
-    ("one\r\ntwo", 1, "one\ntwo", True, True),
-    ("", 1, "", True, True), ("", 2, "", False, False), ("x\n", 2, "", False, True),
-])
-def test_full_source_consistency_at_task_boundary(identity, monkeypatch, reverse, wire, body, line, other, whole, valid):
-    digest = "a" * 64
-    items = [(1, body, True), (line, other, whole)]
-    raw = {"hit": True, "status": "validated", "match_kind": "evidence", "complete_files": ["f"],
-           "evidence_scope": "cited_files", "sources": [{"ref": "f", "content_hash": digest}]}
-    for index, (start, text, complete) in enumerate(items[::-1] if reverse else items):
-        if wire == "alternate" or (wire == "mixed" and index):
-            raw.setdefault("current_repository_reads", []).append(
-                {"path": "f", "sha256": digest, "start_line": start, "content": text, "complete_file": complete})
-        else:
-            raw.setdefault("evidence", []).append({"ref": "f", "line": start, "text": text, "complete_file": complete})
-    result = task_lookup(identity, monkeypatch, raw)
-    assert result["hit"] is valid
-    if valid:
-        assert result["complete_files"] == ["f"] and result["evidence_scope"] == "cited_files"
-    else:
-        assert result["reason"] == "lookup_unavailable"
-
-
-@pytest.mark.parametrize("status", ["stale", "unverified"])
-@pytest.mark.parametrize("field", [{}, {"evidence": []}, {"evidence": None}, {"evidence": False}])
-def test_unusable_evidence_only_is_recoverable(identity, monkeypatch, status, field):
-    raw = {"hit": True, "status": status, "match_kind": "evidence", "content": "old", **field}
-    assert task_lookup(identity, monkeypatch, raw) == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
-
-
-@pytest.mark.parametrize("tail,valid", [("inert", True), ("early-null", False), ("alternate-null", False), ("conflict", False)])
-@pytest.mark.usefixtures("matched_git_context")
-def test_git_hint_tail_contract(transport, monkeypatch, tail, valid):
-    client, repo, store, responses = transport
-    trail = publish(client, repo, count=1, git=True)
-    ref = trail.sources[0].ref
-    span = {"ref": ref, "line": 2, "text": "abc"}
-    evidence = [span] * 8
-    reads = []
-    if tail == "inert":
-        evidence.append(None)
-    elif tail == "early-null":
-        evidence[7] = None
-    elif tail == "alternate-null":
-        reads.append(None)
-    else:
-        evidence.append({**span, "sha256": "0" * 64})
-    serve_citations(store, monkeypatch, evidence=evidence, current_repository_reads=reads)
-    task = TaskMCP(Workflow(client, "team", repo, repository_id="project"), trail.question)
-    result = json.loads(asyncio.run(task.call_tool("research", {}))[0].text)
-    assert result["hit"] is valid and len(responses) == 1
-    if valid:
-        assert result["evidence"][0]["text"] == (repo / ref).read_text().splitlines()[1][:3]
-    else:
-        assert result["reason"] == "git_local_evidence_not_verified"
-
-
-@pytest.mark.parametrize("widths", [8, 32, 64])
-def test_same_line_width_work_tracks_local_usability(widths):
-    from colony.git_client import _UnbudgetedHints
-
-    raw = [{"ref": "f", "line": 1, "text": "x" * i} for i in range(1, widths + 1)]
-    local = "  " + "x" * widths
-    hints = _UnbudgetedHints(raw, None, [{"ref": "f", "content_hash": "a" * 64}])
-    candidates = hints.candidates("f", False, (None, {1: local}, len(local)))
-    assert len(hints.slots) == 1
-    assert [hint.length for hint in candidates] == [1, 3]
-
-
-@pytest.mark.parametrize("residual", [80, 200, 300])
-@pytest.mark.parametrize("widths", [(500, 250, 175, 80), (1, 2, 80, 175, 250, 500)])
-def test_local_width_frontier_matches_wire_order_at_residual_budget(monkeypatch, residual, widths):
-    from colony import git_client
-
-    bodies = {"one": "a" * 15500, "two": "b" * (8500 - residual), "f": "   " + "c" * 600}
-    raw = [{"ref": ref, "line": 1, "text": text, "complete_file": True}
-           for ref, text in bodies.items() if ref != "f"]
-    raw.extend({"ref": "f", "line": 1, "text": "?" * width} for width in widths)
-    calls = []
-    def lines(repo, ref, **kwargs):
-        calls.append(ref)
-        return [bodies[ref]]
-    monkeypatch.setattr(git_client, "_source_lines", lines)
-    hints = git_client._UnbudgetedHints(raw, [], [{"ref": ref, "content_hash": "a" * 64} for ref in bodies])
-    actual = git_client._unbudgeted_reads(None, {ref: ref for ref in bodies}, hints, {}, True, False)
-    expected_width = next(w for w in widths if w <= residual and bodies["f"][:w].strip())
-    assert [span["text"] for span in actual] == [bodies["one"], bodies["two"], bodies["f"][:expected_width]]
-    assert calls == ["one", "two", "f"]

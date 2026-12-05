@@ -878,15 +878,3 @@ with their original pinned evaluator. Do not rewrite, remask, regrade or relabel
 historical campaigns using `/10`. Questions, actor prompts, budgets, runtime
 behavior and completion/correctness/grounding obligations are unchanged. The review
 instruction hash and receipt/protocol versions identify the new evidence projection.
-
-
-### Prospective collector version 20
-
-Saved version 19 packets and grades remain bound to their original collector. Version 20
-checks output shape mechanically and credits requested information wherever it appears in
-the answer. Its report includes the planned scenario, observed lookup and publication
-attempts, stored outcomes, source-unit admissions and denials, sidecar status and worker
-usage. Single-copy evidence coverage counts a validated evidence-only task response with
-one evidence representation. Grading cost is separate and unavailable. A missing terminal
-sidecar record marks partial observations. Local readiness timings and child exit codes
-are retained alongside the private server log.

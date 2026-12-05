@@ -1,6 +1,5 @@
 import io
 import json
-import queue
 import subprocess
 import sys
 import threading
@@ -9,72 +8,6 @@ from pathlib import Path
 import pytest
 
 from scripts.native_host_trace import Trace
-
-
-def test_normal_exit_returns_with_stalled_metadata(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    import scripts.native_host_trace as module
-
-    entered, release, returned = threading.Event(), threading.Event(), threading.Event()
-    log = tmp_path / 'trace'
-    raw = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
-    output = io.BytesIO()
-    codes = []
-
-    def stalled_open(*args, **kwargs):
-        entered.set()
-        assert release.wait(10)
-        return open(*args, **kwargs)
-
-    monkeypatch.setattr(module, 'open', stalled_open, raising=False)
-    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw)))
-    monkeypatch.setattr(sys, 'stdout', SimpleNamespace(buffer=output))
-
-    def relay():
-        codes.append(module.relay([sys.executable, '-c', 'import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())'],
-                                  log, True))
-        returned.set()
-
-    worker = threading.Thread(target=relay)
-    worker.start()
-    try:
-        assert entered.wait(3) and returned.wait(4)
-        assert codes == [0] and output.getvalue() == raw
-    finally:
-        release.set()
-        worker.join(5)
-
-
-def test_queue_timeout_before_normal_close_preserves_summary(tmp_path, monkeypatch):
-    from scripts.native_host_trace import MetadataSink
-
-    timed_out, resume = threading.Event(), threading.Event()
-    get = queue.Queue.get
-
-    def paused_get(self, *args, **kwargs):
-        try:
-            return get(self, *args, **kwargs)
-        except queue.Empty:
-            timed_out.set()
-            assert resume.wait(5)
-            raise
-
-    monkeypatch.setattr(queue.Queue, "get", paused_get)
-    log = tmp_path / 'trace'
-    sink = MetadataSink(log)
-    try:
-        assert timed_out.wait(3)
-        Trace(sink, True).finish()
-        closer = threading.Thread(target=lambda: sink.close(drain=True))
-        closer.start()
-        assert sink.closed.wait(3)
-    finally:
-        resume.set()
-        sink.worker.join(5)
-    closer.join(5)
-    assert json.loads(log.read_text())["event"] == "summary"
-    assert sink.items.empty() and not sink.failed.is_set()
 
 
 def observe(trace, direction, **value):
@@ -101,29 +34,6 @@ def summary(trace, stream):
     text = stream.getvalue()
     assert 'SECRET' not in text and 'PRIVATE_REFERENCE' not in text
     return json.loads(text.splitlines()[-1])
-
-
-@pytest.mark.parametrize('host,experimental,response_id,failed,expected', [
-    (True, {'colony/publication': {'eligible': False}}, 1, False, False),
-    (True, {'colony/publication': {'eligible': True}}, 1, False, True),
-    (False, {'colony/publication': {'eligible': True}}, 1, False, False),
-    (True, {}, 1, False, True),  # Older target.
-    (True, {'colony/publication': {'eligible': 0}}, 1, False, True),
-    (True, {'colony/publication': {'eligible': False}}, 9, False, True),
-    (True, {'colony/publication': {'eligible': False}}, 1, True, True),
-])
-def test_only_correlated_adapter_policy_can_narrow_host_permission(host, experimental, response_id,
-                                                                  failed, expected):
-    stream = io.StringIO()
-    trace = Trace(stream, host)
-    observe(trace, 'request', id=1, method='initialize')
-    observe(trace, 'response', id=response_id, result={'capabilities': {'experimental': experimental}},
-            **({'error': {'code': -1}} if failed else {}))
-    observe(trace, 'request', id=3, method='tools/call', params={'name': 'read'})
-    response(trace, 3, {'evidence_ref': 'PRIVATE_REFERENCE', 'capabilities': {'experimental': experimental}})
-    result = summary(trace, stream)
-    assert result['eligible'] is expected
-    assert result['status'] == ('ready_refresh_unobserved' if expected else 'not_eligible')
 
 
 @pytest.mark.parametrize('eligible,read_done,refreshed,status', [

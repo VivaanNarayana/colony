@@ -6,10 +6,8 @@ import socket
 import sqlite3
 import subprocess
 import sys
-import threading
 import time
 import tomllib
-from collections import deque
 from contextlib import asynccontextmanager
 
 import httpx
@@ -38,7 +36,6 @@ def running_team(tmp_path):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    started = time.monotonic()
     server = subprocess.Popen(
         [
             sys.executable,
@@ -55,29 +52,15 @@ def running_team(tmp_path):
             str(port),
         ],
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     )
-    # Drain continuously so a noisy child cannot fill its pipe. Only a bounded
-    # tail lives in memory, and the failure report contains allowlisted labels.
-    tail = deque(maxlen=8)
-
-    def drain_stderr():
-        with server.stderr as stream:
-            for chunk in iter(lambda: stream.read1(1024), b""):
-                tail.append(chunk)
-
-    reader = threading.Thread(target=drain_stderr, daemon=True)
-    reader.start()
-    last_probe = "none"
     try:
         for _ in range(100):
             try:
-                status = httpx.get(url + "/health", timeout=0.2).status_code
-                last_probe = f"HTTP {status}"
-                if status == 200:
+                if httpx.get(url + "/health", timeout=0.2).status_code == 200:
                     break
-            except httpx.TransportError as exc:
-                last_probe = type(exc).__name__
+            except httpx.TransportError:
+                pass
             if server.poll() is not None:
                 pytest.fail("Server exited during startup")
             time.sleep(0.05)
@@ -107,19 +90,6 @@ def running_team(tmp_path):
             cli("--home", home, "join", key, "--issuer", admin / "issuer.pub")
             homes[name] = home
         yield cli, homes, repo, tmp_path
-    except pytest.fail.Exception as exc:
-        code = server.poll()
-        if code is not None:
-            reader.join(timeout=0.5)
-        output = b"".join(tail.copy()).lower()
-        markers = (b"paging file", b"winerror 1455", b"memoryerror", b"dll load failed",
-                   b"address already in use", b"error while attempting to bind", b"modulenotfounderror",
-                   b"importerror", b"permissionerror", b"filenotfounderror", b"operationalerror")
-        observed = [marker.decode() for marker in markers if marker in output]
-        exc.add_note(f"Server startup: exit_code={code}, elapsed_ms={round(1000 * (time.monotonic() - started))}, "
-                     f"last_probe={last_probe}, database_created={(tmp_path / 'data' / 'colony.db').is_file()}, "
-                     f"stderr_markers={observed}")
-        raise
     finally:
         server.terminate()
         try:
@@ -127,24 +97,6 @@ def running_team(tmp_path):
         except subprocess.TimeoutExpired:
             server.kill()
             server.wait(timeout=5)
-        reader.join(timeout=0.5)
-
-
-def test_failed_server_startup_reports_only_bounded_diagnostics(tmp_path, monkeypatch):
-    launch = subprocess.Popen
-
-    def failed_server(command, **kwargs):
-        if command[1:4] == ["-m", "colony.cli", "serve"]:
-            command = [sys.executable, "-c", "import sys;sys.stderr.write('x'*16000+' PRIVATE WinError 1455');sys.exit(7)"]
-        return launch(command, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", failed_server)
-    team = running_team.__wrapped__(tmp_path)
-    with pytest.raises(pytest.fail.Exception, match="Server exited during startup") as error:
-        next(team)
-    note, = error.value.__notes__
-    assert "exit_code=7" in note and "winerror 1455" in note and "database_created=False" in note
-    assert "PRIVATE" not in note and len(note) < 512
 
 
 def test_real_cli_two_agents_capture_and_stale(running_team):
