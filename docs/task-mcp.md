@@ -233,11 +233,16 @@ Embedded hosts opt into recall enrichment by declaring the applicable keyword on
 can declare `prefer` and forward it on the intended HTTP call. Legacy hooks receive
 ordinary lookups. Repository and path restrictions apply to both routes.
 A same-name package or native extension can take precedence over a flat Python module.
-The server identifies its optional attachment so the task client can omit a module shadowed
-in the caller’s checkout. Independently ranked excerpts retain their citations.
-When the server attaches a dependency, each ranked excerpt that exactly matches its complete cached file also
-carries `complete_file: true`. If every delivered span is whole, the task response
-places current citations before the saved finding and its attachment metadata.
+The server identifies its optional attachment. Before keeping it, the task client checks
+that the module is available in the caller’s checkout and that its file and at least one
+cited file that imports and calls it match their source hashes. The dependency check is
+limited to 512 bytes. The client can check up to two selecting files of up to 4,096 bytes
+each. A missing, changed, denied or oversized file cannot establish that dependency.
+Independently ranked excerpts retain their citations.
+When every delivered span covers a whole file, the client can give sufficient-excerpt
+guidance and place the citations first. This requires all those files to match locally.
+The check covers up to three spans, uses 512 bytes for any additional file and reuses
+each file’s verification within the lookup.
 An optional `suggested_read` gives arguments for one ordinary read when a visible
 Python import and call point to a single validated source without usable excerpts.
 The hint fits within 128 serialized bytes. On this route the first tool catalog

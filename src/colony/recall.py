@@ -4,6 +4,7 @@ import ast
 import hashlib
 import stat
 from importlib.machinery import EXTENSION_SUFFIXES, BuiltinImporter, FrozenImporter, all_suffixes
+from typing import NamedTuple
 
 from pydantic_core import to_json
 
@@ -13,6 +14,12 @@ RECALL_PREFERENCE = "colony-recall-dependency"
 RECALL_BOUNDS_PREFERENCE = "colony-recall-bounds"
 RECALL_ATTACHMENT_HEADER = "Colony-Recall-Attachment"
 MAX_RECALL_BYTES = 512
+MAX_RECALL_SELECTOR_BYTES = 4096
+
+
+class RecallDependency(NamedTuple):
+    path: str
+    selectors: tuple[str, ...]
 
 
 def _called_import_paths(span):
@@ -112,12 +119,14 @@ def flat_module_available(root, path, path_allowed=None):
         return False
 
 
-def recall_attachment_matches(root, path, content_hash, path_allowed=None, *, attachment_allowed=None):
-    """Bind the optional serving-checkout attachment to one authorized caller file."""
-    if not flat_module_available(root, path, path_allowed):
+def recall_source_matches(
+    root, path, content_hash, path_allowed=None, *, attachment_allowed=None, max_bytes=MAX_RECALL_BYTES,
+):
+    """Match a bounded read of exactly one authorized caller source."""
+    if root is None:
         return False
 
-    def attachment_only(ref):
+    def source_only(ref):
         return (
             ref == path
             and (path_allowed is None or path_allowed(ref) is True)
@@ -125,27 +134,50 @@ def recall_attachment_matches(root, path, content_hash, path_allowed=None, *, at
         )
 
     try:
-        _, data = repo_contents(root, path, path_allowed=attachment_only, max_bytes=MAX_RECALL_BYTES)
+        _, data = repo_contents(root, path, path_allowed=source_only, max_bytes=max_bytes)
     except (OSError, ValueError):
         return False
     return hashlib.sha256(data).hexdigest() == content_hash
 
 
-def suggested_path(evidence, refs, validated):
-    """Choose one missing attached file from direct calls in delivered evidence."""
+def recall_read_hint(path):
+    hint = {"path": path}
+    return hint if len(to_json({"suggested_read": hint})) <= 128 else None
+
+
+def selector_recheck_allowed(root, ref, path_allowed=None, *, attachment_allowed=None):
+    """Allow a hint for a named local path, including a presently missing file."""
+    if root is None:
+        return False
+    try:
+        return (
+            (path_allowed is None or path_allowed(ref) is True)
+            and (attachment_allowed is None or attachment_allowed(ref) is True)
+            and (root / ref).resolve().relative_to(root.resolve()).as_posix() == ref
+        )
+    except Exception:
+        return False
+
+
+def suggested_dependency(evidence, refs, validated):
+    """Choose one missing attached file and the citations that select it."""
     usable = {s["ref"] for s in evidence if s.get("complete_file") or s["text"].strip()}
     missing = (refs & validated) - usable
     if not missing:
         return None
-    called = set()
+    selectors = {}
     for span in evidence:
         if span["ref"] in validated:
-            called.update(_called_import_paths(span))
-    targets = called & missing
-    if len(targets) != 1:
+            for candidate in _called_import_paths(span) & missing:
+                selectors.setdefault(candidate, []).append(span["ref"])
+    if len(selectors) != 1:
         return None
-    path = targets.pop()
-    hint = {"suggested_read": {"path": path}}
-    if path.removesuffix(".py") + "/__init__.py" in refs or len(to_json(hint)) > 128:
+    path, selecting_refs = next(iter(selectors.items()))
+    if path.removesuffix(".py") + "/__init__.py" in refs or recall_read_hint(path) is None:
         return None
-    return path
+    return RecallDependency(path, tuple(dict.fromkeys(selecting_refs)))
+
+
+def suggested_path(evidence, refs, validated):
+    dependency = suggested_dependency(evidence, refs, validated)
+    return dependency.path if dependency is not None else None

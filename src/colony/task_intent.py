@@ -19,14 +19,18 @@ _PATH_LIKE = r"(?:[\w./\\-]*[/\\][\w./\\-]+|[\w./\\-]+\.\w+)"
 _NON_FILE_END = rf"(?![/\\]|\.\w|\s+{_FROM_ORIGIN}(?:file\b|{_PATH_LIKE}))"
 _DETAIL_END = rf"(?:id|identifier|contents?|rule|summary)\b{_NON_FILE_END}"
 _FIRST_ACTION = r"before\s+(?:(?:doing|you\s+do)\s+)?anything\s+else\b"
-_FINDING_END = (
-    rf"{_NON_FILE_END}(?=(?:[’']s)?\s+{_DETAIL_END}"
+_FINDING_BOUNDARY = (
+    rf"(?:[’']s)?\s+{_DETAIL_END}"
     r"|\s+(?:about|for|from|on|and|after|earlier|first)\b"
-    rf"|\s+(?:once\s+{_RECALL_SOURCE_STEP}|(?:but\s+)?{_FIRST_ACTION})|\s*[.!?;,]|\s*$)"
+    rf"|\s+(?:once\s+{_RECALL_SOURCE_STEP}|(?:but\s+)?{_FIRST_ACTION})|\s*[.!?;,]|\s*$"
 )
+_FINDING_END = rf"{_NON_FILE_END}(?={_FINDING_BOUNDARY})"
+# The suffix orders a direct request. It can describe an event when it follows a question.
+_DIRECT_RECALL_END = rf"{_NON_FILE_END}(?={_FINDING_BOUNDARY}|\s+before\s+{_RECALL_SOURCE_STEP})"
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
-    r"\b(?:read|look\s+up|retrieve|(?P<ongoing>reading|looking\s+up|retrieving)|(?P<past>looked\s+up|retrieved))"
+    rf"\b(?:read|look\s+up|retrieve)(?=\s+{_FINDING_DETAIL}{_FINDING}{_DIRECT_RECALL_END})"
+    r"|\b(?:(?P<ongoing>reading|looking\s+up|retrieving)|(?P<past>looked\s+up|retrieved))"
     rf"(?=\s+{_FINDING_DETAIL}{_FINDING}{_FINDING_END})",
     re.IGNORECASE,
 )
@@ -39,7 +43,7 @@ _RECALL_REQUEST = re.compile(
     (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?P<recall_action>{_ANSWER_ACTION}|recall)\s+
-        {_FINDING_DETAIL}{_FINDING}{_FINDING_END}
+        {_FINDING_DETAIL}{_FINDING}(?(other_action){_FINDING_END}|{_DIRECT_RECALL_END})
       | what(?:\s+(?:is|was)|[’']s)\s+(?:the\s+(?:id|identifier|content|rule)\s+of\s+{_FINDING}{_FINDING_END}
                                |in\s+{_FINDING}{_FINDING_END}
                                |(?=(?:the|our|my|your|that)\s+){_FINDING}{_FINDING_END}

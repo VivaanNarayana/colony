@@ -659,6 +659,7 @@ def test_fixture_reports_git_capture_transition_without_publishing(transport, mo
 @pytest.mark.parametrize("local,width,hit", [
     ("   \nFACT = 7", 1, False), (" \t", 1, False), (" \t", 2, True), ("", 0, True),
 ])
+@pytest.mark.usefixtures("matched_git_context")
 def test_saved_git_answer_requires_more_than_an_abbreviated_blank_prefix(
     transport, monkeypatch, shape, local, width, hit,
 ):
@@ -725,7 +726,11 @@ def publish_dependency(transport, monkeypatch, *, padding=0, extra_files=None, n
     return finding
 
 
-@pytest.mark.parametrize("case", ["matching", "changed", "missing", "oversized", "unmarked-changed"])
+@pytest.mark.parametrize("case", [
+    "matching", "changed", "missing", "oversized", "unmarked-changed",
+    "selector-changed", "selector-missing", "selector-oversized", "unmarked-selector-changed",
+    "peer-changed", "peer-missing",
+])
 def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
     transport, saved_dependency, monkeypatch, case,
 ):
@@ -739,12 +744,28 @@ def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
     for source in saved_dependency.sources:
         (checkout / source.ref).write_bytes((repo / source.ref).read_bytes())
     dependency = checkout / "policy.py"
+    direct_path = "policy.py"
     if case == "missing":
         dependency.unlink()
-    elif case != "matching":
+    elif case in {"changed", "oversized", "unmarked-changed"}:
         padding = " " * recall.MAX_RECALL_BYTES if case == "oversized" else ""
         dependency.write_text("def pick(): return 19" + padding, encoding="utf-8")
-    if case == "unmarked-changed":
+    elif "selector" in case:
+        direct_path = "caller.py"
+        selector = checkout / direct_path
+        if case == "selector-missing":
+            selector.unlink()
+        else:
+            padding = " " * recall.MAX_RECALL_SELECTOR_BYTES if case == "selector-oversized" else ""
+            selector.write_text("def caller(): return 81" + padding, encoding="utf-8")
+    elif case.startswith("peer-"):
+        direct_path = "peer.py"
+        peer = checkout / direct_path
+        if case == "peer-missing":
+            peer.unlink()
+        else:
+            peer.write_text("# changed peer", encoding="utf-8")
+    if case.startswith("unmarked-"):
         post = httpx.post
 
         def without_attachment_header(*args, **kwargs):
@@ -754,15 +775,23 @@ def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
 
         monkeypatch.setattr(httpx, "post", without_attachment_header)
     local_checks = []
+    ranked_checks = []
+    check_order = []
     contents = recall.repo_contents
 
-    def verify_only_dependency(root, ref, **options):
-        local_checks.append((root, ref, options["max_bytes"]))
+    def verify_bound_source(root, ref, **options):
+        check_order.append(ref)
+        if ref == "policy.py":
+            local_checks.append((root, ref, options["max_bytes"]))
+            assert options["path_allowed"]("peer.py") is False
+        else:
+            ranked_checks.append((root, ref, options["max_bytes"]))
+            assert options["path_allowed"]("policy.py") is False
+            assert options["path_allowed"]("peer.py" if ref == "caller.py" else "caller.py") is False
         assert options["path_allowed"](ref) is True
-        assert options["path_allowed"]("peer.py") is False
         return contents(root, ref, **options)
 
-    monkeypatch.setattr(recall, "repo_contents", verify_only_dependency)
+    monkeypatch.setattr(recall, "repo_contents", verify_bound_source)
     task = TaskMCP(Workflow(client, "team", checkout, read_only=True), saved_dependency.question)
 
     async def lookup_and_read():
@@ -770,7 +799,7 @@ def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
             lookup = await session.call_tool("research", {})
             assert not lookup.isError
             result, = lookup.content
-            direct = await session.call_tool("read", {"path": "policy.py"})
+            direct = await session.call_tool("read", {"path": direct_path})
             return json.loads(result.text), direct
 
     hit, direct = asyncio.run(lookup_and_read())
@@ -778,23 +807,50 @@ def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
     assert response["evidence"][-1]["ref"] == "policy.py"
     assert response["evidence"][-1]["text"] == "def pick(): return 7"
     assert hit["id"] == saved_dependency.id and hit["content"] == saved_dependency.content
-    assert [entry["ref"] for entry in hit["evidence"]] == (
-        ["caller.py", "peer.py"] + (["policy.py"] if case in {"matching", "unmarked-changed"} else [])
-    )
+    if direct_path == "policy.py":
+        assert [entry["ref"] for entry in hit["evidence"]] == (
+            ["caller.py", "peer.py"] + (["policy.py"] if case in {"matching", "unmarked-changed"} else [])
+        )
+    else:
+        keep_dependency = case in {"unmarked-selector-changed", "peer-changed", "peer-missing"}
+        assert [entry["ref"] for entry in hit["evidence"]] == (
+            ["caller.py", "peer.py"] + (["policy.py"] if keep_dependency else [])
+        )
+    assert [entry["text"] for entry in hit["evidence"][:2]] == [
+        "from policy import pick\ndef caller():\n    return pick()", "# peer",
+    ]
     assert ("Answer from sufficient excerpts." in hit["provenance"]) is (case == "matching")
     assert "recall_attachment" not in hit
+    if case.startswith("selector-"):
+        assert hit["suggested_read"] == {"path": "caller.py"}
+        assert "Recheck the local selecting file with suggested_read." in hit["provenance"]
+    else:
+        assert "suggested_read" not in hit
     if case == "missing":
         assert not local_checks and direct.isError
     else:
         assert local_checks == [(checkout, "policy.py", recall.MAX_RECALL_BYTES)]
+    if case in {"selector-missing", "peer-missing", "missing"}:
+        assert direct.isError
+    else:
         assert not direct.isError
         page, = direct.content
-        assert json.loads(page.text)["content"].rstrip() == ("def pick(): return 7" if case == "matching"
-                                                            else "def pick(): return 19")
+        if direct_path == "policy.py":
+            assert json.loads(page.text)["content"].rstrip() == ("def pick(): return 7" if case == "matching"
+                                                                else "def pick(): return 19")
+        else:
+            expected_content = {"caller.py": "def caller(): return 81", "peer.py": "# changed peer"}
+            assert json.loads(page.text)["content"].rstrip() == expected_content[direct_path]
+    expected_ranked = []
+    if case == "matching" or "selector" in case or case.startswith("peer-"):
+        expected_ranked.append((checkout, "caller.py", recall.MAX_RECALL_SELECTOR_BYTES))
+    if case == "matching" or case.startswith("peer-"):
+        expected_ranked.append((checkout, "peer.py", recall.MAX_RECALL_BYTES))
+    assert ranked_checks == expected_ranked
+    assert check_order == [ref for _, ref, _ in [*local_checks, *expected_ranked]]
 
 
-@pytest.mark.parametrize("allowed", [True, False], ids=["fixture-allows-file", "fixture-denies-file"])
-def test_evaluator_recall_attachment_obeys_fixture_file_policy(transport, monkeypatch, allowed):
+def evaluate_fixture_attachment(transport, monkeypatch, refs, direct_path):
     from colony import recall
     from colony.models import Scope
     from colony.security import issue
@@ -807,13 +863,18 @@ def test_evaluator_recall_attachment_obeys_fixture_file_policy(transport, monkey
     client = Client(client.home)
     client.request("/join", {})
     finding = publish_dependency((client, repo, store, responses), monkeypatch, namespace="bench")
-    refs = ["caller.py", "peer.py"] + (["policy.py"] if allowed else [])
     confirmed = []
+    verified_ranked = []
+    attempts = []
     contents = recall.repo_contents
 
     def observe_contents(root, ref, **options):
+        attempts.append(ref)
         target, data = contents(root, ref, **options)
-        confirmed.append(ref)
+        if ref == "policy.py":
+            confirmed.append(ref)
+        else:
+            verified_ranked.append(ref)
         return target, data
 
     monkeypatch.setattr(recall, "repo_contents", observe_contents)
@@ -824,16 +885,45 @@ def test_evaluator_recall_attachment_obeys_fixture_file_policy(transport, monkey
             lookup = await session.call_tool("research", {})
             assert not lookup.isError
             result, = lookup.content
-            direct = await session.call_tool("read", {"path": "policy.py"})
+            direct = await session.call_tool("read", {"path": direct_path})
             return json.loads(result.text), direct
 
     hit, direct = asyncio.run(lookup_and_read())
     response, = responses
     assert response["evidence"][-1]["ref"] == "policy.py"
+    return hit, direct, finding, confirmed, verified_ranked, attempts
+
+
+@pytest.mark.parametrize("allowed", [True, False], ids=["fixture-allows-file", "fixture-denies-file"])
+def test_evaluator_recall_attachment_obeys_fixture_file_policy(transport, monkeypatch, allowed):
+    refs = ["caller.py", "peer.py"] + (["policy.py"] if allowed else [])
+    hit, direct, finding, confirmed, verified_ranked, attempts = evaluate_fixture_attachment(
+        transport, monkeypatch, refs, "policy.py",
+    )
     assert confirmed == (["policy.py"] if allowed else [])
     assert direct.isError is not allowed
     assert hit["id"] == finding.id and [span["ref"] for span in hit["evidence"]] == refs
     assert ("Answer from sufficient excerpts." in hit["provenance"]) is allowed
+    assert verified_ranked == (["caller.py", "peer.py"] if allowed else [])
+    assert attempts == (["policy.py", "caller.py", "peer.py"] if allowed else ["policy.py"])
+
+
+@pytest.mark.parametrize("denied", ["caller.py", "peer.py"], ids=["fixture-denies-selector", "fixture-denies-peer"])
+def test_evaluator_recall_ranked_proof_obeys_fixture_file_policy(transport, monkeypatch, denied):
+    refs = [ref for ref in ("caller.py", "peer.py", "policy.py") if ref != denied]
+    hit, direct, finding, confirmed, verified_ranked, attempts = evaluate_fixture_attachment(
+        transport, monkeypatch, refs, denied,
+    )
+    assert confirmed == ["policy.py"]
+    assert direct.isError
+    expected_refs = ["caller.py", "peer.py"] + (["policy.py"] if denied == "peer.py" else [])
+    assert hit["id"] == finding.id and [span["ref"] for span in hit["evidence"]] == expected_refs
+    assert "Answer from sufficient excerpts." not in hit["provenance"]
+    assert "suggested_read" not in hit
+    if denied == "caller.py":
+        assert "Recheck implementation selection using authorized local sources." in hit["provenance"]
+    assert verified_ranked == (["caller.py"] if denied == "peer.py" else [])
+    assert attempts == ["policy.py", "caller.py"] + (["peer.py"] if denied == "peer.py" else [])
 
 
 @pytest.mark.parametrize("reads_first", [False, True])
@@ -1191,6 +1281,23 @@ def test_real_recall_citation_ends_at_displayed_source(
     assert "trailing_blank_line" not in span and block.text.count(first) == 1
 
 
+@pytest.fixture
+def matched_git_context(transport, monkeypatch):
+    """Supply matching Git metadata while the renderer verifies real local file contents."""
+    _, fixture_repo, _, _ = transport
+    context = git_context.GitContext(repository_id="project", state="git", branch="fixture",
+                                     commit="a" * 40, dirty=False, detached=False)
+
+    def capture(repo, repository_id):
+        assert repo == fixture_repo and repository_id == context.repository_id
+        return context
+
+    monkeypatch.setattr(git_context, "capture", capture)
+    monkeypatch.setattr("colony.store.capture_git_context", capture)
+    monkeypatch.setattr("colony.git_client.capture", capture)
+
+
+@pytest.mark.usefixtures("matched_git_context")
 @pytest.mark.parametrize("first,second,width,end", [
     ("x" * 2399, "NEXT", 2400, 2),
     ("x" * 2398, "NEXT", 2400, 3),
@@ -1369,6 +1476,7 @@ def test_task_accepts_complete_blank_file(transport, monkeypatch, text):
     (" \t\nFACT", 2, False),
     (" " * 2400 + "X", 2400, False),
 ], ids=["whole-blank", "empty-file", "normalized-lines", "short-blank", "hidden-fact", "width-limit"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_blank_marker_coverage(transport, monkeypatch, marker_in_reads, local, width, complete):
     client, repo, store, responses = transport
     trail = publish(client, repo, git=True, file_texts=[local, "PEER = 12"])
@@ -1392,6 +1500,7 @@ def test_focused_git_blank_marker_coverage(transport, monkeypatch, marker_in_rea
         assert result == {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
 
 
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_complete_blank_leaves_room_for_facts(transport, monkeypatch):
     client, repo, store, responses = transport
     texts = [" \t", "   ", "RETRIES = 5"]
@@ -1409,6 +1518,7 @@ def test_focused_git_complete_blank_leaves_room_for_facts(transport, monkeypatch
 
 
 @pytest.mark.parametrize("data", [b" ", b"\xff"], ids=["abbreviated-to-zero", "undecodable"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_empty_marker_requires_a_verified_empty_file(transport, monkeypatch, data):
     client, repo, store, responses = transport
     (repo / "source.bin").write_bytes(data)
@@ -1465,6 +1575,7 @@ def test_remote_task_reconciles_merged_coverage(
         assert result["evidence_scope"] == ("partial" if cite_peer else "cited_files")
 
 
+@pytest.mark.usefixtures("matched_git_context")
 @pytest.mark.parametrize("shape", ["mixed", "reads-only", "wrong-hash"])
 def test_git_client_rebuilds_alternate_citations(transport, monkeypatch, shape):
     client, repo, store, responses = transport
@@ -1517,6 +1628,7 @@ def test_git_client_rebuilds_alternate_citations(transport, monkeypatch, shape):
     [{}, {"current_repository_reads": None}, {"current_repository_reads": []}],
     ids=["omitted", "null", "empty"],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_deduplicates_legacy_hints_before_the_limit(transport, monkeypatch, alternate):
     client, repo, store, responses = transport
     trail = publish(client, repo, count=2, git=True)
@@ -1547,6 +1659,7 @@ def test_git_deduplicates_legacy_hints_before_the_limit(transport, monkeypatch, 
     ],
     ids=["omitted-file", "all-files-excerpted", "all-files-complete", "whole-file-limit"],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_scope_reflects_locally_delivered_files(
     transport, monkeypatch, count, whole_files, advertised, delivered, scope
 ):
@@ -1591,6 +1704,7 @@ def test_git_scope_reflects_locally_delivered_files(
     ],
     ids=["first-line", "same-bytes", "per-file-limit", "remaining-budget"],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_prefers_verified_whole_file(
     transport, monkeypatch, legacy_complete, peer_size, tail_size, same_bytes, fits
 ):
@@ -1644,6 +1758,7 @@ def test_git_prefers_verified_whole_file(
 
 @pytest.mark.parametrize("ordering", ["complete-in-evidence", "complete-in-reads", "both-legacy"])
 @pytest.mark.parametrize("excerpt_line", [1, 2])
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_over_budget_complete_hint_preserves_explicit_excerpt(
     transport, monkeypatch, ordering, excerpt_line
 ):
@@ -1706,6 +1821,7 @@ def test_git_over_budget_complete_hint_preserves_explicit_excerpt(
         pytest.param(("whole", "second"), ("first",), True, id="explicit-after-window-fills"),
     ],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_preserves_both_excerpts_when_whole_hint_matches_one(
     transport, monkeypatch, legacy_order, read_order, fill_window
 ):
@@ -1742,6 +1858,7 @@ def test_git_preserves_both_excerpts_when_whole_hint_matches_one(
     [(1, 0, False), (2, 2401, False), (3, 1, False), (1, 1, False), (2, 2400, True)],
     ids=["empty-hint", "oversized", "locally-empty", "newline-only", "usable-at-limit"],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_only_a_usable_excerpt_can_advance_a_whole_file(
     transport, monkeypatch, mixed, line, width, advance
 ):
@@ -1770,6 +1887,7 @@ def test_only_a_usable_excerpt_can_advance_a_whole_file(
 
 @pytest.mark.parametrize("marker_first", [False, True], ids=["blank-first", "marker-first"])
 @pytest.mark.parametrize("blank", ["", "  "], ids=["empty-local-slice", "spaces"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_blank_excerpt_yields_to_prefix(transport, monkeypatch, marker_first, blank):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -1792,6 +1910,7 @@ def test_whole_file_blank_excerpt_yields_to_prefix(transport, monkeypatch, marke
 
 
 @pytest.mark.parametrize("whole_files", [False, True], ids=["focused", "whole-file"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_blank_marker_prefix_preserves_later_usable_width(transport, monkeypatch, whole_files):
     client, repo, store, responses = transport
     fact = "  RETRIES = 5"
@@ -1808,6 +1927,7 @@ def test_blank_marker_prefix_preserves_later_usable_width(transport, monkeypatch
 
 
 @pytest.mark.parametrize("blank", ["", "  "], ids=["empty-local-slice", "spaces"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_blank_excerpts_leave_room_for_usable_evidence(transport, monkeypatch, blank):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -1834,6 +1954,7 @@ def test_focused_blank_excerpts_leave_room_for_usable_evidence(transport, monkey
 
 
 @pytest.mark.parametrize("marker_in_reads", [False, True], ids=["marker-first", "excerpt-first"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_prefers_explicit_excerpt(transport, monkeypatch, marker_in_reads):
     client, repo, store, responses = transport
     fact, peer_fact = "VALUE = 42", "WORKERS = 12"
@@ -1862,6 +1983,7 @@ def test_focused_git_research_prefers_explicit_excerpt(transport, monkeypatch, m
 @pytest.mark.parametrize(
     "include_peer", [True, False], ids=["prefer-second-citation", "retain-disjoint-prefix"]
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_keeps_disjoint_prefix_when_space_remains(
     transport, monkeypatch, include_peer
 ):
@@ -1895,6 +2017,7 @@ def test_focused_git_research_keeps_disjoint_prefix_when_space_remains(
         ("mixed", False, True), ("reads", False, False),
     ],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_groups_whole_markers_with_different_lengths(
     transport, monkeypatch, layout, target_fits, explicit
 ):
@@ -1944,6 +2067,7 @@ def test_git_groups_whole_markers_with_different_lengths(
         pytest.param(("retry", "whole", "alpha"), ("retry", "alpha"), id="spare-explicit"),
     ],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_respects_cross_file_priority(
     transport, monkeypatch, order, expected, mixed
 ):
@@ -1981,6 +2105,7 @@ def test_focused_git_research_respects_cross_file_priority(
 
 
 @pytest.mark.parametrize("valid_binding", [True, False], ids=["one-slot", "reject-late-hash"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_focused_git_research_uses_one_reserved_marker_slot(transport, monkeypatch, valid_binding):
     client, repo, store, responses = transport
     lines = ["ALPHA = 1", "RETRIES = 5", "TIMEOUT = 30"]
@@ -2012,6 +2137,7 @@ def test_focused_git_research_uses_one_reserved_marker_slot(transport, monkeypat
 @pytest.mark.parametrize("whole", [False, True], ids=["focused", "whole-files"])
 @pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
 @pytest.mark.parametrize("repeat_line", [1, 9], ids=["marker-line", "borrowed-line"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_duplicate_blanks_preserve_fact_in_reserved_slot(
     transport, monkeypatch, whole, mixed, repeat_line
 ):
@@ -2046,6 +2172,7 @@ def test_duplicate_blanks_preserve_fact_in_reserved_slot(
     assert result["complete_files"] == [] and "current_repository_reads" not in result
 
 
+@pytest.mark.usefixtures("matched_git_context")
 def test_duplicate_blank_widths_share_an_ordinary_verification_slot(transport, monkeypatch):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -2065,6 +2192,7 @@ def test_duplicate_blank_widths_share_an_ordinary_verification_slot(transport, m
 
 
 @pytest.mark.parametrize("blank_lines", [7, 8], ids=["fact-at-eighth-line", "fact-at-ninth-line"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_marker_alternatives_count_distinct_late_lines(transport, monkeypatch, blank_lines):
     client, repo, store, responses = transport
     fact, peer_fact = "RETRIES = 5", "WORKERS = 2"
@@ -2097,6 +2225,7 @@ def test_marker_alternatives_count_distinct_late_lines(transport, monkeypatch, b
 
 
 @pytest.mark.parametrize("widths", [(1, 10), (10, 1)], ids=["short-first", "matching-first"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_marker_width_does_not_change_admission_at_limit(transport, monkeypatch, widths):
     client, repo, store, responses = transport
     lines = ["VALUE = 42", *"ABCDEF"]
@@ -2127,6 +2256,7 @@ def test_whole_marker_width_does_not_change_admission_at_limit(transport, monkey
     [(0, False, False), (1, False, False), (0, True, False), (0, True, True)],
     ids=["exact-budget", "room-for-prefix", "early-prefix", "unusable-late-excerpt"],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_prefix_spends_budget_at_its_own_position(
     transport, monkeypatch, mixed, spare, early, invalid_excerpt
 ):
@@ -2166,6 +2296,7 @@ def test_whole_file_prefix_spends_budget_at_its_own_position(
     (300, 301, 301, 2000, False), (300, 100, 101, 2000, True), (100, 100, 101, 2000, False),
 ], ids=["disjoint", "below-selected", "equal-selected", "above-selected",
         "explicit-still-fits", "overlaps-line-two", "over-budget", "ends-at-newline", "newline-over-budget"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_disjoint_prefix_after_explicit_excerpt(
     transport, monkeypatch, layout, remaining, line_length, width, last_length, keep,
 ):
@@ -2204,6 +2335,7 @@ def test_whole_file_disjoint_prefix_after_explicit_excerpt(
 
 
 @pytest.mark.parametrize("overlap", [False, True], ids=["ends-at-newline", "enters-occupied-line"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_newline_at_explicit_excerpt_end_controls_last_git_slot(transport, monkeypatch, overlap):
     client, repo, store, responses = transport
     files = ["A", "B", "prefix\nFACT\nMORE\n" + "#" * 16_000]
@@ -2222,6 +2354,7 @@ def test_newline_at_explicit_excerpt_end_controls_last_git_slot(transport, monke
 
 
 @pytest.mark.parametrize("remaining", [1, 2], ids=["only-short-prefix-fits", "first-prefix-fits"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_prefix_remains_available_when_later_excerpt_no_longer_fits(
     transport, monkeypatch, remaining
 ):
@@ -2252,6 +2385,7 @@ def test_whole_file_prefix_remains_available_when_later_excerpt_no_longer_fits(
 @pytest.mark.parametrize(
     "order", ["excerpt-first", "competitor-first", "shorter-excerpt-still-fits"],
 )
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_retries_prefix_before_lower_ranked_reads(transport, monkeypatch, mixed, order):
     client, repo, store, responses = transport
     fact = "RETRIES = 5"
@@ -2284,6 +2418,7 @@ def test_whole_file_retries_prefix_before_lower_ranked_reads(transport, monkeypa
 
 @pytest.mark.parametrize("mixed", [False, True], ids=["legacy", "mixed-fields"])
 @pytest.mark.parametrize("peer_count", [2, 3], ids=["spare-slot", "four-read-limit"])
+@pytest.mark.usefixtures("matched_git_context")
 def test_whole_file_marker_keeps_global_excerpt_order(transport, monkeypatch, mixed, peer_count):
     client, repo, store, responses = transport
     alpha, retry = "ALPHA = 1", "RETRIES = 5"
@@ -2494,6 +2629,7 @@ def test_unusable_evidence_only_is_recoverable(identity, monkeypatch, status, fi
 
 
 @pytest.mark.parametrize("tail,valid", [("inert", True), ("early-null", False), ("alternate-null", False), ("conflict", False)])
+@pytest.mark.usefixtures("matched_git_context")
 def test_git_hint_tail_contract(transport, monkeypatch, tail, valid):
     client, repo, store, responses = transport
     trail = publish(client, repo, count=1, git=True)
