@@ -14,7 +14,7 @@ from colony.task_mcp import (
     ANSWER_POLICY,
     PUBLICATION_CUE,
     PUBLICATION_POLICY,
-    READ_ROUTING,
+    SOURCE_ROUTING,
     TaskMCP,
 )
 from colony.workflow import Workflow
@@ -44,18 +44,23 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
             env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
         async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
             init = await session.initialize()
+            lead = "Call read() for the requested file first." if direct else SOURCE_ROUTING
+            assert init.instructions.startswith(lead)
+            assert init.instructions.count("Use research when saved findings could help.") == 1
             assert init.instructions.count(ANSWER_POLICY) == 1
-            assert init.instructions.count(READ_ROUTING) == 1
+            assert init.instructions.count(SOURCE_ROUTING) == int(not direct)
             assert init.instructions.count(PUBLICATION_POLICY) == int(eligible)
-            assert "publish" not in {t.name for t in (await session.list_tools()).tools}
+            initial_catalog = await session.list_tools()
+            assert "publish" not in {t.name for t in initial_catalog.tools}
             result = await session.call_tool("read", {"path": "settings.py"})
             assert not result.isError
             assert PUBLICATION_POLICY not in result.content[0].text
             page = json.loads(result.content[0].text)
             assert page.get("publication_guidance") == (PUBLICATION_CUE if eligible else None)
-            tools = (await session.list_tools()).tools
+            updated_catalog = await session.list_tools()
+            tools = updated_catalog.tools
             read = next(t for t in tools if t.name == "read")
-            assert "Failed entries and partial pages leave coverage gaps" in read.description
+            assert "Sources sufficient? Answer without a memory cross-check. Qualify unread scope." in read.description
             assert ("publish" in {t.name for t in tools}) == eligible
             if eligible:
                 tool = next(t for t in tools if t.name == "publish")
@@ -63,10 +68,23 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
                 assert "question" not in tool.inputSchema["properties"]
                 assert "4,000 characters" in tool.description
                 assert "Before final" in tool.description
+                assert "evidence_refs=[read_result.evidence_ref]" in tool.description
+                assert 'kind="value"' in tool.description and "No decision call or automatic retry." in tool.description
+                assert "evidence_refs=[" not in init.instructions
             # Policy delivery cannot trigger a publication or limit later research.
             later = await session.call_tool("read", {"path": "README.md"})
             assert not later.isError
             assert "publication_guidance" not in json.loads(later.content[0].text)
+            # Discovery and reads must not repeat the startup guidance.
+            for rule in (
+                lead.strip(),
+                "Report wire counts only when requested and bound." if direct else "Wire counts require request and binding.",
+                "Escaping exceptions stop repeats. Attempts = first try + retries.",
+            ):
+                assert init.instructions.count(rule) == 1
+                assert rule in init.instructions[:247]  # Visible in the native namespace preview.
+                for message in (initial_catalog, result, updated_catalog, later):
+                    assert rule not in message.model_dump_json()
     asyncio.run(check())
 
 
@@ -88,10 +106,10 @@ def test_example_supports_multiple_sources_and_never_caps_reads(identity, monkey
 
 
 def test_guidance_has_bounded_once_per_eligible_task_cost():
-    assert len(PUBLICATION_POLICY.encode("utf-8")) < 1000
-    assert "omit unsolicited abstention reports" in PUBLICATION_POLICY
+    assert len(PUBLICATION_POLICY.encode("utf-8")) < 300
+    assert "report publication status when requested" in PUBLICATION_POLICY
     assert "research solely to publish" in PUBLICATION_POLICY
-    assert "complete answer" in PUBLICATION_POLICY
+    assert "Finish the answer" in PUBLICATION_POLICY
 
 
 @pytest.mark.parametrize("failure", ["missing_evidence", "unknown_publication_outcome"])
@@ -113,10 +131,7 @@ def test_requested_status_explanations_survive_failure_without_extra_calls(ident
     def call(name, args):
         return json.loads(asyncio.run(server.call_tool(name, args))[0].text)
 
-    assert "Explain requested publication status and failures truthfully" in server.instructions
-    assert "omit unsolicited abstention reports" in server.instructions
-    assert "No abstention message" not in server.instructions
-    assert "No decision call, automatic retry or publication-success gate" in server.instructions
+    assert "Finish the answer and report publication status when requested." in server.instructions
     assert server.instructions.count(ANSWER_POLICY) == 1
     if failure == "missing_evidence":
         with pytest.raises(ToolError):

@@ -7,7 +7,7 @@ from test_workflow import identity as identity
 
 from colony.evidence_refs import EvidenceError
 from colony.models import ContextBudget
-from colony.task_mcp import ANSWER_POLICY, READ_ROUTING, TaskMCP
+from colony.task_mcp import ANSWER_POLICY, SOURCE_ROUTING, TaskMCP
 from colony.workflow import Workflow
 
 
@@ -31,13 +31,13 @@ def test_scope_guidance_preserves_failed_and_partial_evidence(identity, monkeypa
 
     async def check():
         tools = {t.name: t for t in await server.list_tools()}
-        assert "Failed entries and partial pages leave coverage gaps" in tools["read"].description
-        assert "required caller/dependency evidence" in tools["read"].description
+        assert "Sources sufficient? Answer without a memory cross-check. Qualify unread scope." in tools["read"].description
+        assert "If listing, chain read(batch) alone within remaining units" in tools["read"].description
         assert server.instructions.count(ANSWER_POLICY) == 1
-        assert server.instructions.count(READ_ROUTING) == 1
-        assert "injected interfaces and attempts from retries" in server.instructions
+        assert server.instructions.count(SOURCE_ROUTING) == 1
+        assert "Trace relevant wiring." in server.instructions
         assert "detail, examples and citations" in server.instructions
-        assert "Research and answer length are unrestricted by publication policy" in server.instructions
+        assert "Publication never limits research or answers" in server.instructions
 
         result = json.loads((await server.call_tool("read", {"batch": [
             {"path": "caller.py"}, {"path": "dependency.py"},
