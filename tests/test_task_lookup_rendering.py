@@ -85,10 +85,12 @@ def assert_recall_suggestion(root, source, targets, expected):
     for target in targets:
         if "/" not in target:
             (root / target).touch()
+    (root / "entry.py").write_bytes(source.encode("utf-8"))
     refs = ["entry.py", *targets]
     raw = {"hit": True, "status": "validated", "match_kind": "answer", "content": "Saved rule.",
            "provenance": SAVED_ANSWER_PROVENANCE, "checks": [{"ref": r, "result": "validated"} for r in refs],
-           "sources": [{"ref": r, "content_hash": "a" * 64} for r in refs],
+           "sources": [snapshot(root, "entry.py").model_dump(),
+                       *({"ref": r, "content_hash": "a" * 64} for r in targets)],
            "evidence": [{"ref": refs[0], "line": 1, "text": source}]}
     result = _render_unbudgeted_lookup(raw, recall_first=True, root=root)
     if expected:
@@ -853,18 +855,24 @@ def test_readonly_recall_binds_optional_dependency_to_the_caller_checkout(
     assert check_order == [ref for _, ref, _ in [*local_checks, *expected_ranked]]
 
 
-def evaluate_fixture_attachment(transport, monkeypatch, refs, direct_path):
-    from colony import recall
+def fixture_recall_client(client):
     from colony.models import Scope
     from colony.security import issue
-    from scripts.token_evaluation.task_adapter import create_server
 
-    client, repo, store, responses = transport
     grant = client.keyfile.grant.model_copy(update={"scopes": [Scope(namespace="bench", pull=True, push=True)]})
     credential = issue(client.home / "issuer.pem", grant)
     (client.home / "identity.json").write_text(credential.model_dump_json(), encoding="utf-8")
     client = Client(client.home)
     client.request("/join", {})
+    return client
+
+
+def evaluate_fixture_attachment(transport, monkeypatch, refs, direct_path):
+    from colony import recall
+    from scripts.token_evaluation.task_adapter import create_server
+
+    client, repo, store, responses = transport
+    client = fixture_recall_client(client)
     finding = publish_dependency((client, repo, store, responses), monkeypatch, namespace="bench")
     confirmed = []
     verified_ranked = []
@@ -927,6 +935,107 @@ def test_evaluator_recall_ranked_proof_obeys_fixture_file_policy(transport, monk
         assert "Recheck implementation selection using authorized local sources." in hit["provenance"]
     assert verified_ranked == (["caller.py"] if denied == "peer.py" else [])
     assert attempts == ["policy.py", "caller.py"] + (["peer.py"] if denied == "peer.py" else [])
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["denied-last-unit", "allowed-last-unit"])
+def test_unmarked_recall_hint_preserves_the_last_allowed_read(transport, monkeypatch, allowed):
+    from colony import recall
+    from scripts.token_evaluation.task_adapter import create_server
+
+    client, repo, store, responses = transport
+    client = fixture_recall_client(client)
+    finding = publish_dependency((client, repo, store, responses), monkeypatch, padding=520, namespace="bench")
+    assert (repo / "policy.py").stat().st_size == 540
+    refs = ["caller.py", "peer.py"] + (["policy.py"] if allowed else [])
+    local_reads = Mock(wraps=recall.repo_contents)
+    monkeypatch.setattr(recall, "repo_contents", local_reads)
+    task = create_server(client.home, repo, finding.question, refs, 1, read_only=True)
+
+    async def exercise():
+        async with recall_session(task, monkeypatch) as session:
+            lookup = await session.call_tool("research", {})
+            assert not lookup.isError
+            hit = json.loads(lookup.content[0].text)
+            assert hit["id"] == finding.id
+            assert [span["ref"] for span in hit["evidence"]] == ["caller.py", "peer.py"]
+            if allowed:
+                assert hit["suggested_read"] == {"path": "policy.py"}
+                arguments = hit["suggested_read"]
+            else:
+                assert "suggested_read" not in hit
+                arguments = {"path": "caller.py"}
+            page = await session.call_tool("read", arguments)
+            assert not page.isError
+            value, budget = [json.loads(block.text) for block in page.content]
+            assert value["path"] == arguments["path"] and value["evidence_ref"]
+            assert budget == {"research_budget": {"admitted": 1, "denied": 0, "succeeded": 1, "remaining": 0}}
+
+    asyncio.run(exercise())
+    response, = responses
+    assert [span["ref"] for span in response["evidence"]] == ["caller.py", "peer.py"]
+    assert [call.args[1] for call in local_reads.call_args_list] == (["caller.py"] if allowed else [])
+    assert all(call.kwargs["max_bytes"] == recall.MAX_RECALL_SELECTOR_BYTES for call in local_reads.call_args_list)
+
+
+@pytest.mark.parametrize("mode,case", [
+    ("read-only", "matching"), ("read-only", "selector-changed"),
+    ("read-only", "selector-missing"), ("read-only", "dependency-changed"),
+    ("writable", "matching"), ("writable", "selector-changed"),
+    ("classic", "matching"), ("classic", "selector-changed"),
+])
+def test_unmarked_recall_hint_checks_the_caller_checkout(transport, monkeypatch, mode, case):
+    from colony import recall
+
+    client, serving, _, responses = transport
+    finding = publish_dependency(transport, monkeypatch, padding=520)
+    assert (serving / "policy.py").stat().st_size == 540
+    checkout = serving.parent / "caller-checkout"
+    checkout.mkdir()
+    for source in finding.sources:
+        (checkout / source.ref).write_bytes((serving / source.ref).read_bytes())
+    if case == "selector-changed":
+        (checkout / "caller.py").write_bytes(b"def caller(): return 81\n")
+    elif case == "selector-missing":
+        (checkout / "caller.py").unlink()
+    elif case == "dependency-changed":
+        (checkout / "policy.py").write_bytes(b"def pick(): return 19")
+    if mode == "classic":
+        class Classic(Client):
+            def request(self, route, payload):
+                return super().request(route, payload)
+
+        client = Classic(client.home)
+    local_reads = Mock(wraps=recall.repo_contents)
+    monkeypatch.setattr(recall, "repo_contents", local_reads)
+    task = TaskMCP(Workflow(client, "team", checkout, read_only=mode != "writable"), finding.question)
+
+    async def exercise():
+        async with recall_session(task, monkeypatch) as session:
+            lookup = await session.call_tool("research", {})
+            assert not lookup.isError
+            hit = json.loads(lookup.content[0].text)
+            assert hit["id"] == finding.id and hit["content"] == finding.content
+            assert [span["ref"] for span in hit["evidence"]] == ["caller.py", "peer.py"]
+            assert "return pick()" in hit["evidence"][0]["text"]
+            if case == "selector-missing":
+                assert "suggested_read" not in hit
+                assert "The local selecting file could not be verified." in hit["provenance"]
+                return
+            target = "caller.py" if case == "selector-changed" else "policy.py"
+            expected = {"matching": "return 7", "selector-changed": "return 81", "dependency-changed": "return 19"}
+            assert hit["suggested_read"] == {"path": target}
+            if case == "selector-changed":
+                assert "Recheck the local selecting file with suggested_read." in hit["provenance"]
+            page = await session.call_tool("read", hit["suggested_read"])
+            assert not page.isError
+            assert expected[case] in json.loads(page.content[0].text)["content"]
+
+    asyncio.run(exercise())
+    response, = responses
+    assert [span["ref"] for span in response["evidence"]] == ["caller.py", "peer.py"]
+    local_reads.assert_called_once()
+    assert local_reads.call_args.args == (checkout, "caller.py")
+    assert local_reads.call_args.kwargs["max_bytes"] == recall.MAX_RECALL_SELECTOR_BYTES
 
 
 @pytest.mark.parametrize("reads_first", [False, True])

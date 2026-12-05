@@ -150,7 +150,7 @@ def recall_read_hint(path):
     return hint if len(to_json({"suggested_read": hint})) <= 128 else None
 
 
-def selector_recheck_allowed(root, ref, path_allowed=None, *, attachment_allowed=None):
+def recall_path_readable(root, ref, path_allowed=None, *, attachment_allowed=None):
     """Suggest only an existing source admitted by the caller's path policy."""
     if root is None:
         return False

@@ -245,6 +245,11 @@ The check covers up to three spans, uses 512 bytes for any additional file and r
 each file’s verification within the lookup.
 An optional `suggested_read` gives arguments for one ordinary read when a visible
 Python import and call point to a single validated source without usable excerpts.
+On both read-only and writable recall, the suggested dependency must be readable
+under the caller's path policy. The client verifies a selecting file locally,
+using the same two-file, 4,096-byte limits. The subsequent ordinary read supplies
+the dependency's current contents. If the selecting file has changed, the hint
+can point to that file for a recheck. Missing or denied files receive no read hint.
 The hint fits within 128 serialized bytes. On this route the first tool catalog
 shows how to pass the hint directly to `read`. Batch other paths when another
 requested fact needs them. Cite the code or configuration that selects an

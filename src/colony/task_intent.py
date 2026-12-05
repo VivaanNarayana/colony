@@ -4,11 +4,14 @@ import re
 
 # Match an affirmative request for an existing artifact in the bound task question.
 # A mention of memory in a source question is insufficient to change the first action.
+_SAVED_FINDING = r"(?:previously\s+)?(?:saved|stored|prior|previous)\s+"
+_FINDING_QUALIFIER = r"(?:[\w.+#…-]+\s+){0,2}"
 _FINDING = (
     r"(?:(?:the|a|our|my|your|that)\s+)?"
-    r"(?:(?:previously\s+)?(?:saved|stored|prior|previous)\s+(?:[\w.+#…-]+\s+){0,2}findings?"
+    rf"(?:{_SAVED_FINDING}{_FINDING_QUALIFIER}findings?"
     r"|findings?\s+(?:that\s+)?(?:we|you|I)\s+(?:saved|stored))"
 )
+_FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _FILE_GERUND = r"(?:reading|checking|inspecting|opening|looking\s+up|retrieving)"
 _SOURCE_SUBJECT = r"(?:(?:we|you)(?:[’']ve|\s+have)?\s+|hav(?:e|ing)\s+)?(?:first\s+)?"
 _SOURCE_VERB = rf"(?:{_FILE_GERUND}|read|(?:check|inspect|open)(?:ed)?|look(?:ed)?\s+up|retrieved?)\b"
@@ -26,7 +29,10 @@ _FINDING_BOUNDARY = (
 )
 _FINDING_END = rf"{_NON_FILE_END}(?={_FINDING_BOUNDARY})"
 # The suffix orders a direct request. It can describe an event when it follows a question.
-_DIRECT_RECALL_END = rf"{_NON_FILE_END}(?={_FINDING_BOUNDARY}|\s+before\s+{_RECALL_SOURCE_STEP})"
+_DIRECT_RECALL_END = (
+    rf"{_NON_FILE_END}(?={_FINDING_BOUNDARY}|\s+before\s+{_RECALL_SOURCE_STEP}"
+    rf"|\s+but\s+(?:only\s+)?{_FILE_ACTION}\b)"
+)
 _FINDING_DETAIL = r"(?:the\s+(?:id|identifier|content|rule|summary)\s+of\s+)?"
 _RECALL_ALIAS = re.compile(
     rf"\b(?:read|look\s+up|retrieve)(?=\s+{_FINDING_DETAIL}{_FINDING}{_DIRECT_RECALL_END})"
@@ -40,6 +46,7 @@ _ASK_YOU = r"(?:(?:can|could|will|would)|(?:ca|could|wo|would)n[’']t)\s+you\s+
 _RECALL_REQUEST = re.compile(
     rf"""(?:^|[.!?;,\n])\s*(?:and\s+)?
     (?P<priority>first(?:\s*,)?\s+|{_FIRST_ACTION}\s*,\s*)?(?:{_ASK_YOU})?(?:please\s+)?
+    (?P<polite_priority>first(?:\s*,)?\s+(?:please\s+)?)?
     (?P<other_action>(?:trace|compare|verify)\s+(?:[^\s.!?;,]+\s+){{1,60}}and\s+(?:also\s+)?(?=include\b|provide\b))?
     (?:
         (?P<recall_action>{_ANSWER_ACTION}|recall)\s+
@@ -60,7 +67,6 @@ _RECALL_PREFIX_GUARD = re.compile(
     r"|^\s*for example\b|,\s*for example\s*$",
     re.IGNORECASE,
 )
-_FILE_ACTION = r"(?:read|check|inspect|open|look\s+up|retrieve)"
 _NEXT_ACTION = rf"(?:{_FILE_ACTION}|verify|determine|test|explain|report|summarize|compare)"
 _ADDITIONAL_ACTION = r"(?:trace|run|list|search|write|calculate|compute|count|multiply)"
 _COMMAND = rf"(?:{_NEXT_ACTION}|{_ADDITIONAL_ACTION}|{_ANSWER_ACTION}|recall)(?=[.!?]?(?:\s|$))"
@@ -138,14 +144,14 @@ _TOPIC = (
     r"(?:\s+(?!if\b|unless\b|when\b|after\b|once\b|only\b|and\b)[\w’….-]+)*?\s+(?:if|unless|when|after|once)"
     r"|(?:the\s+)?(?:if|unless|when)\b)|\bwhat[- ]if\b"
 )
-_SEQUENCE = rf"\band\s+then\s*,?\s+(?:(?:only\s+)?(?:if|unless|when)\b[^,;!?]+,\s*)?(?={_SEQUENCED_COMMAND})"
+_SEQUENCE = rf"\bthen\s*,?\s+(?:(?:only\s+)?(?:if|unless|when)\b[^,;!?]+,\s*)?(?={_SEQUENCED_COMMAND})"
 _RECALL_TAIL = re.compile(
-    rf"(?P<action>{_ORDERED_ACTION}|{_SEQUENCE})|(?P<topic>{_TOPIC})"
+    rf"(?P<action>{_ORDERED_ACTION}|\band\s+{_SEQUENCE})|(?P<topic>{_TOPIC})"
     rf"|(?P<condition>\bonce\s+{_RECALL_SOURCE_STEP}|(?<!\S)(?:if|unless|when)(?=\s)|,\s*(?:if|unless|when)\b)",
     re.I,
 )
 _RECALL_FILE_CORRECTION = re.compile(
-    rf"(?:\s*,\s*|\s+)but\s+{_FIRST_ACTION}"
+    rf"(?:\s*,\s*|\s+)(?:and|but)\s+{_FIRST_ACTION}"
     rf"(?=,?\s+(?:(?:if|unless|when)\s+[^.,!?;\n]+,\s*)?(?:{_ASK_YOU})?(?:please\s+)?"
     rf"(?:(?:do\s+not|don[’']t|never)\s+)?{_FILE_ACTION}\b)", re.I,
 )
@@ -260,8 +266,21 @@ def _unconditional_recall_end(sentence, match):
         end = correction.start()
     if _DIRECT_COORDINATION.match(sentence, match.end()):
         end = match.end()
+    followup = _RECALL_FOLLOWUP_READ.search(sentence, match.end(), end)
+    if followup and followup["pronoun"] and not (
+        _BEFORE_NAMED_SOURCE.search(sentence, match.end(), followup.start())
+        or _BEFORE_NAMED_SOURCE.fullmatch(sentence, 0, match.start())
+    ):
+        followup = None
     for marker in _RECALL_TAIL.finditer(sentence, match.end(), end):
         if marker.lastgroup == "condition":
+            if (followup and followup.end() <= marker.start()
+                    and not _RECALL_FILE_FIRST.search(sentence, followup.start(), marker.start())
+                    and not _following_recall_prerequisite(sentence, marker.end(), end)):
+                if correction and _CORRECTED_FIRST_READ.match(sentence, correction.end()):
+                    return correction.start()
+                end = followup.start()
+                break
             return None
         if marker.lastgroup == "action":
             end = marker.start()
@@ -273,6 +292,32 @@ def _unconditional_recall_end(sentence, match):
     return None if _RECALL_FILE_FIRST.search(sentence, start, end) else end
 
 
+_FOLLOWING_READ = re.compile(
+    rf",?\s*(?:{_THEN}\s*,?\s+|(?:and|but)\s+)(?:{_ASK_YOU})?(?:please\s+)?(?:only\s+)?{_FILE_ACTION}\b", re.I,
+)
+
+
+def _following_recall_prerequisite(sentence, start, end):
+    # A subsequent source command can still explicitly order itself before recall.
+    commands = sorted(
+        {marker.start() for marker in _RECALL_TAIL.finditer(sentence, start, end) if marker.lastgroup == "action"}
+        | {read.start() for read in _RECALL_FOLLOWUP_READ.finditer(sentence, start, end)}
+    )
+    boundaries = [*commands, end, end]
+    for begin, stop, next_stop in zip(commands, boundaries[1:-1], boundaries[2:], strict=True):
+        read = _FOLLOWING_READ.match(sentence, begin, stop)
+        if not read:
+            continue
+        condition = next((m for m in _RECALL_TAIL.finditer(sentence, read.end(), stop)
+                          if m.lastgroup == "condition"), None)
+        qualifier_end = condition.start() if condition else stop
+        if _RECALL_FILE_FIRST.search(sentence, begin, qualifier_end):
+            return True
+        if condition is None and _THEN_FINDING.search(sentence[read.end():next_stop]):
+            return True
+    return False
+
+
 _MEMORY_PREREQUISITE = re.compile(
     rf"^\s*before\s+(?:looking\s+up|checking|using|searching)\s+(?:the\s+)?memory\s*,\s*{_FILE_ACTION}\b",
     re.IGNORECASE,
@@ -282,13 +327,33 @@ _FILE_NAME = rf"(?:…|(?:[A-Za-z]:)?{_PATH_LIKE}|(?-i:[A-Z][A-Z0-9_-]+))"
 _FILE_MODIFIER = r"(?!(?:about|after|and|before|for|from|if|only|or|then|unless|when)\b)[\w-]+"
 _FILE_SEPARATOR = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+)"
 _FILE_OBJECT_END = rf"(?={_FILE_SEPARATOR}|\s+{_FIRST_ACTION}|\s*(?:$|[,!?;]|\.(?=\s|$))|[^\S\n]*\n)"
-_FILE_OBJECT = (
+_FILE_OBJECT_NAME = (
     rf"(?:the\s+)?(?:file\s+(?:the\s+)?(?:{_FILE_NAME}|[\w-]+)"
     rf"|(?:repo(?:sitory)?|project)(?:[’']s)?\s+{_FILE_NAME}"
     rf"|(?:{_FILE_MODIFIER}\s+){{1,3}}files?"
     r"|(?:current\s+)?(?:source(?:\s+code)?|files?|repo(?:sitory)?|codebase)"
-    rf"|{_FILE_NAME}){_FILE_OBJECT_END}"
+    rf"|{_FILE_NAME})"
 )
+_FILE_OBJECT = _FILE_OBJECT_NAME + _FILE_OBJECT_END
+# A contrasted or restricted follow-up read can own a condition when it names
+# a file, or when "it" refers to a source already named by the recall request.
+_NAMED_SOURCE = rf"{_FILE_OBJECT_NAME}(?=\s|[.!?,;]|$)"
+_RECALL_FOLLOWUP_READ = re.compile(
+    rf"(?:(?:,\s*|\s+)but\s+(?:only\s+)?|{_THEN}\s*,?\s+only\s+)"
+    rf"{_FILE_ACTION}\s+(?:{_NAMED_SOURCE}|(?P<pronoun>it)\b)", re.I,
+)
+# A later restriction can defer the same recall, even when a separate read
+# owns the preceding condition. Require a directive, recall object and source.
+_RECALL_DEFERRED = re.compile(
+    rf"(?:^\s*(?:(?:and|but)\s+)?|(?:,\s*|\s+)(?:and|but)\s+)"
+    rf"(?:(?:actually|instead),\s+)?(?:please\s+)?"
+    rf"(?:(?P<negative>do\s+not|don[’']t|never)|only)\s+(?:recall|retrieve|look\s+up)\s+"
+    rf"(?P<target>{_FINDING_OBJECT}|it\b)\s+(?(negative)(?:until(?:\s+after)?|before)|(?:after|once))\s+"
+    rf"{_RECALL_SOURCE_STEP}\s+{_NAMED_SOURCE}", re.I,
+)
+_NAMED_FINDING_QUALIFIER = re.compile(rf"\b{_SAVED_FINDING}({_FINDING_QUALIFIER})findings?\b", re.I)
+_AFTER_RECALL_DEFERRAL = re.compile(rf"{_RECALL_FOLLOWUP_READ.pattern}|{_SEQUENCE}", re.I)
+_BEFORE_NAMED_SOURCE = re.compile(rf"\s*\bbefore\s+{_RECALL_SOURCE_STEP}\s+{_NAMED_SOURCE}\s*", re.I)
 # Commit to the recognized file list before checking the ordering suffix.
 # Alternate spellings of any one path must not multiply across the list.
 _READ_FILE = (rf"(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?{_FILE_ACTION}\s+"
@@ -315,6 +380,25 @@ _RECALL_PRIORITY_TAIL = re.compile(
 )
 
 
+def _named_finding_qualifier(text):
+    finding = _NAMED_FINDING_QUALIFIER.search(text)
+    return " ".join(finding[1].casefold().split()) if finding else ""
+
+
+def _recall_is_deferred(sentence, qualifier, start=0):
+    for directive in _RECALL_DEFERRED.finditer(sentence, start):
+        target = _named_finding_qualifier(directive["target"])
+        if target and target != qualifier:
+            continue
+        followup = _AFTER_RECALL_DEFERRAL.search(sentence, directive.end())
+        end = followup.start() if followup else len(sentence)
+        marker = next((m for m in _RECALL_TAIL.finditer(sentence, directive.end(), end)
+                       if m.lastgroup in ("action", "condition")), None)
+        if marker is None or marker.lastgroup == "action":
+            return True
+    return False
+
+
 def _requests_saved_finding(question: str) -> bool:
     prose = _question_prose(question, file_origins=True)
     prose = _RECALL_ALIAS.sub(lambda match: _RECALL_ALIAS_FORM[match.lastgroup], prose)
@@ -328,6 +412,7 @@ def _requests_saved_finding(question: str) -> bool:
 
 def _prose_requests_saved_finding(prose: str, *, require_priority=False) -> bool:
     requested = False
+    qualifier = ""
     prioritized = False
     # True: the last instruction was recall. False: another command intervened.
     # None: a prose sentence intervened and the antecedent is ambiguous.
@@ -336,6 +421,8 @@ def _prose_requests_saved_finding(prose: str, *, require_priority=False) -> bool
         if _MEMORY_PREREQUISITE.match(sentence):
             return False
         if requested:
+            if _recall_is_deferred(sentence, qualifier):
+                return False
             read = _BEFORE_DOING_SO.match(sentence) or _BEFORE_READING_IT.match(sentence)
             if read:
                 tail = sentence[read.end():]
@@ -355,12 +442,16 @@ def _prose_requests_saved_finding(prose: str, *, require_priority=False) -> bool
             match = None
         end = _unconditional_recall_end(sentence, match)
         if end is not None:
+            if not requested:
+                qualifier = _named_finding_qualifier(match[0])
+                if _recall_is_deferred(sentence, qualifier, match.end()):
+                    return False
             correction = _RECALL_FILE_CORRECTION.match(sentence, end)
             if correction and _CORRECTED_FIRST_READ.match(sentence, correction.end()):
                 return False
             requested, antecedent = True, end == len(sentence)
             if not match["other_action"]:
-                prioritized |= bool(match["priority"] or (
+                prioritized |= bool(match["priority"] or match["polite_priority"] or (
                     match["recall_action"] and _RECALL_PRIORITY_TAIL.fullmatch(sentence, match.end(), end)
                 ))
             continue
