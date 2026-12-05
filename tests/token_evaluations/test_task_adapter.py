@@ -1540,7 +1540,7 @@ def test_caller_unit_and_unbound_implementation(bench_team, tmp_path, workload, 
             assert all(p['complete_file'] and p['evidence_ref'] for p in pages)
             assert len({p['evidence_ref'] for p in pages}) == len(ordered)
             evidence = {p['path']: p['content'] for p in pages}
-            for path, marker in zip(paths, markers):
+            for path, marker in zip(paths, markers, strict=True):
                 if path in evidence:
                     assert marker in evidence[path]
             assert 'Retrying' not in evidence[paths[1]]
