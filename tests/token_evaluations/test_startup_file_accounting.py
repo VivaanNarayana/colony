@@ -1,0 +1,178 @@
+"""Prospective startup receipts and real local MCP transports, without workers."""
+import asyncio
+import copy
+import json
+import os
+import sys
+
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from test_integration import running_team as running_team
+from test_protocol import manifest
+from test_task_adapter import bench_team as bench_team
+
+from scripts.token_evaluation import native, report, startup, task_preflight
+from scripts.token_evaluation.protocol import validate_manifest
+from scripts.token_evaluation.receipt import _settings
+
+
+def startup_record(root, *, charge=True, hint=True, forwarded=True):
+    files = ['a.py', 'nested/b.py']
+    instructions = (f'read(batch): {startup.scope_json(files)} End files. 5 left. Cite reads.'
+                    if hint else 'Read current evidence.')
+    paths = startup.paths(root, 'candidate')
+    paths['adapter'].parent.mkdir(exist_ok=True)
+    journal = startup.StartupJournal(paths['adapter'], files)
+    if charge:
+        journal.charge({'session_id': 'a' * 32, 'scope_digest': startup.sha256(startup.scope_json(files)),
+                        'charged_units': 1, 'remaining_units': 5})
+    journal.initialize(instructions)
+    if forwarded:
+        paths['wire'].write_text(json.dumps({'attempt_id': 'candidate',
+            'instructions_sha256': startup.sha256(instructions)}), encoding='utf-8')
+    return files, paths
+
+
+@pytest.mark.parametrize('charge,hint,forwarded,status', [
+    (True, True, True, 'forwarded'),
+    (True, False, True, 'charged_withheld'),
+    (True, True, False, 'charged_delivery_unknown'),
+    (False, False, True, 'ineligible'),
+])
+def test_startup_charges_an_attempt_without_fabricating_worker_activity(
+        tmp_path, charge, hint, forwarded, status):
+    files, paths = startup_record(tmp_path, charge=charge, hint=hint, forwarded=forwarded)
+    result = startup.inspect(tmp_path, 'candidate', startup.hashes(paths), files, 6,
+                             configured=True, completed=forwarded)
+    assert result['status'] == status
+    assert result['transport_forwarded'] == (hint and forwarded)
+    assert result['charged_units'] == int(charge)
+    events = tmp_path / 'empty.events.jsonl'
+    events.write_text('', encoding='utf-8')
+    activity = report.activity(events, 'task', startup_observation=result, maximum=6)
+    assert activity['research_calls'] == activity['research_admitted'] == int(charge)
+    assert activity['research_failed'] == int(charge and not (hint and forwarded))
+    for field in ('physical_mcp_calls', 'research_tool_calls', 'research_receipt_calls',
+                  'task_read_attempts', 'task_reference_results'):
+        assert activity[field] == 0
+
+
+@pytest.mark.parametrize('problem', ['missing_adapter', 'missing_wire', 'missing_charge', 'wrong_scope',
+                                    'wrong_wire', 'duplicated_charge', 'wrong_attempt', 'wrong_wire_attempt',
+                                    'disabled_sidecar'])
+def test_complete_worker_rejects_missing_duplicate_and_unmatched_startup_records(tmp_path, problem):
+    files, paths = startup_record(tmp_path)
+    if problem.startswith('missing_') and problem.removeprefix('missing_') in paths:
+        paths[problem.removeprefix('missing_')].unlink()
+    elif problem == 'wrong_scope':
+        files.reverse()
+    elif problem in {'wrong_wire', 'wrong_wire_attempt'}:
+        wire = json.loads(paths['wire'].read_text(encoding='utf-8'))
+        wire.update({'instructions_sha256': 'b' * 64} if problem == 'wrong_wire' else {'attempt_id': 'main'})
+        paths['wire'].write_text(json.dumps(wire), encoding='utf-8')
+    elif problem in {'duplicated_charge', 'wrong_attempt', 'missing_charge'}:
+        raw = paths['adapter'].read_text(encoding='utf-8')
+        charge, decision = raw.splitlines()
+        paths['adapter'].write_text({
+            'duplicated_charge': f'{charge}\n{raw}', 'wrong_attempt': raw.replace('candidate', 'main'),
+            'missing_charge': decision,
+        }[problem], encoding='utf-8')
+    with pytest.raises(ValueError, match='Startup file accounting:'):
+        startup.inspect(tmp_path, 'candidate', startup.hashes(paths), files, 6,
+                        configured=problem != 'disabled_sidecar', completed=True)
+
+
+def test_tool_receipt_must_reconcile_against_startup_charge(tmp_path):
+    events = tmp_path / 'one.events.jsonl'
+    item = {'type': 'mcp_tool_call', 'id': '1', 'server': 'colony', 'tool': 'fixture_files',
+            'arguments': {}, 'status': 'completed'}
+    budget = {'admitted': 1, 'denied': 0, 'succeeded': 1, 'remaining': 4}
+    observation = {'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True}
+
+    def measure():
+        item['result'] = {'content': [{'type': 'text', 'text': json.dumps({'research_budget': budget})}]}
+        events.write_text(json.dumps({'type': 'item.completed', 'item': item}), encoding='utf-8')
+        return report.activity(events, 'task', startup_observation=observation, maximum=6)
+
+    assert measure()['research_calls'] == 2
+    assert measure()['research_tool_calls'] == 1
+    budget['remaining'] = 5
+    with pytest.raises(ValueError, match='disagree with the startup charge'):
+        measure()
+
+
+def test_frozen_option_is_candidate_only(tmp_path):
+    spec = manifest(tmp_path)
+    spec['track'] = 'natural'
+    for workload in spec['workloads']:
+        for task in workload['tasks']:
+            task['expected_use'] = 'optional'
+    spec['target']['adapter'] = 'task'
+    spec['main_target'] = copy.deepcopy(spec['target'])
+    spec['target']['startup_file_list'] = True
+    spec['limits']['max_attempts'] = sum(len(w['tasks']) for w in spec['workloads']) * 3
+    validate_manifest(spec)
+    spec['main_target']['startup_file_list'] = True
+    with pytest.raises(ValueError, match='candidate-only'):
+        validate_manifest(spec)
+
+
+def test_real_launch_recipe_charges_candidate_and_preserves_controls(bench_team, tmp_path):
+    homes, repo = bench_team
+    names = ['README.txt', 'client.py', 'handler.py', 'settings.py', 'transport.py']
+    for name in names:
+        (repo / name).write_text('VALUE = 1\n', encoding='utf-8')
+    spec = manifest(tmp_path)
+    spec['research']['max_calls'] = 6
+    spec['target'].update(adapter='task', python=sys.executable)
+    spec['main_target'] = copy.deepcopy(spec['target'])
+    spec['target']['startup_file_list'] = True
+    task = {'phase': 'learn', 'question': 'Explain the source behavior.'}
+    (tmp_path / 'control').mkdir()
+
+    async def check(arm):
+        args = native._client_args(spec, repo, {'homes': {r: str(home) for r, home in homes.items()}},
+                                   task, tmp_path, arm, {'CODEX_HOME': 'private'}, names,
+                                   client_workspace=tmp_path / 'sessions' / arm)
+        settings = _settings(args)
+        mcp = 'mcp_servers.repository.' if arm == 'no_colony' else 'mcp_servers.colony.'
+        configured = arm == 'colony'
+        assert ('--startup-output' in settings[mcp + 'args']) == configured
+        assert ('--startup-journal' in settings[mcp + 'args']) == configured
+        params = StdioServerParameters(command=settings[mcp + 'command'], args=settings[mcp + 'args'],
+                                       env=dict(os.environ))
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            initial = await session.initialize()
+            if configured:
+                assert initial.instructions.startswith(f'read(batch): {startup.scope_json(names)} End files. 5 left.')
+            else:
+                assert 'End files.' not in (initial.instructions or '')
+                listed = await session.call_tool('fixture_files', {})
+                assert listed.content[0].text.splitlines() == names
+            if arm == 'no_colony':
+                results = [await session.call_tool('fixture_read', {'path': name}) for name in names]
+                budget = json.loads(results[-1].content[-1].text)['research_budget']
+                assert all('content' in json.loads(result.content[0].text) for result in results)
+            else:
+                result = await session.call_tool('read', {'batch': [{'path': name} for name in names]})
+                budget = json.loads(result.content[-1].text)['research_budget']
+                assert all(entry['evidence_ref'] for entry in json.loads(result.content[0].text)['results'])
+            assert budget['remaining'] == 0
+            rejected = await session.call_tool('fixture_files', {})
+            assert rejected.isError
+        hashes = startup.hashes(startup.paths(tmp_path, arm)) if configured else None
+        assert startup.inspect(tmp_path, arm, hashes, names, 6, configured=configured,
+                               completed=True)['charged_units'] == int(configured)
+
+    async def compare():
+        for arm in ('colony', 'main', 'no_colony'):
+            await check(arm)
+        spec['workloads'][0]['id'] = repo.name
+        spec['workloads'][0]['snapshots'][0]['files'] = dict.fromkeys(names)
+        team = {'homes': {role: str(home) for role, home in homes.items()}}
+        result = await task_preflight.check(team, spec, repo, dict(os.environ))
+        for route, charged in [('learn_research', 1), ('learn_direct', 0), ('reuse_research', 1)]:
+            assert result['roles'][route]['startup_charged_units'] == charged
+
+    asyncio.run(asyncio.wait_for(compare(), timeout=60))

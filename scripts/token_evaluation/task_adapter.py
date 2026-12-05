@@ -19,6 +19,7 @@ try:
     from .read_contract import arguments as read_arguments
     from .read_contract import read_units
     from .research import Research, register_discovery_tools
+    from .startup import StartupJournal
 except ImportError:  # Launched as a pinned absolute script with target Python -I.
     import importlib.util
     spec = importlib.util.spec_from_file_location('evaluation_research', Path(__file__).with_name('research.py'))
@@ -33,14 +34,25 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
     spec.loader.exec_module(module)
     read_units = module.read_units
     read_arguments = module.arguments
+    spec = importlib.util.spec_from_file_location('evaluation_startup', Path(__file__).with_name('startup.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    StartupJournal = module.StartupJournal
 
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
-                  direct_path=None, remember=False, context_budget=None):
+                  direct_path=None, remember=False, context_budget=None, startup_journal=None):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
+    startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
 
     class BoundedTaskMCP(TaskMCP):
+        async def _initialization_instructions(self, fallback):
+            instructions = await super()._initialization_instructions(fallback)
+            if startup is not None:
+                startup.initialize(instructions)
+            return instructions
+
         async def call_tool(self, name, arguments):
             if name not in {'read', 'fixture_files', 'fixture_search'}:
                 return await super().call_tool(name, arguments)
@@ -71,16 +83,28 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                     research.external_charge.reset(token)
                 return research.annotate(result, admitted, denied)
 
+    def read_path_allowed(path):
+        try:
+            research._path(path)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            return False
+        return True
+
+    def admit_startup():
+        return research.max_calls - research.calls if research.reserve(1) == 1 else None
+
     options = {} if context_budget is None else {'context_budget': context_budget}
+    if startup is not None:
+        options.update(startup_files=files, startup_file_unit_limit=max_calls,
+                       startup_file_admission=admit_startup, startup_file_receipt=startup.charge,
+                       read_path_allowed=read_path_allowed)
     server = BoundedTaskMCP(Workflow(Client(home), 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
     original_read = server.evidence.read
 
     def read(path, start=1, end=None, *, offset=0, **private_options):
-        try:
-            research._path(path)
-        except (OSError, ValueError, TypeError, RuntimeError):
-            raise EvidenceError('Path is outside fixture files') from None
+        if not read_path_allowed(path):
+            raise EvidenceError('Path is outside fixture files')
         return original_read(path, start, end, offset=offset, **private_options)
 
     server.evidence.read = read
@@ -102,6 +126,7 @@ def main():
     parser.add_argument('--read-only', action='store_true')
     parser.add_argument('--context-budget', type=int)
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
+    parser.add_argument('--startup-journal', type=Path)
     args = parser.parse_args()
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
@@ -110,7 +135,8 @@ def main():
         budget = _context_budget(args)
     server = create_server(args.home, args.repo, args.question, args.files, args.max_calls,
                            direct_path=args.direct_path, remember=args.remember,
-                           read_only=args.read_only, context_budget=budget)
+                           read_only=args.read_only, context_budget=budget,
+                           startup_journal=args.startup_journal)
     try:
         server.run(transport='stdio')
     finally:

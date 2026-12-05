@@ -2,11 +2,21 @@
 import asyncio
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from . import startup
 from .adapters import task_args
+from .publication_diagnostics import observer_path
 
 
 async def check(team, protocol, repo, env):
+    if startup.enabled(protocol):
+        with TemporaryDirectory(prefix='startup-preflight-', dir=Path(repo).parent) as directory:
+            return await _check(team, protocol, repo, env, startup_root=Path(directory))
+    return await _check(team, protocol, repo, env)
+
+
+async def _check(team, protocol, repo, env, *, startup_root=None):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     from mcp.types import ServerNotification, ToolListChangedNotification
@@ -17,12 +27,21 @@ async def check(team, protocol, repo, env):
     files = next(w['snapshots'][0]['files'] for w in protocol['workloads']
                  if w['id'] == Path(repo).name)
     path = next(iter(files))
+    limit = protocol['research']['max_calls']
     roles = {}
     for phase, direct in [('learn', False), ('learn', True), ('reuse', False)]:
+        identity = phase + ('_direct' if direct else '_research')
         task = {'phase': phase, 'question': 'Read ' + path}
+        if startup_root is not None and not direct:
+            task['question'] = 'Explain the source behavior'
         if direct:
             task['host_intent'] = {'direct_path': path}
-        args = task_args(protocol, repo, team, task, files)
+        paths = startup.paths(startup_root, identity) if startup_root is not None else {}
+        args = task_args(protocol, repo, team, task, files, startup_journal=paths.get('adapter'))
+        if paths:
+            paths['adapter'].parent.mkdir(exist_ok=True)
+            args = ['-I', str(observer_path()), '--output', str(startup_root / (identity + '.publication.jsonl')),
+                    '--startup-output', str(paths['wire']), '--', protocol['target']['python'], *args]
         notifications = asyncio.Event()
 
         async def handler(message, *, event=notifications):
@@ -42,18 +61,28 @@ async def check(team, protocol, repo, env):
             if result.isError or value.get('hit') is not False or value.get('reason') != 'no_relevant_trail':
                 raise ValueError('Task adapter authenticated empty lookup failed')
             result = await session.call_tool('read', {} if direct else {'path': path})
-            if result.isError or not json.loads(result.content[0].text).get('evidence_ref'):
+            exhausted = bool(paths and limit == 1 and initialized.instructions.startswith('read(batch): '))
+            reference = not result.isError and bool(json.loads(result.content[0].text).get('evidence_ref'))
+            if reference == exhausted:
                 raise ValueError('Task adapter failed to mint evidence reference')
-            eligible = phase == 'learn' and not direct
+            if paths:
+                budget_remaining = json.loads(result.content[-1].text)['research_budget']['remaining']
+            eligible = phase == 'learn' and not direct and reference
             if eligible:
                 await asyncio.wait_for(notifications.wait(), 5)
             names = {t.name for t in (await session.list_tools()).tools}
             if ('publish' in names) != eligible or 'ask' in names or 'push' in names:
                 raise ValueError('Task adapter conditional publication catalog mismatch')
-            roles[phase + ('_direct' if direct else '_research')] = {
-                'args': args, 'tools_after_read': sorted(names), 'evidence_reference': True,
+            roles[identity] = {
+                'args': args, 'tools_after_read': sorted(names), 'evidence_reference': reference,
                 'authenticated_empty_miss': True, 'tools_changed_received': notifications.is_set(),
             }
+        if paths:
+            charged = startup.inspect(startup_root, identity, startup.hashes(paths), files, limit,
+                                      configured=True, completed=True)['charged_units']
+            if (direct and charged) or budget_remaining != max(0, limit - charged - 1):
+                raise ValueError('Startup charge does not match the first real read quota')
+            roles[identity]['startup_charged_units'] = charged
     return {'ok': True, 'adapter': 'task', 'roles': roles, 'errors': [],
             'sdk_discovery_refresh_verified': True, 'native_host_refresh_verified': False,
             'native_sessions': 0}

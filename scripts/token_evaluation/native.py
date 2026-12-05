@@ -12,7 +12,7 @@ from pathlib import Path
 
 from colony.onboard_io import private_directory, write_new
 
-from . import runtime
+from . import runtime, startup
 from .adapters import task_args, task_mode
 from .host_discovery import required_host_features, validate_host_discovery
 from .output import instruction
@@ -232,13 +232,15 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
         if task_mode(protocol):
             settings = {k: v for k, v in settings.items()
                         if not k.startswith(('mcp_servers.repository.', 'mcp_servers.colony.tools.'))}
-            settings['mcp_servers.colony.args'] = task_args(protocol, repo, team, task, source_files)
-            child = [protocol['target']['python'], *settings['mcp_servers.colony.args']]
             intent = task.get('host_intent', {})
             eligible = role == 'a' and (not intent.get('direct_path') or intent.get('remember') is True)
             identity = Path(client_workspace or repo).name
+            startup_paths = startup.paths(root, identity) if startup.enabled(protocol) and arm == 'colony' else {}
+            child = [protocol['target']['python'], *task_args(protocol, repo, team, task, source_files,
+                     startup_journal=startup_paths.get('adapter'))]
             settings['mcp_servers.colony.args'] = [
                 '-I', str(observer_path()), '--output', str(trace_path(root, identity)),
+                *(['--startup-output', str(startup_paths['wire'])] if startup_paths else []),
                 *(['--eligible'] if eligible else []), '--', *child]
             settings['mcp_servers.colony.default_tools_approval_mode'] = 'approve'
     forwarded = [k for k in env if k in {"TEMP", "TMP", "HOME", "USERPROFILE", "XDG_CACHE_HOME", "HF_HOME", "FASTEMBED_CACHE_PATH", "COLONY_MODEL_CACHE", "PYTHONPYCACHEPREFIX", "TIKTOKEN_CACHE_DIR", "COLONY_EMBED_MODEL_DIR", "COLONY_RANK_MODEL_DIR", "COLONY_CONTEXT_TOKENIZER", "COLONY_TEST_CONTEXT_TOKENIZER", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"}]
@@ -333,6 +335,7 @@ def execute_live(run_dir, authorization, auth_home):
     limits = protocol["limits"]
     deadline = time.monotonic() + limits["wall_seconds"]
     rows, transitions, empty = [], [], {}
+    startup_sessions = set()
     error = None
     try:
         with ExitStack() as servers:
@@ -425,9 +428,22 @@ def execute_live(run_dir, authorization, auth_home):
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
                         if arm != 'no_colony' and task_mode(selected):
                             row['publication_trace_sha256'] = trace_hash(trace_path(root, ident))
+                        if arm == 'colony' and startup.enabled(selected):
+                            try:
+                                row['startup_trace_sha256'] = startup.hashes(startup.paths(root, ident))
+                            except (OSError, ValueError):
+                                row['startup_trace_sha256'] = None
                         with (control / "attempts.jsonl").open("a", encoding="utf-8") as stream:
                             stream.write(json.dumps(row) + "\n")
                         rows.append(row)
+                        if arm == 'colony' and startup.enabled(selected):
+                            observation = startup.inspect(root, ident, row['startup_trace_sha256'], snapshot['files'],
+                                selected['research']['max_calls'], configured=True, completed=state == 'completed')
+                            if observation['charged_units']:
+                                session_id = observation['session_id']
+                                if session_id in startup_sessions:
+                                    raise ValueError('Duplicate startup session identity')
+                                startup_sessions.add(session_id)
                         _check_snapshot(repo, snapshot)
                         _resources(root, limits, deadline)
                         if state != "completed" or not native_usage(log)["usage_complete"]:

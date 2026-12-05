@@ -9,7 +9,7 @@ def task_mode(protocol):
     return protocol.get('target', {}).get('adapter', 'ordinary') == 'task'
 
 
-def task_args(protocol, repo, team, task, files):
+def task_args(protocol, repo, team, task, files, *, startup_journal=None):
     role = 'a' if task['phase'] == 'learn' else 'b'
     args = ['-I', str(Path(__file__).with_name('task_adapter.py')),
             '--home', team['homes'][role], '--repo', str(repo),
@@ -23,6 +23,8 @@ def task_args(protocol, repo, team, task, files):
         args += ['--remember']
     if role == 'b':
         args += ['--read-only']
+    if startup_journal is not None:
+        args += ['--startup-journal', str(startup_journal)]
     return args
 
 
