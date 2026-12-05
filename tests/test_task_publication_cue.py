@@ -7,7 +7,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from test_workflow import identity as identity
 
 from colony.models import ContextBudget
-from colony.task_mcp import ANSWER_POLICY, PUBLICATION_CUE, READ_ROUTING, RESEARCH_GUIDANCE, TaskMCP
+from colony.task_mcp import ANSWER_POLICY, PUBLICATION_CUE, RECALL_GUIDANCE, TaskMCP
 from colony.workflow import Workflow
 
 
@@ -28,10 +28,11 @@ def test_routing_is_shared_and_direct_task_can_promote_without_forced_lookup(ide
     plain = make(identity, direct_path="settings.py")
     adaptive = make(identity, direct_path="settings.py", context_budget=ContextBudget())
     assert plain.instructions == adaptive.instructions
-    assert READ_ROUTING in plain.instructions and ANSWER_POLICY in plain.instructions
+    assert plain.instructions.startswith("Call read() for the requested file first.")
+    assert ANSWER_POLICY in plain.instructions
     for server in (plain, adaptive):
         description = next(t.description for t in asyncio.run(server.list_tools()) if t.name == "research")
-        assert description.startswith(RESEARCH_GUIDANCE)
+        assert description.startswith(RECALL_GUIDANCE)
         assert call(server)["content"] == "TIMEOUT = 30"
     assert not seen
     for server in (plain, adaptive):
