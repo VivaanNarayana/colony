@@ -9,9 +9,12 @@ import httpx
 import pytest
 
 from colony.client import Client
+from colony.context import excerpts
 from colony.models import Scope
+from colony.recall import MAX_RECALL_BYTES
 from colony.security import issue
-from colony.task_mcp import TaskMCP
+from colony.task_mcp import TaskMCP, _render_unbudgeted_lookup
+from colony.validation import snapshot
 from colony.workflow import Workflow
 
 FIXTURES = Path(__file__).parent / "token_evaluations" / "fixtures"
@@ -106,11 +109,15 @@ def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, 
     assert result["id"] == receipt["id"] and finding not in json.dumps(result)
     assert any(e["ref"] == source and line in e["text"] for e in result["evidence"])
     assert any(e["ref"] == config and all(v in e["text"] for v in values) for e in result["evidence"])
+    caller = "handler.py" if workload == "gateway" else "dispatcher.py"
+    assert [e["ref"] for e in result["evidence"]] == [source, config, caller]
+    assert "answer now" in result["provenance"] and "suggested_read" not in result
     for excerpt in result["evidence"]:
         lines = (repo / excerpt["ref"]).read_text().splitlines()
         start = excerpt["line"] - 1
         quoted = excerpt["text"].splitlines()
         assert quoted == lines[start:start + len(quoted)]
+        assert excerpt["complete_file"] and excerpt["end_line"] == start + len(quoted)
     assert not recall("miss")["hit"]
     assert not recall("useful_hit", "other-team")["hit"]
     failure_question = {
@@ -139,3 +146,67 @@ def test_handoff_on_go_image_cache(task_clients):
     assert result["hit"] and result["status"] == "validated"
     assert any(e["ref"] == path and "thumbnailLifetimeMinutes = 45" in e["text"]
                for e in result["evidence"])
+
+
+
+@pytest.mark.parametrize("case", [
+    "alias", "override", "swapped", "alternate-environment", "shadow", "dynamic",
+    "invalid-keyword", "second-caller", "package-shadow", "oversize", "uncited", "stale",
+])
+def test_followup_caller_requires_one_current_unmodified_flow(tmp_path, case):
+    repo = tmp_path
+    files = ["client.py", "settings.py", "handler.py"]
+    for name in files:
+        shutil.copyfile(FIXTURES / "gateway" / "v1" / name, repo / name)
+    path = repo / "handler.py"
+    caller = path.read_text()
+    replacements = {
+        "alias": ("import fetch", "import fetch as run"),
+        "override": ('config["timeout_ms"]', '900'),
+        "swapped": ('config["timeout_ms"]', 'config["attempts"]'),
+        "alternate-environment": ("request.environment", '"staging"'),
+        "shadow": ("request, transport):", "request, transport, fetch):"),
+        "dynamic": ("return fetch(", "return choose(fetch)("),
+        "invalid-keyword": ('config["attempts"])', 'typo=config["attempts"])'),
+    }
+    if case in replacements:
+        caller = caller.replace(*replacements[case])
+    if case == "alias":
+        caller = caller.replace("return fetch", "return run")
+    if case == "oversize":
+        caller += "#" * MAX_RECALL_BYTES
+    path.write_text(caller)
+    if case == "second-caller":
+        (repo / "another.py").write_text("import client, settings\n")
+        files.append("another.py")
+    if case == "package-shadow":
+        (repo / "client").mkdir()
+        (repo / "client/__init__.py").write_text("# competing import")
+        files.append("client/__init__.py")
+    if case == "uncited":
+        files.remove("handler.py")
+    sources = [snapshot(repo, name) for name in files]
+    if case == "stale":
+        path.write_text(caller + "# changed")
+    opts = {"preferred": [("client.py", 1), ("settings.py", 1)]}
+    ordinary = excerpts(repo, sources, "request", **opts)
+    enriched = excerpts(repo, sources, "request", include_caller=True, **opts)
+    assert [s["ref"] for s in ordinary] == ["client.py", "settings.py"]
+    if case == "alias":
+        assert [s["ref"] for s in enriched] == ["client.py", "settings.py", "handler.py"]
+    else:
+        assert enriched == ordinary
+
+
+def test_partial_followup_suggests_only_a_single_checked_path():
+    refs = ["client.py", "settings.py", "handler.py"]
+    raw = {"hit": True, "status": "validated", "match_kind": "evidence", "content": "old prose",
+           "sources": [{"ref": ref, "content_hash": "a" * 64} for ref in refs],
+           "checks": [{"ref": ref, "result": "validated"} for ref in refs],
+           "evidence": [{"ref": ref, "line": 2, "text": "one\ntwo"} for ref in refs[:2]]}
+    result = _render_unbudgeted_lookup(raw, recall_first=True, followup=True)
+    assert result["suggested_read"] == {"path": "handler.py"}
+    assert all(span["end_line"] == 3 for span in result["evidence"])
+    assert "answer now" not in result["provenance"] and "content" not in result
+    raw["checks"].pop()
+    assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True, followup=True)

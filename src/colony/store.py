@@ -687,6 +687,7 @@ class Store:
         context_budget: ContextBudget | None = None,
         response_profile: str | None = None,
         complete_recall: bool = False,
+        followup_caller: bool = False,
         diagnostics=None,
     ):
         options = {}
@@ -723,6 +724,7 @@ class Store:
                     max_age,
                     include_evidence_files=include_evidence_files,
                     git_context=git_context,
+                    **({"followup_caller": True} if followup_caller else {}),
                     allow_paraphrase=answer.get("reason") == "no_relevant_trail",
                     **options,
                 )
@@ -854,6 +856,7 @@ class Store:
         required_source_identities: frozenset[tuple[str, str]] | None = None,
         expand_first_file: bool = False,
         allow_paraphrase: bool = False,
+        followup_caller: bool = False,
     ):
         """Reuse previously cited sources, never index or search untouched repository files."""
         requested = self._git_request(git_context)
@@ -980,6 +983,8 @@ class Store:
                         sources,
                         question,
                         preferred=preferred,
+                        **({"include_caller": True} if contextual and followup_caller and requested is None
+                           and context_budget is None and not (include_evidence_files or compact_bundle) else {}),
                         whole_files=include_evidence_files,
                         **({"expand_first_file": True} if expand_first_file
                            and context_budget is not None and restricted_trail_id is not None

@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic_core import to_json
 
 from colony.models import Source
-from colony.recall import MAX_RECALL_BYTES, suggested_path
+from colony.recall import MAX_RECALL_BYTES, followup_caller, suggested_path
 from colony.retrieval import fused_score, keyword_coverage, rank
 from colony.security import PATTERNS
 from colony.validation import repo_file
@@ -456,6 +456,7 @@ def excerpts(
     compact_bundle: bool = False,
     expand_first_file: bool = False,
     complete_recall: bool = False,
+    include_caller: bool = False,
 ) -> list[dict]:
     unique = {s.ref: s for s in sources}
     if (
@@ -486,7 +487,7 @@ def excerpts(
             # counts every file identity/byte and fails closed if the bundle cannot fit.
             if sum(len(f["text"]) for f in files) <= (2800 if adaptive else 24000):
                 return files
-    small_files = {} if complete_recall else None
+    small_files = {} if complete_recall or include_caller else None
     candidates = source_chunks(root, sources, small_files=small_files)
     if preferred is not None:
         # A second reranking must not replace the globally selected passage
@@ -593,7 +594,8 @@ def excerpts(
         # In this mode all attachments passed validation. Use only the bounded
         # files fingerprinted again during this same ranking pass.
         refs = set(by_ref)
-        path = suggested_path(selected, refs, refs)
+        path = (followup_caller(selected, small_files, refs) if include_caller
+                else suggested_path(selected, refs, refs))
         if path in small_files and all(span["ref"] != path for span in selected):
             text = small_files[path]
             span = {"ref": path, "line": 1, "text": text, "complete_file": True}

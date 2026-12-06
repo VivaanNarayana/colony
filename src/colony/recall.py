@@ -1,10 +1,11 @@
-"""Bounded source selection for explicit saved-finding recall."""
+"""Bounded source selection for saved findings and read-only follow-ups."""
 
 import ast
 
 from pydantic_core import to_json
 
 RECALL_PREFERENCE = "colony-recall-dependency"
+CALLER_PREFERENCE = "colony-followup-caller"
 MAX_RECALL_BYTES = 512
 
 
@@ -75,3 +76,115 @@ def suggested_path(evidence, refs, validated):
     if path.removesuffix(".py") + "/__init__.py" in refs or len(to_json(hint)) > 128:
         return None
     return path
+
+
+def _module(text):
+    try:
+        return ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+
+
+def _function(module, name):
+    functions = [node for node in module.body
+                 if isinstance(node, ast.FunctionDef) and node.name == name]
+    if len(functions) == 1 and not functions[0].decorator_list:
+        return functions[0]
+    return None
+
+
+def _passes_config(module, consumer, config, consumer_path, config_path):
+    """Recognize a direct resolver assignment and a return call using its unmodified values."""
+    imports = {}
+    functions = []
+    for node in module.body:
+        if isinstance(node, ast.FunctionDef) and not node.decorator_list:
+            functions.append(node)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if local in imports or local == "*":
+                    return False
+                imports[local] = (node.module + ".py", alias.name)
+        else:
+            return False
+    if len(functions) != 1 or len(functions[0].body) != 2:
+        return False
+    fn = functions[0]
+    assign, ret = fn.body
+    if (not isinstance(assign, ast.Assign) or len(assign.targets) != 1
+            or not isinstance(assign.targets[0], ast.Name) or not isinstance(ret, ast.Return)):
+        return False
+    resolve, invoke = assign.value, ret.value
+    if not all(isinstance(call, ast.Call) and isinstance(call.func, ast.Name) for call in (resolve, invoke)):
+        return False
+    var = assign.targets[0].id
+    parameters = {arg.arg for arg in ast.walk(fn.args) if isinstance(arg, ast.arg)}
+    shadowed = parameters | {fn.name, var}
+    # A substituted literal or computed resolver input changes which configuration is selected.
+    inputs = [arg.value if isinstance(arg, ast.Attribute) else arg for arg in resolve.args]
+    if (resolve.keywords or not inputs or var in parameters
+            or not all(isinstance(arg, ast.Name) and arg.id in parameters for arg in inputs)):
+        return False
+    if resolve.func.id in shadowed or invoke.func.id in shadowed:
+        return False
+    config_ref, resolver = imports.get(resolve.func.id, (None, None))
+    loop_ref, loop = imports.get(invoke.func.id, (None, None))
+    if (config_ref != config_path or loop_ref != consumer_path or _function(config, resolver) is None):
+        return False
+    target = _function(consumer, loop)
+    if target is None or target.args.vararg or target.args.kwarg or target.args.kwonlyargs:
+        return False
+    params = [a.arg for a in (*target.args.posonlyargs, *target.args.args)]
+    if len(invoke.args) > len(params) or any(kw.arg is None for kw in invoke.keywords):
+        return False
+    arguments = list(zip(params[:len(invoke.args)], invoke.args, strict=True)) + [(kw.arg, kw.value) for kw in invoke.keywords]
+    if (len(arguments) != len(params) or set(dict(arguments)) != set(params)
+            or any(kw.arg in {a.arg for a in target.args.posonlyargs} for kw in invoke.keywords)):
+        return False
+    numeric_keys = {k.value for node in ast.walk(config) if isinstance(node, ast.Dict)
+                    for k, v in zip(node.keys, node.values, strict=True) if isinstance(k, ast.Constant)
+                    and isinstance(k.value, str) and isinstance(v, ast.Constant) and type(v.value) in (int, float)}
+    required = numeric_keys.intersection(params)
+    forwarded = set()
+    for name, expr in arguments:
+        if (isinstance(expr, ast.Subscript) and isinstance(expr.value, ast.Name)
+                and expr.value.id == var and isinstance(expr.slice, ast.Constant) and expr.slice.value == name):
+            forwarded.add(name)
+        elif not (isinstance(expr, (ast.Name, ast.Constant))
+                  or (isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name))):
+            return False
+    return bool(required) and required <= forwarded
+
+
+def followup_caller(evidence, files, refs):
+    """Find one attached flat Python caller; all inspected text is already hash-checked and scrubbed."""
+    if len(evidence) != 2 or any(span["line"] != 1 for span in evidence):
+        return None
+    loop, config = (span["ref"] for span in evidence)
+    if loop == config or not all(ref.endswith(".py") and ref[:-3].isidentifier() for ref in (loop, config)):
+        return None
+    modules = [ref for ref in refs if ref.endswith(".py") and ref not in {loop, config}]
+    if any(ref[:-3] + "/__init__.py" in refs for ref in (loop, config)):
+        return None
+    candidates = []
+    for ref in modules:
+        if ref not in files:
+            return None  # An unexamined attachment could be another caller.
+        module = _module(files[ref])
+        if module is None:
+            return None
+        imported = {node.module + ".py" for node in ast.walk(module)
+                    if isinstance(node, ast.ImportFrom) and node.module and not node.level}
+        imported.update(alias.name + ".py" for node in ast.walk(module) if isinstance(node, ast.Import)
+                        for alias in node.names)
+        if {loop, config} <= imported:
+            candidates.append((ref, module))
+    if len(candidates) != 1:
+        return None
+    ref, module = candidates[0]
+    consumed, resolved = (_module(span["text"]) for span in evidence)
+    if (consumed and resolved and ref[:-3].isidentifier()
+            and _passes_config(module, consumed, resolved, loop, config)):
+        return ref
+    return None
