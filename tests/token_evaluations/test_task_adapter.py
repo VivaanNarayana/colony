@@ -1092,6 +1092,17 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert {s['ref'] for s in hit['sources']} == set(sources)
 
         async with stdio_client(reuse) as streams, ClientSession(*streams) as session:
+            assert (await session.initialize()).instructions.startswith('Call research() first.')
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+
+        # The same independent source question without its conversational reference
+        # still permits answering from reads without a lookup.
+        standalone_args = reuse.args.copy()
+        q = standalone_args.index('--question') + 1
+        assert standalone_args[q].startswith('For the same ')
+        standalone_args[q] = standalone_args[q].replace('For the same ', 'For the ', 1)
+        standalone = reuse.model_copy(update={'args': standalone_args})
+        async with stdio_client(standalone) as streams, ClientSession(*streams) as session:
             assert 'Read changes. List gaps. Batch caller + loop. Read listed defaults.' in (await session.initialize()).instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert 'Use for requested memory or unresolved facts.' in catalog['research'].description
@@ -1794,9 +1805,13 @@ def test_first_source_batch_returns_all_listed_wiring(bench_team, tmp_path, adap
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('Read changes. List gaps. Batch caller + loop. Read listed defaults.')
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert 'Batch config, caller and loop. Add needed docs or requested adapters.' in tools['read'].description
+            lead = ('Call research() first.' if task == 'useful_hit'
+                    else 'Read changes. List gaps. Batch caller + loop. Read listed defaults.')
+            assert preview.startswith(lead)
+            batch_guidance = ('Batch for other requested facts.' if task == 'useful_hit' and not adaptive
+                              else 'Batch config, caller and loop. Add needed docs or requested adapters.')
+            assert batch_guidance in tools['read'].description
             assert 'Stale? Batch needed refs.' in tools['research'].description
             listing = await session.call_tool('fixture_files', {})
             remaining = json.loads(listing.content[-1].text)['research_budget']['remaining']
