@@ -824,7 +824,15 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             assert not result.isError and len(result.content) == 2
             value = json.loads(result.content[0].text)
-            assert set(value) == ({'results', 'publication_guidance'} if learning else {'results'})
+            fields = {'results'}
+            if learning:
+                fields.add('publication_guidance')
+            if task_id in ('stale', 'insufficient'):
+                fields.add('count_guidance')
+                cue = ('requested count ends at the caller' if task_id == 'stale'
+                       else 'question or cited caller selects the implementation')
+                assert cue in value['count_guidance']
+            assert set(value) == fields
             assert json.loads(result.content[1].text)['research_budget'] == {
                 'admitted': len(paths), 'succeeded': len(paths), 'denied': 0, 'remaining': 5 - len(paths)}
             pages = value['results']
@@ -1113,7 +1121,8 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert paths == sorted(files)
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert set(payload) == {'results'}
+            assert set(payload) == {'results', 'count_guidance'}
+            assert 'requested count ends at the caller' in payload['count_guidance']
             assert [p['path'] for p in payload['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in payload['results'])
             assert json.loads(batch.content[-1].text)['research_budget'] == {
