@@ -137,7 +137,7 @@ class StartupFiles:
             self.observe(self.receipt.copy())
         return remaining
 
-    def instructions(self, evidence, *, eligible, may_publish, populated=False):
+    def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -150,7 +150,10 @@ class StartupFiles:
                     or len({path.lower() for path in self.paths}) != len(self.paths)):
                 return None
             paths_json = json.dumps(self.paths, separators=(",", ":"))
-            if populated:
+            if populated and outer_count:
+                guidance = ("One batch: read only config, caller and outer loop. "
+                            "Stop at the requested interface. Skip adapter internals.")
+            elif populated:
                 guidance = ("Read defaults at their definition. For changed behavior batch config, "
                             "caller and loop. Cite reads.")
             else:

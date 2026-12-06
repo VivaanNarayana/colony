@@ -92,7 +92,8 @@ def test_populated_memory_routes_before_charging(identity, monkeypatch, read_onl
     assert len(admissions) == len(receipts) == int(preview)
     if preview:
         assert instructions.startswith('read(batch): ["settings.py"] End files. 3 left.')
-        assert "batch config, caller and loop" in instructions[:STARTUP_PREVIEW_CHARS]
+        cue = "only config, caller and outer loop" if read_only else "Read defaults at their definition"
+        assert cue in instructions[:STARTUP_PREVIEW_CHARS]
         assert receipts[0]["charged_units"] == 1
         assert check_startup(server)[0] == fallback and len(admissions) == 1
     else:

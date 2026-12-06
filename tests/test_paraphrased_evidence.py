@@ -202,6 +202,7 @@ def test_followup_caller_requires_one_current_unmodified_flow(tmp_path, case):
     ("The configuration changed. Trace the maximum request count with current evidence.", False, True),
     ("How many wire attempts occur with RetryingTransport when send always raises?", False, True),
     ("With the transport installed by the caller, what is the maximum number of sends?", True, True),
+    ("Give the maximum request count and underlying wire attempts with a named adapter.", False, True),
     ("Which production timeout is configured?", False, False),
     ("For the same production setup, how many requests can be made?", False, False),
     ('Explain the literal "maximum request count".', False, False),
@@ -220,7 +221,10 @@ def test_source_read_guides_retry_counts_once(task_clients, question, bound, exp
     response = call(reader, "read", batch=[{"path": "handler.py"}, {"path": "transport.py"}])
     assert response["results"][0]["content"].splitlines() == caller.read_text().splitlines()
     assert ("count_guidance" in response) == expected
-    if expected:
+    if expected and question.startswith("The configuration changed"):
+        assert "requested count ends at the caller" in response["count_guidance"]
+        assert "Omit internal counts" in response["count_guidance"]
+    elif expected:
         assert "question or cited caller selects" in response["count_guidance"]
         assert "injected parameter" in response["count_guidance"]
         assert "escaping exception" in response["count_guidance"]

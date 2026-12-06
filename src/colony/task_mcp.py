@@ -347,6 +347,14 @@ class TaskMCP(FastMCP):
         self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
                           and re.match(r"(?:(?:for|with|given|using|under|in) the same|as before|"
                                        r"as previously discussed)\b", prose, re.I) is not None)
+        independent_reader = ordinary_source and workflow.read_only and not self._followup
+        self._outer_count = (
+            independent_reader
+            and re.search(r"\b(?:requests?|submissions?|calls?)\b", prose, re.I) is not None
+            and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
+            and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
+                              r"connection|both|each layer)\b", prose, re.I)
+        )
         self._startup_files = None
         self._startup_publish_visible = False
         self._startup_source_route = False
@@ -368,24 +376,27 @@ class TaskMCP(FastMCP):
             self._base_instructions += " " + PUBLICATION_POLICY
         super().__init__("Colony task", instructions=self._startup_instructions())
 
-        retry_guidance_pending = workflow.read_only and ordinary_source and not self._followup and bool(re.search(
+        count_guidance = None
+        if self._outer_count:
+            count_guidance = ("The requested count ends at the caller's method call. Cite the "
+                              "configuration, caller and loop, then finish. Omit internal counts, "
+                              "hypothetical multipliers and adapter examples from this answer.")
+        elif independent_reader and re.search(
             r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
-            r"|\b(?:how many|maximum|at most)\s+(?:[\w-]+\s+){0,2}(?:requests|calls|sends)\b",
-            prose, re.IGNORECASE,
-        ))
+            r"|\b(?:how many|maximum|at most)\s+(?:[\w-]+\s+){0,2}(?:requests|calls|sends)\b", prose, re.I,
+        ):
+            count_guidance = ("Answer at the requested interface. Give internal attempts only if asked and the "
+                              "question or cited caller selects the implementation. An injected parameter and "
+                              "a class definition alone establish no wire limit. Stop at an escaping exception.")
 
         def observe(results, response):
-            nonlocal retry_guidance_pending
+            nonlocal count_guidance
             if not any(result["evidence_ref"] for result in results):
                 return response
             with self._publication_lock:
-                if retry_guidance_pending:
-                    response = {"count_guidance": (
-                        "Answer at the requested interface. Give internal attempts only if asked and the "
-                        "question or cited caller selects the implementation. An injected parameter and "
-                        "a class definition alone establish no wire limit. Stop at an escaping exception."
-                    ), **response}
-                    retry_guidance_pending = False
+                if count_guidance:
+                    response = {"count_guidance": count_guidance, **response}
+                    count_guidance = None
                 if self._may_publish:
                     first = not self._publication_ready and not self._publication_attempted
                     self._publication_ready = True
@@ -650,7 +661,7 @@ class TaskMCP(FastMCP):
         preview = startup.instructions(
             self.evidence,
             eligible=self._startup_source_route and not self._recall_first and eligible,
-            populated=populated,
+            populated=populated, outer_count=self._outer_count,
             may_publish=self._may_publish,
         )
         if preview is None:
