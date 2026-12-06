@@ -156,7 +156,8 @@ def test_launch_uses_selected_runtime_without_duplicate_mcp_and_prompt_does_not_
     assert not any('mcp_servers.repository' in k for k in settings)
     prompt = native._prompt(spec, task, 'Task guidance')
     assert 'follow the task server policy for conditional publication' in prompt
-    assert 'including failed calls and continuation pages' in prompt
+    assert 'each file attempted by trace_read' in prompt
+    assert 'including errors and denials' in prompt
     assert 'Use actual file hashes' not in prompt and 'Controlled mechanism test' not in prompt
 
 
