@@ -827,7 +827,11 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             value = json.loads(result.content[0].text)
             fields = {'results'}
             if learning:
-                fields.add('publication_guidance')
+                fields.update(('publication_guidance', 'count_guidance'))
+                assert 'caller interface only' in value['count_guidance']
+            if task_id == 'miss':
+                fields.add('coverage_guidance')
+                assert 'every listed file' in value['coverage_guidance']
             if task_id in ('stale', 'insufficient'):
                 fields.add('count_guidance')
                 cue = ('requested count ends at the caller' if task_id == 'stale'
