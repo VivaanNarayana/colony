@@ -256,7 +256,7 @@ def _load(run_dir):
         answer = extract_answer(path, manifest["output"]["answer_policy"])
         workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
         current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
-        configured = key[0] == 'colony' and startup.enabled(manifest)
+        configured = startup.enabled(manifest, key[0])
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
             completed=state == 'completed')

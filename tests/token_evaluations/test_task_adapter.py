@@ -1062,7 +1062,7 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             cue = batch['publication_guidance']
             assert cue.startswith('Behavior established? Now publish(')
             assert 'Save only the demonstrated rule.' in cue
-            assert 'applicability=scope' in cue and 'Value question? Skip unless asked to remember.' in cue
+            assert 'applicability=scope' in cue and 'Skip standalone values unless asked to remember.' in cue
             assert list(batch) == ['publication_guidance', 'results']
             assert json.loads(result.content[-1].text)['research_budget'] == {
                 'admitted': len(sources), 'succeeded': len(sources), 'denied': 0, 'remaining': 0}
@@ -1182,7 +1182,9 @@ def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
             batch = json.loads(read.content[0].text)
             cue = batch['publication_guidance']
             assert cue == ('Behavior established? Now publish(content=rule, applicability=scope, '
-                           'evidence_refs=supporting_refs). Save only the demonstrated rule. Value question? Skip unless asked to remember.')
+                           'evidence_refs=supporting_refs) before the final answer. This uses no source-read units. '
+                           'Save only the demonstrated rule. Publish counts and timings derived from behavior with the rule. '
+                           'Skip standalone values unless asked to remember.')
             schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
             assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
             refs = [p['evidence_ref'] for p in batch['results']]
@@ -1212,7 +1214,7 @@ def test_value_question_distinguishes_remember_intent(bench_team, tmp_path, reme
             await session.initialize()
             read = await session.call_tool('read', {'path': 'policy.py'})
             page = json.loads(read.content[0].text)
-            assert 'Value question? Skip unless asked to remember.' in page['publication_guidance']
+            assert 'Skip standalone values unless asked to remember.' in page['publication_guidance']
             assert '"delay_ms": 100' in page['content'].splitlines()[0]
             result = await session.call_tool('publish', {'kind': 'value', 'content': 'The default delay is 100 ms.',
                                                          'applicability': 'Queue default',

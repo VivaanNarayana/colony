@@ -230,11 +230,14 @@ def test_actual_cli_init_preview_and_live_reads(running_team, tmp_path, workload
             preview = instructions[:STARTUP_PREVIEW_CHARS]
             assert preview.startswith("read(batch): " + json.dumps(paths, separators=(",", ":")))
             for cue in ("End files. 5 left.", "Cite reads.", "Gaps unknown.",
-                        "Lookup on request/change.", "Publish new behavior.",
+                        "Publish new rules before final (0 read units).",
                         "Count requested/bound sends.", "Escapes stop retries.", "Tries=1+retries."):
                 assert cue in preview
             assert "sample text" not in instructions and "evidence_ref" not in preview
-            await session.list_tools()
+            assert "publish" in {tool.name for tool in (await session.list_tools()).tools}
+            early = await session.call_tool("publish", {"content": "unsupported", "applicability": "now",
+                                                        "evidence_refs": []})
+            assert json.loads(early.content[0].text)["reason"] == "publication_not_eligible"
             assert "End files." not in (await session.initialize()).instructions
             (repo / paths[0]).write_text("edited after initialize")
             read = await session.call_tool("read", {"batch": [
@@ -277,7 +280,7 @@ def test_manifest_change_revokes_live_cli_access(running_team, tmp_path):
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             assert instructions.startswith('read(batch): ["settings.py"] End files. 2 left.')
-            assert "Publish new behavior." not in instructions
+            assert "Publish new rules" not in instructions
             manifest.write_text("[]")
             result = await session.call_tool("read", {"path": "settings.py"})
             assert result.isError

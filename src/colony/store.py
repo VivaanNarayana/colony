@@ -774,6 +774,37 @@ class Store:
             return packed
         return result
 
+    @staticmethod
+    def _complementary_excerpts(question, candidates, trail_id, preferred):
+        """Pair a value definition with the code consuming it for quantitative handoffs."""
+        if not re.search(r"\b(?:how (?:many|long|often)|maximum|minimum|count|limit|duration|schedule|timeout)\b",
+                         question, re.I):
+            return preferred
+        query = terms(question)
+        definitions, consumers = [], []
+        for linked, text in candidates:
+            row = next((r for r in linked if r["id"] == trail_id), None)
+            if row is None:
+                continue
+            key = (row["ref"], row["line"])
+            words = terms(text)
+            if re.search(r"""[:=]\s*[-+]?\d""", text):
+                definitions.append((key, words))
+            if key in preferred and re.search(r"\b(?:if|for|while|until|switch|case)\b", text):
+                consumers.append((key, words))
+        best_score, pair = 0, []
+        for definition, defined in definitions:
+            for consumer, used in consumers:
+                if definition[0] == consumer[0]:
+                    continue
+                shared = defined & used
+                if not shared or not (defined & query):
+                    continue
+                score = len(shared & query) + len((defined - used) & query) + len(shared) / (1 + len(shared))
+                if score > best_score:
+                    best_score, pair = score, [consumer, definition]
+        return list(dict.fromkeys(pair + preferred))
+
     def _paraphrased_evidence(self, question, candidates, scores, lexical, db, requested):
         """Use prior questions and findings to select corroborating current passages."""
         query_terms = terms(question)
@@ -942,6 +973,8 @@ class Store:
                         and (not contextual or alternatives[0]["id"] == row["id"])
                         and (alternatives[0]["ref"], alternatives[0]["content_hash"]) in permitted
                     ][:8]
+                    if contextual:
+                        preferred = self._complementary_excerpts(question, candidates, row["id"], preferred)
                     evidence = excerpts(
                         self.repo,
                         sources,

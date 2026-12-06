@@ -17,6 +17,12 @@ requested answer detail. The host's other authorized research tools remain usabl
 Successful `read` and unbudgeted `research` calls each return one compact JSON text block.
 Parse that block for source text, citation bounds and evidence references.
 
+For a read-only follow-up referring to the same setup, a present memory store
+routes the worker to research before discovery. A writable session that receives
+a startup file list can discover the publication tool immediately. Its handler
+requires evidence references from successful reads in that session before storing
+a finding. Unrequested standalone values remain ineligible.
+
 When a paraphrased question misses both saved answers and direct source matches,
 Colony can use an earlier question and its finding to locate relevant passages
 in that finding's cited files. The resulting evidence hit quotes current source
@@ -149,7 +155,8 @@ and Git repository bindings are supported. Each process must serve one task and
 one principal; restart for another task. No cross-task evidence references persist.
 
 Publication is conditional. For a research task (no `--direct-path`), successful
-reads with references make `publish` discoverable. A direct task keeps publication
+reads with references unlock `publish`. A writable startup-list session advertises
+its schema before those reads. Other sessions discover it after reading. A direct task keeps publication
 unavailable unless the host passes `--remember` for an explicit user request.
 Lookup-only reuse never unlocks publication. The host must not classify a broad
 research task as direct merely because it mentions a filename.

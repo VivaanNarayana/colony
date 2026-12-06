@@ -152,7 +152,7 @@ class StartupFiles:
             paths_json = json.dumps(self.paths, separators=(",", ":"))
             guidance = "Cite reads. Gaps unknown. Lookup on request/change. "
             if may_publish:
-                guidance += "Publish new behavior. "
+                guidance = "Cite reads. Gaps unknown. Publish new rules before final (0 read units). "
             guidance += "Count requested/bound sends. Escapes stop retries. Tries=1+retries."
 
             def preview(remaining):

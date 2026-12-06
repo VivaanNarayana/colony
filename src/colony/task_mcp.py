@@ -54,8 +54,8 @@ PUBLICATION_CUE = (
 )
 
 EMPTY_PUBLICATION_CUE = (
-    "Behavior established? Now publish(content=rule, applicability=scope, evidence_refs=supporting_refs). "
-    "Save only the demonstrated rule. Value question? Skip unless asked to remember."
+    "Behavior established? Now publish(content=rule, applicability=scope, evidence_refs=supporting_refs) before the final answer. This uses no source-read units. "
+    "Save only the demonstrated rule. Publish counts and timings derived from behavior with the rule. Skip standalone values unless asked to remember."
 )
 
 
@@ -311,7 +311,12 @@ class TaskMCP(FastMCP):
         self._containment = (direct_path is None and not self._wants_saved_finding
                              and _requests_repository_containment(question))
         ordinary_source = direct_path is None and not (self._wants_saved_finding or self._containment)
+        prose = _question_prose(question).strip()
+        self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
+                          and re.match(r"(?:(?:for|with|given|using|under|in) the same|as before|"
+                                       r"as previously discussed)\b", prose, re.I) is not None)
         self._startup_files = None
+        self._startup_publish_visible = False
         self._startup_source_route = False
         if startup_files is not None:
             self._startup_files = StartupFiles(startup_files, startup_file_unit_limit,
@@ -375,7 +380,8 @@ class TaskMCP(FastMCP):
                            if workflow.repository_id else {})
                 if read_path_allowed is not None:
                     options.update(repo=workflow.repo, path_allowed=read_path_allowed)
-                complete_recall = self._recall_first and workflow.read_only and workflow.repository_id is None
+                complete_recall = (self._recall_first and self._wants_saved_finding and workflow.read_only
+                                   and workflow.repository_id is None)
                 if complete_recall:
                     options["complete_recall"] = True
                 result = workflow.client.ask(self.question, workflow.namespace, **options)
@@ -549,7 +555,8 @@ class TaskMCP(FastMCP):
                            else self._empty_research_description)
             tools = [t.model_copy(update={"description": description}) if t.name == "research" else t
                      for t in tools]
-        return [t for t in tools if t.name != "publish" or can_publish]
+        visible = can_publish or (self._startup_publish_visible and not self._publication_attempted)
+        return [t for t in tools if t.name != "publish" or visible]
 
     def _startup_instructions(self):
         # Put the first action for this route in the native namespace preview.
@@ -591,6 +598,7 @@ class TaskMCP(FastMCP):
         )
         if preview is None:
             return fallback
+        self._startup_publish_visible = self._may_publish
         return (preview + " The names cover the host's task scope. Use current reads as evidence. "
                 "Each requested file spends one unit. " + self._base_instructions)
 
@@ -598,7 +606,7 @@ class TaskMCP(FastMCP):
         self._availability_enabled = self._empty_memory_routing
         await self._refresh_availability()
         # A live lookup clears availability. Keep the route actually advertised to this session.
-        self._recall_first = self._availability_state == "present" and self._wants_saved_finding
+        self._recall_first = self._availability_state == "present" and (self._wants_saved_finding or self._followup)
         self._mcp_server.instructions = self._startup_instructions()
         # Advertise dynamic discovery; supported hosts refresh on the notification.
         async with stdio_server() as (reader, writer):

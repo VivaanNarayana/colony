@@ -2,16 +2,15 @@
 
 ## Charged startup filenames in prospective collection (version /20)
 
-For a task-adapter comparison, add `--startup-file-list` to `template` to enable
-the candidate's startup list. Main and No-Colony use the same frozen collector
-with their existing startup behavior. The fixture adapter supplies the exact list
-of frozen snapshot paths and reserves one unit on the existing research ledger
-when the product runtime admits a listing. A withheld or interrupted delivery
-after admission still spends that unit.
+Enable charged startup filenames independently with `--startup-file-list` for
+the candidate and `--main-startup-file-list` for main. Each enabled arm requires
+the task adapter and a runtime supporting startup lists. Preflight and reporting
+verify its initialization receipt and discovery charge. No-Colony uses ordinary
+discovery. Omitting either flag preserves that arm's original configuration.
 
 The attempt journal binds the startup receipt to its frozen scope and includes
 the hash of the initialization response forwarded through the native stdio
-bridge. Completed candidate sessions require a matched initialization record,
+bridge. Completed sessions on each enabled arm require a matched initialization record,
 even when there were no worker tool calls. `transport_forwarded` describes the
 MCP bridge boundary. A model-bound input capture is needed to verify what the
 host included in the first inference.

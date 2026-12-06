@@ -63,10 +63,29 @@ def task_clients(team, tmp_path, monkeypatch):
      "4 submissions and 3 waits.",
      "executor.py", "sleep(delay_ms)"),
 ], ids=["gateway", "worker"])
-def test_task_handoff_uses_current_source_for_paraphrase(task_clients, workload, paths, scope,
+@pytest.mark.parametrize("variant", ["original", "renamed"])
+def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, workload, paths, scope,
                                                        finding, source, line):
     repo, connection = task_clients
     shutil.copytree(FIXTURES / workload / "v1", repo, dirs_exist_ok=True)
+    config, values = {
+        "gateway": ("settings.py", ['"attempts": 3', '"production": {"timeout_ms": 1500}']),
+        "worker": ("policy.py", ['"priority": {"attempts": 4, "delay_ms": 250}']),
+    }[workload]
+    if variant == "renamed":
+        new_name = "deployment_rules.py"
+        changes = {"1500": "1735", "250": "375"}
+        def revise(text):
+            for old, new in changes.items():
+                text = text.replace(old, new)
+            return text
+        (repo / config).rename(repo / new_name)
+        for path in repo.glob("*.py"):
+            path.write_text(revise(path.read_text()).replace("from " + config[:-3] + " import",
+                                                             "from deployment_rules import"))
+        paths = [new_name if name == config else name for name in paths]
+        config, values = new_name, [revise(value) for value in values]
+        finding = revise(finding)
     catalog = json.loads((FIXTURES / "task-adapter-catalog.json").read_bytes())
     tasks = next(w["tasks"] for w in catalog["workloads"] if w["id"] == workload)
     questions = {task["id"]: task["question"] for task in tasks}
@@ -79,11 +98,14 @@ def test_task_handoff_uses_current_source_for_paraphrase(task_clients, workload,
     def recall(task, namespace="team"):
         return call(connection("reader", questions[task], namespace), "research")
 
+    assert connection("reader", questions["useful_hit"])._followup
+    assert not connection("reader", "How are unfinished priority jobs recovered after a worker process crashes?")._followup
     assert recall("cold_learning")["match_kind"] == "answer"
     result = recall("useful_hit")
     assert result["hit"] and result["status"] == "validated" and result["match_kind"] == "evidence"
     assert result["id"] == receipt["id"] and finding not in json.dumps(result)
     assert any(e["ref"] == source and line in e["text"] for e in result["evidence"])
+    assert any(e["ref"] == config and all(v in e["text"] for v in values) for e in result["evidence"])
     for excerpt in result["evidence"]:
         lines = (repo / excerpt["ref"]).read_text().splitlines()
         start = excerpt["line"] - 1

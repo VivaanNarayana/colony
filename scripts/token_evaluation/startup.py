@@ -8,8 +8,9 @@ RECORD_SUFFIXES = {'adapter': '.startup.adapter.jsonl', 'wire': '.startup.wire.j
 STARTUP_RECEIPT = 'colony.startup-file-evaluation/1'
 
 
-def enabled(protocol):
-    return protocol.get('target', {}).get('startup_file_list') is True
+def enabled(protocol, arm='colony'):
+    target = {'colony': 'target', 'main': 'main_target'}.get(arm)
+    return target is not None and protocol.get(target, {}).get('startup_file_list') is True
 
 
 def paths(root, identity):

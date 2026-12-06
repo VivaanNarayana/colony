@@ -235,7 +235,7 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
             intent = task.get('host_intent', {})
             eligible = role == 'a' and (not intent.get('direct_path') or intent.get('remember') is True)
             identity = Path(client_workspace or repo).name
-            startup_paths = startup.paths(root, identity) if startup.enabled(protocol) and arm == 'colony' else {}
+            startup_paths = startup.paths(root, identity) if startup.enabled(protocol, arm) else {}
             child = [protocol['target']['python'], *task_args(protocol, repo, team, task, source_files,
                      startup_journal=startup_paths.get('adapter'))]
             settings['mcp_servers.colony.args'] = [
@@ -428,7 +428,7 @@ def execute_live(run_dir, authorization, auth_home):
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
                         if arm != 'no_colony' and task_mode(selected):
                             row['publication_trace_sha256'] = trace_hash(trace_path(root, ident))
-                        if arm == 'colony' and startup.enabled(selected):
+                        if startup.enabled(protocol, arm):
                             try:
                                 row['startup_trace_sha256'] = startup.hashes(startup.paths(root, ident))
                             except (OSError, ValueError):
@@ -436,7 +436,7 @@ def execute_live(run_dir, authorization, auth_home):
                         with (control / "attempts.jsonl").open("a", encoding="utf-8") as stream:
                             stream.write(json.dumps(row) + "\n")
                         rows.append(row)
-                        if arm == 'colony' and startup.enabled(selected):
+                        if startup.enabled(protocol, arm):
                             observation = startup.inspect(root, ident, row['startup_trace_sha256'], snapshot['files'],
                                 selected['research']['max_calls'], configured=True, completed=state == 'completed')
                             if observation['charged_units']:

@@ -102,7 +102,7 @@ def test_tool_receipt_must_reconcile_against_startup_charge(tmp_path):
         measure()
 
 
-def test_frozen_option_is_candidate_only(tmp_path):
+def test_frozen_options_are_independent(tmp_path):
     spec = manifest(tmp_path)
     spec['track'] = 'natural'
     for workload in spec['workloads']:
@@ -114,11 +114,16 @@ def test_frozen_option_is_candidate_only(tmp_path):
     spec['limits']['max_attempts'] = sum(len(w['tasks']) for w in spec['workloads']) * 3
     validate_manifest(spec)
     spec['main_target']['startup_file_list'] = True
-    with pytest.raises(ValueError, match='candidate-only'):
+    validate_manifest(spec)
+    del spec['target']['startup_file_list']
+    validate_manifest(spec)
+    spec['main_target']['adapter'] = 'ordinary'
+    with pytest.raises(ValueError, match='selected task adapter'):
         validate_manifest(spec)
 
 
-def test_real_launch_recipe_charges_candidate_and_preserves_controls(bench_team, tmp_path):
+@pytest.mark.parametrize('main_enabled', [False, True])
+def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_enabled):
     homes, repo = bench_team
     names = ['README.txt', 'client.py', 'handler.py', 'settings.py', 'transport.py']
     for name in names:
@@ -128,6 +133,8 @@ def test_real_launch_recipe_charges_candidate_and_preserves_controls(bench_team,
     spec['target'].update(adapter='task', python=sys.executable)
     spec['main_target'] = copy.deepcopy(spec['target'])
     spec['target']['startup_file_list'] = True
+    if main_enabled:
+        spec['main_target']['startup_file_list'] = True
     task = {'phase': 'learn', 'question': 'Explain the source behavior.'}
     (tmp_path / 'control').mkdir()
 
@@ -137,7 +144,7 @@ def test_real_launch_recipe_charges_candidate_and_preserves_controls(bench_team,
                                    client_workspace=tmp_path / 'sessions' / arm)
         settings = _settings(args)
         mcp = 'mcp_servers.repository.' if arm == 'no_colony' else 'mcp_servers.colony.'
-        configured = arm == 'colony'
+        configured = arm == 'colony' or (arm == 'main' and main_enabled)
         assert ('--startup-output' in settings[mcp + 'args']) == configured
         assert ('--startup-journal' in settings[mcp + 'args']) == configured
         params = StdioServerParameters(command=settings[mcp + 'command'], args=settings[mcp + 'args'],
