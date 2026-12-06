@@ -3,7 +3,7 @@ import hashlib
 import re
 from pathlib import Path
 
-from .read_contract import arguments, split_reads
+from .read_contract import arguments, split_reads, trace_batch
 from .redaction import redacted_source_lines
 from .research import Research
 
@@ -84,6 +84,11 @@ def verified_page(item, value, root, files, task, *, pages=None, bounded_page=Fa
 
 def verified_reads(item, value, root, files, task, *, pages=None):
     """Verify each batch span and the aggregate cap before granting any evidence."""
+    if item.get('tool') == 'trace_read':
+        bound = trace_batch(item, value)
+        if bound is None:
+            return []
+        item, value = bound
     args = arguments(item)
     entries = split_reads(item, value)
     if args is None or not entries:

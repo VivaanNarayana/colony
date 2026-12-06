@@ -463,3 +463,36 @@ def test_real_transport_publishes_batch_references_once(running_team):
             more = await session.call_tool("read", {"batch": [{"path": "caller.py"}]})
             assert not more.isError and json.loads(more.content[0].text)["results"][0]["content"]
     asyncio.run(asyncio.wait_for(exercise(), timeout=45))
+
+
+def test_writer_selects_only_supporting_paths_from_sole_batch(identity, monkeypatch):
+    client, _, _ = identity
+    captured = []
+    def store(trail, **kwargs):
+        captured.extend(s.ref for s in trail.sources)
+        return {"stored": True}
+    monkeypatch.setattr(client, "push", store)
+    server = make(identity)
+    batch = call(server, batch=[{"path": "README.md"}, {"path": "settings.py"}])
+    assert "batch:<exact path>" in batch["publication_guidance"]
+    assert call(server, "publish", applicability="settings", content="A default",
+                evidence_refs=["batch:settings.py"])["stored"]
+    assert captured == ["settings.py"]
+
+
+@pytest.mark.parametrize("mode", ["unread", "second_read", "duplicate", "partial", "truncated", "mixed"])
+def test_writer_rejects_ambiguous_or_fabricated_selections(identity, monkeypatch, mode):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "push", lambda *a, **k: pytest.fail("unexpected write"))
+    (repo / "lines.py").write_text("A = 1\nB = 2\n")
+    server = make(identity)
+    entry = {"path": "lines.py", **({"end": 1} if mode == "partial" else {})}
+    values = call(server, batch=[entry, entry] if mode == "duplicate" else [entry])["results"]
+    handle = values[0]["evidence_ref"]
+    if mode == "second_read":
+        call(server, path="settings.py")
+    refs = {"unread": ["batch:settings.py"], "truncated": [handle[:-1]],
+            "mixed": ["batch:lines.py", handle]}.get(mode, ["batch:lines.py"])
+    result = call(server, "publish", applicability="settings", content="A default", evidence_refs=refs)
+    assert result == {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
+    assert "publish" not in tools(server)

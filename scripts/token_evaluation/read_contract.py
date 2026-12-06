@@ -71,6 +71,32 @@ def read_units(value):
     return max(1, len(batch)) if isinstance(batch, list) else 1
 
 
+def trace_batch(item, value):
+    """Convert only host-observed trace pages into independently verifiable batch requests."""
+    if not isinstance(value, dict):
+        return None
+    paths, results = value.get('observed_trace_paths'), value.get('results')
+    if (not isinstance(paths, list) or len(paths) > 8 or not all(isinstance(p, str) for p in paths)
+            or not isinstance(results, list) or not 1 <= len(results) <= 8):
+        return None
+    pages = []
+    for page in results:
+        if not isinstance(page, dict):
+            return None
+        if 'error' in page:
+            if page.get('evidence_ref') is not None or 'content' in page:
+                return None
+            continue
+        if page.get('path') not in paths:
+            return None
+        pages.append(page)
+    names = [page['path'] for page in pages]
+    if not names or len(set(names)) != len(names):
+        return None
+    return ({**item, 'tool': 'read', 'arguments': {'batch': [{'path': p} for p in names]}},
+            {'results': pages})
+
+
 def split_reads(item, value):
     """Bind ordered results to ordered requests; never infer a path from returned text."""
     args = arguments(item)

@@ -137,7 +137,20 @@ class StartupFiles:
             self.observe(self.receipt.copy())
         return remaining
 
-    def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False):
+    def _caller_guidance(self, question, outer_count):
+        # Names are navigation hints. Only the subsequent charged reads establish the call path.
+        entry_points = [p for p in self.paths if re.search(
+            r"(?:^|[/_-])(?:main|entrypoint|controller|handler|dispatcher|router)\.py$", p, re.I)]
+        roots = entry_points[:1] if len(entry_points) == 1 else []
+        if not outer_count:
+            named = [p for p in self.paths if re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", question)]
+            if not roots or not named:
+                return "First trace_read(paths=[outermost caller, named adapter]). Include caller wiring and config."
+            roots = list(dict.fromkeys([*roots, *named])) if roots else []
+        argument = json.dumps(roots, separators=(",", ":")) if roots else "[outermost caller]"
+        return f"First trace_read(paths={argument}). Follow its imports. Cite wiring; stop at the requested layer."
+
+    def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False, caller_question=None):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -150,7 +163,9 @@ class StartupFiles:
                     or len({path.lower() for path in self.paths}) != len(self.paths)):
                 return None
             paths_json = json.dumps(self.paths, separators=(",", ":"))
-            if populated and outer_count:
+            if caller_question is not None:
+                guidance = self._caller_guidance(caller_question, outer_count)
+            elif populated and outer_count:
                 guidance = ("One batch: read only config, caller and outer loop. "
                             "Stop at the requested interface. Skip adapter internals.")
             elif populated:

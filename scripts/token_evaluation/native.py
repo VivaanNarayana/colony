@@ -273,7 +273,7 @@ def _prompt(protocol, task, guidance):
             'Do not execute source, write files, use shell/web or inspect control/private files. '
             'Cite supporting repository paths and line ranges. '
             f"Repository research budget: {protocol['research']['max_calls']} calls shared across "
-            'read, fixture_files and fixture_search, including failed calls and continuation pages. '
+            'read, fixture_files, fixture_search and each file attempted by trace_read when available. '
             'Each requested batch entry counts toward the limit, including errors and denials. '
             'Entries execute in order up to the remaining allowance; excess entries are denied. '
             'Use research_budget.remaining in existing responses to size further research. '

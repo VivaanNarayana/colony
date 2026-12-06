@@ -333,7 +333,14 @@ compact ordered path JSON, one charged unit, and the remaining count. It
 records a navigation attempt and cannot mint a read reference. Leave out
 `startup_files` to retain the ordinary startup policy.
 
-## Opt-in dependency bundles
+A writer that has made exactly one complete batch read can select supporting files
+with `evidence_refs=["batch:<exact returned path>", ...]`. The adapter resolves each
+selector to that batch's original opaque reference. Subsequent reads, duplicate paths,
+partial pages and unsuccessful entries disable the shortcut. Ordinary references
+retain their session, expiry, scope and file-identity checks. An unknown selection
+returns `invalid_evidence_selection` before the write.
+
+## Caller reads and opt-in dependency bundles
 
 `--trace-reads` additionally exposes `trace_read(paths=[...], max_files=8)`.
 Paths are bounded to 1-8 entries and 1,024 characters each; `max_files` is 1-8.
@@ -381,10 +388,11 @@ entries. No denied entry executes or acquires an evidence reference.
 
 Legacy outer wrappers that charge only one unit per tool or only recognize `read`
 must **not** enable `trace_reads` until they integrate this per-entry admission
-contract and report expanded units. The existing evaluation adapter does not
-enable `trace_read`; evaluator schema/receipt/accounting support remains a
-separate change. This PR does not change frozen protocols or historical results,
-add a host completion hook, or establish native token savings or model compliance.
+contract and report expanded units. With a host manifest and per-entry admission, independent read-only count questions
+offer the caller trace directly. A unique conventional entry-point name can supply
+a startup hint. The caller's actual text and the task premise determine binding.
+The evaluator charges expanded reads and verifies delivered lines against the
+frozen source. Same-setup follow-ups retain lookup-first routing.
 
 Embedded hosts with a path allowlist can pass `read_path_allowed(path)` to
 `TaskMCP`. Use only metadata and return exactly `True` for allowed repository

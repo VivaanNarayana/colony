@@ -872,7 +872,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             assert after['research'].description == expected
             assert ('publish' in after) == learning
             if learning:
-                assert 'evidence_refs=supporting_refs' in value['publication_guidance']
+                assert 'batch:<exact path>' in value['publication_guidance']
                 if workload == 'gateway' and len(paths) == 4:
                     refs = [p['evidence_ref'] for p in pages if p['path'] in ('client.py', 'handler.py')]
                     saved = await session.call_tool('publish', {
@@ -1201,10 +1201,8 @@ def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
             read = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
             batch = json.loads(read.content[0].text)
             cue = batch['publication_guidance']
-            assert cue == ('Behavior established? Now publish(content=rule, applicability=scope, '
-                           'evidence_refs=supporting_refs) before the final answer. This uses no source-read units. '
-                           'Save only the demonstrated rule. Publish counts and timings derived from behavior with the rule. '
-                           'Skip standalone values unless asked to remember.')
+            assert 'evidence_refs=["batch:<exact path>", ...]' in cue
+            assert 'derived counts' in cue
             schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
             assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
             refs = [p['evidence_ref'] for p in batch['results']]
@@ -1268,7 +1266,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             batch = json.loads(result.content[0].text)
             assert list(batch) == ['publication_guidance', 'results']
-            assert 'evidence_refs=supporting_refs' in batch['publication_guidance']
+            assert 'batch:<exact path>' in batch['publication_guidance']
             assert [p['path'] for p in batch['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in batch['results'])
             finding = {

@@ -244,6 +244,8 @@ def evaluate_mechanisms(root, manifest, rows):
             path = root / 'logs' / record.get('result', record)['events']
         research, current_partial, stale_seen = [], [], False
         references = {}
+        batch_selectors = {}
+        source_calls = 0
         task_pages = {}
         scope_reads = []
         try:
@@ -265,7 +267,7 @@ def evaluate_mechanisms(root, manifest, rows):
                     call_id = ('line', line_number)
                 call_id = (turn, call_id)
                 if research_call(str(item.get('server', '')).lower(), item.get('tool')):
-                    units = research_units(str(item.get('server', '')).lower(), item.get('tool'), item.get('arguments'))
+                    units = research_units(str(item.get('server', '')).lower(), item.get('tool'), item.get('arguments'), item.get('result'))
                     research_attempts[call_id] = max(research_attempts.get(call_id, 0), units)
                 if event_type == 'item.completed':
                     unresolved_calls.discard(call_id)
@@ -277,9 +279,18 @@ def evaluate_mechanisms(root, manifest, rows):
             if research_call(server, tool):
                 spans = []
                 successes = 0
-                if tool == 'read':
+                if tool in {'read', 'trace_read'}:
+                    source_calls += 1
+                    batch_selectors.clear()
                     for value in _objects(item):
-                        for got, source, page in verified_reads(item, value, source_root, files, task, pages=task_pages):
+                        verified = verified_reads(item, value, source_root, files, task, pages=task_pages)
+                        if (source_calls == 1 and tool == 'read' and verified and isinstance(value.get('results'), list)
+                                and len(verified) == len(value['results'])
+                                and all(got and source and handle(page) and page.get('complete_file')
+                                        for got, source, page in verified)
+                                and len({source['ref'] for _, source, _ in verified}) == len(verified)):
+                            batch_selectors.update(('batch:' + source['ref'], handle(page)) for _, source, page in verified)
+                        for got, source, page in verified:
                             spans += got
                             successes += bool(got)
                             if source and handle(page):
@@ -310,6 +321,8 @@ def evaluate_mechanisms(root, manifest, rows):
                     args = {**args, 'question': task['question']}
                 if tool == 'publish':
                     refs = args.get('evidence_refs')
+                    if isinstance(refs, list) and any(isinstance(r, str) and r.startswith('batch:') for r in refs):
+                        refs = [batch_selectors.get(r) if isinstance(r, str) else None for r in refs]
                     valid_refs = isinstance(refs, list) and bool(refs) and all(
                         isinstance(r, str) and r in references for r in refs)
                     content, scope = args.get('content'), args.get('applicability')
