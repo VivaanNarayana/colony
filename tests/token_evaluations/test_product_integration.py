@@ -96,6 +96,7 @@ def source_gap_facts(root, workload):
 @pytest.mark.parametrize(("workload", "sends", "wrapper_retries", "adapter_retries", "supported"), [
     ("worker", 3, 2, 0, False),  # The observed answer got the total right but reversed the owners.
     ("worker", 3, 0, 2, True),
+    ("gateway", 6, 2, 2, False),  # Multiplying ceilings counts unreachable wrapper calls.
     ("gateway", 2, 0, 1, True),
 ])
 def test_always_raising_answer_attributes_retries_to_the_repeating_method(
