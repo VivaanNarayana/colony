@@ -266,7 +266,12 @@ historical. A confirmed-empty source session leads with a file read and reserves
 lookup for a request or a subsequent save. An explicit request for a saved finding can
 recheck immediately. For a plain default, read its definition. For effective behavior, batch the needed
 policy, caller and loop within the remaining allowance. List unknown paths once and search gaps.
-For repository containment in any memory state, list files. When the unread inventory fits
+A writer answering an outer-count question saves and reports counts at the caller interface.
+Internal retries require a requested and bound implementation. A standalone default-value
+question suppresses publication unless the host explicitly enables remembering the value.
+For repository containment, finish from complete inventory reads and consult memory only
+when requested. Report any unobserved scope. Keep budget balances and publication IDs
+out of the answer unless requested. List files in any memory state. When the unread inventory fits
 the remaining allowance, batch it before spending a unit on search.
 A verified span can establish presence. Repository-wide absence requires complete coverage.
 A literal miss or incomplete coverage leaves the answer unknown, including in structured fields. Ordinary writable tasks preview when to publish.

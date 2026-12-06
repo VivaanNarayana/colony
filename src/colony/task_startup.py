@@ -165,6 +165,9 @@ class StartupFiles:
             paths_json = json.dumps(self.paths, separators=(",", ":"))
             if caller_question is not None:
                 guidance = self._caller_guidance(caller_question, outer_count)
+            elif may_publish and outer_count:
+                guidance = ("Read config, caller and outer loop only. Skip unselected adapters. "
+                            "Publish that caller rule and answer at the same layer.")
             elif populated and outer_count:
                 guidance = ("One batch: read only config, caller and outer loop. "
                             "Stop at the requested interface. Skip adapter internals.")

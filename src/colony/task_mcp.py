@@ -40,7 +40,7 @@ PUBLICATION_POLICY = (
     "When necessary reads establish new reusable behavior, publish it with all supporting "
     "observed evidence_refs before answering. Skip known unchanged findings. Values require an explicit "
     "remember request. Never research solely to publish. Finish the answer and report "
-    "publication status when requested."
+    "publication status when requested. Omit unrequested publication IDs."
 )
 
 RESEARCH_GUIDANCE = "No query. Use for requested memory or unresolved facts. Stale? Batch needed refs. Recheck misses on request or save."
@@ -353,12 +353,21 @@ class TaskMCP(FastMCP):
                              and _requests_repository_containment(question))
         ordinary_source = direct_path is None and not (self._wants_saved_finding or self._containment)
         prose = _question_prose(question).strip()
+        # A single default-value question has no request to save reusable behavior.
+        scalar = r"(?:value|timeout|delay|interval|port|limit|size|count|duration|rate)"
+        scalar_default = re.fullmatch(
+            rf"what (?:is the default (?:[\w-]+ )?{scalar}|{scalar} applies by default)"
+            r"(?: before (?:[\w-]+ ){0,6}overrides)?[?.!]?", prose, re.I,
+        )
+        if scalar_default and not remember:
+            self._may_publish = False
         self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
                           and re.match(r"(?:(?:for|with|given|using|under|in) the same|as before|"
                                        r"as previously discussed)\b", prose, re.I) is not None)
         independent_reader = ordinary_source and workflow.read_only and not self._followup
+        count_task = independent_reader or (self._may_publish and ordinary_source)
         self._outer_count = (
-            independent_reader
+            count_task
             and re.search(r"\b(?:requests?|submissions?|calls?)\b", prose, re.I) is not None
             and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
             and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
@@ -389,7 +398,7 @@ class TaskMCP(FastMCP):
             count_guidance = ("The requested count ends at the caller's method call. Cite the "
                               "configuration, caller and loop, then finish. Omit internal counts, "
                               "hypothetical multipliers and adapter examples from this answer.")
-        elif independent_reader and re.search(
+        elif count_task and re.search(
             r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
             r"|\b(?:how many|maximum|at most)\s+(?:[\w-]+\s+){0,2}(?:requests|calls|sends)\b", prose, re.I,
         ):
@@ -398,8 +407,15 @@ class TaskMCP(FastMCP):
                               "At each layer count calls reached before return or an escaping exception. "
                               "Retries exclude the first attempt; an unreached call has zero retries.")
 
+        if self._may_publish and count_guidance:
+            if self._outer_count:
+                count_guidance = ("Save and answer at the caller interface only: cite configuration, wiring and loop. "
+                                  "Omit injected adapter internals from both the finding and final answer.")
+            else:
+                count_guidance = "Apply to both the saved finding and final answer: " + count_guidance
+
         # Only the host's independent count route can advertise a caller bundle.
-        self._caller_read = bool(count_guidance and startup_files is not None and read_admission is not None)
+        self._caller_read = bool(independent_reader and count_guidance and startup_files is not None and read_admission is not None)
         super().__init__("Colony task", instructions=self._startup_instructions())
         source_calls = 0
         batch_refs = {}
@@ -419,6 +435,11 @@ class TaskMCP(FastMCP):
                 if count_guidance:
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
+                if self._containment:
+                    response = {"coverage_guidance": (
+                        "If every listed file was read fully, finish from those files now. "
+                        "If coverage is incomplete, cite a match or qualify the gap. "
+                        "Use memory or report a budget only if requested."), **response}
                 if self._may_publish:
                     first = not self._publication_ready and not self._publication_attempted
                     self._publication_ready = True
@@ -676,7 +697,7 @@ class TaskMCP(FastMCP):
                     "Cite the caller and delivered lines. " + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "Chain listing to read(batch) before search. Gaps leave absence unknown."
+            lead = "Chain listing to read(batch) before search. Gaps leave absence unknown. Skip memory unless requested. Omit unrequested budget figures."
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions

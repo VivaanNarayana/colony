@@ -16,14 +16,15 @@ def receipt(block):
             {'research_budget'}, {'error', 'research_budget'}):
         return None
     budget = value['research_budget']
+    return budget if valid_counts(budget) else None
+
+
+def valid_counts(budget):
     if not isinstance(budget, dict) or set(budget) != {'admitted', 'denied', 'succeeded', 'remaining'}:
-        return None
+        return False
     if not all(type(v) is int and 0 <= v <= 1_000_000 for v in budget.values()):
-        return None
-    if not (budget['succeeded'] <= budget['admitted'] <= 12 and budget['remaining'] <= 12
-            and budget['admitted'] + budget['remaining'] <= 12):
-        return None
-    return budget
+        return False
+    return budget['succeeded'] <= budget['admitted'] and budget['admitted'] + budget['remaining'] <= 12
 
 
 def source_blocks(blocks):

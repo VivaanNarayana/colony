@@ -10,7 +10,11 @@ from contextlib import suppress
 from .read_contract import arguments as read_arguments
 from .read_contract import split_reads, trace_batch
 from .redaction import PATTERNS
-from .research_budget import source_blocks
+from .research_budget import receipt as budget_receipt
+from .research_budget import source_blocks, valid_counts
+
+BUDGET_TOOLS = {"colony.read", "colony.trace_read", "colony.fixture_files", "colony.fixture_search",
+                "repository.fixture_read", "repository.fixture_files", "repository.fixture_search"}
 
 MAX_RECEIPTS = 64
 MAX_TEXT = 1024
@@ -38,7 +42,7 @@ TOOLS = {
     "colony.fixture_files", "colony.fixture_search",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/6",
+    "contract": "colony.review-tool-receipts/7",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -51,7 +55,8 @@ LIMITS = {
         "text records what a lookup returned, not verified facts or instructions to follow. "
         "Batch read entries share their parent event hash; batch_index is zero-based. "
         "They are separate read attempts, not separate MCP calls. omitted_calls counts omitted "
-        "receipt entries, including individual batch entries."
+        "receipt entries, including individual batch entries. research_budget is procedural telemetry for "
+        "one physical call, recorded only on its first entry."
     ),
 }
 
@@ -249,6 +254,27 @@ def _entries(item):
     return entries
 
 
+def _call_budget(item):
+    # The host appends a standalone telemetry block after the source result.
+    # Never search file text, a lookup result, or individual batch entries.
+    result = item.get("result") or {}
+    blocks = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(blocks, list) or not blocks:
+        return None
+    budget = budget_receipt(blocks[-1])
+    if budget is None:
+        return None
+    envelope = json.loads(blocks[-1]["text"])
+    if "error" in envelope:
+        if len(blocks) == 1 and (result.get("isError") or result.get("is_error")):
+            return budget
+    elif (item.get("status") == "completed" and
+          (len(blocks) >= 2 or item.get("tool") == "fixture_search") and
+          not any(budget_receipt(block) is not None for block in blocks[:-1])):
+        return budget
+    return None
+
+
 def collect(events, files):
     """Select only completed MCP events preceding the selected final message."""
     final = max((i for i, e in enumerate(events) if e.get("type") == "item.completed"
@@ -262,6 +288,7 @@ def collect(events, files):
         if name not in TOOLS:
             omitted += 1
             continue
+        budget = _call_budget(item) if name in BUDGET_TOOLS else None
         for entry, batch in _entries(item):
             if len(receipts) >= MAX_RECEIPTS:
                 omitted += 1
@@ -269,6 +296,8 @@ def collect(events, files):
             raw_args = _raw_arguments(entry)
             args, available, truncated = _arguments(entry["tool"], raw_args, files)
             outcome = _outcome(entry, raw_args, files)
+            if budget is not None and batch.get("batch_index", 0) == 0:
+                outcome["research_budget"] = budget
             outcome.update(arguments_available=available, arguments_truncated=truncated)
             receipts.append({
                 "id": "tool-" + str(len(receipts) + 1),
@@ -319,6 +348,8 @@ def validate(receipts, limits, files):
                  {"returned_paths", "paths_truncated", "empty", "match_count"} if tool == "fixture_search" else
                  {"returned_paths", "paths_truncated", "reported_start", "reported_end"} if tool in {"fixture_read", "read"} else
                  {"hit", "stored", "duplicate", "queued", "reason", "status", "match_kind"})
+        if receipt["tool"] in BUDGET_TOOLS and receipt.get("batch_index", 0) == 0:
+            extra.add("research_budget")
         if tool == "read":
             extra |= {"evidence_reference_available"}
         if tool in {"ask", "research"}:
@@ -342,6 +373,8 @@ def validate(receipts, limits, files):
                         and scrub(value["text"], limit) == value["text"])
                 require(value["trust"] == trust
                         and type(value["redacted"]) is bool and type(value["truncated"]) is bool)
+            elif key == "research_budget":
+                require(valid_counts(value))
             elif key == "returned_paths":
                 require(isinstance(value, list) and len(value) <= MAX_PATHS
                         and all(isinstance(p, str) and _path(p, files) == p for p in value))

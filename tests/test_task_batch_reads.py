@@ -496,3 +496,36 @@ def test_writer_rejects_ambiguous_or_fabricated_selections(identity, monkeypatch
     result = call(server, "publish", applicability="settings", content="A default", evidence_refs=refs)
     assert result == {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
     assert "publish" not in tools(server)
+
+@pytest.mark.parametrize("question,expected", [
+    ("How many requests occur before the final response?", "caller interface only"),
+    ("Count the internal retries when using an explicitly selected adapter.", "Retries exclude the first"),
+])
+def test_writer_scopes_saved_and_final_counts_without_enabling_reader_trace(identity, question, expected):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, "team", repo), question)
+    page = call(server, batch=[{"path": "settings.py"}])
+    assert expected in page["count_guidance"]
+    assert "finding" in page["count_guidance"] and "answer" in page["count_guidance"]
+    assert "publication_guidance" in page and "trace_read" not in tools(server)
+
+
+def test_containment_decision_preserves_unread_scope_and_explicit_memory(identity):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True), "Does this repo contain a measurement?")
+    result = call(server, batch=[{"path": "settings.py"}, {"path": "missing.py"}])
+    assert "coverage is incomplete" in result["coverage_guidance"]
+    assert "only if requested" in result["coverage_guidance"]
+    assert "research" in tools(server)
+
+@pytest.mark.parametrize("question,can_publish", [
+    ("What is the default request timeout?", False),
+    ("What is the default retry policy?", True),
+    ("What is the default timeout, and how are overrides applied?", True),
+])
+def test_only_standalone_scalar_suppresses_publication(identity, question, can_publish):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, "team", repo), question)
+    page = call(server, path="settings.py")
+    assert ("publication_guidance" in page) == can_publish
+    assert ("publish" in tools(server)) == can_publish

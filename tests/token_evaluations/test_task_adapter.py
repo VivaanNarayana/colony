@@ -1234,7 +1234,10 @@ def test_value_question_distinguishes_remember_intent(bench_team, tmp_path, reme
             await session.initialize()
             read = await session.call_tool('read', {'path': 'policy.py'})
             page = json.loads(read.content[0].text)
-            assert 'Skip standalone values unless asked to remember.' in page['publication_guidance']
+            if remember:
+                assert 'Skip standalone values unless asked to remember.' in page['publication_guidance']
+            else:
+                assert 'publication_guidance' not in page
             assert '"delay_ms": 100' in page['content'].splitlines()[0]
             result = await session.call_tool('publish', {'kind': 'value', 'content': 'The default delay is 100 ms.',
                                                          'applicability': 'Queue default',
@@ -1945,11 +1948,10 @@ def test_plain_default_at_its_definition(bench_team, tmp_path, populated, worklo
             assert path in listing.content[0].text.splitlines()
             response = await session.call_tool('read', {'path': path})
             page = json.loads(response.content[0].text)
-            assert next(iter(page)) == 'publication_guidance'
-            assert page['publication_guidance'].startswith('For new reusable behavior' if populated else 'Behavior established? Now publish')
+            assert 'publication_guidance' not in page
             assert page['path'] == path and page['complete_file'] and page['evidence_ref']
             assert page['start_line'] == 1 and default in page['content'].splitlines()[0]
-            assert 'publish' in {t.name for t in (await session.list_tools()).tools}
+            assert 'publish' not in {t.name for t in (await session.list_tools()).tools}
             assert json.loads(response.content[-1].text)['research_budget'] == {
                 'admitted': 1, 'succeeded': 1, 'denied': 0, 'remaining': 4}
 
