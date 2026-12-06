@@ -152,7 +152,7 @@ def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_ena
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             initial = await session.initialize()
             if configured:
-                assert initial.instructions.startswith(f'read(batch): {startup.scope_json(names)} End files. 5 left.')
+                assert initial.instructions.startswith(f'Task paths: {startup.scope_json(names)} End files. 5 left.')
             else:
                 assert 'End files.' not in (initial.instructions or '')
                 listed = await session.call_tool('fixture_files', {})

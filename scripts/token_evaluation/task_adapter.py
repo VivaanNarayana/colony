@@ -112,7 +112,9 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                                                  'evidence_ref': None} for _ in range(denied))
                         result[0].text = json.dumps(value)
                 except Exception as exc:
-                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError))
+                    # Preserve the installed target's static usage hint, never rejected argument text.
+                    hint = getattr(self, 'read_error_hint', None) if name == 'read' else None
+                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError), hint=hint)
                 finally:
                     research.external_charge.reset(token)
                 return research.annotate(result, admitted, denied)

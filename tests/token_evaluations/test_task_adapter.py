@@ -385,7 +385,7 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
     async def exercise():
         # Python 3.13+ dedents compiled docstrings. Pin the original wire text on both layouts.
         def source_read_help():
-            """Supply path or batch. Omit end for EOF (ranges clip).
+            """One file: read(path="..."). Multiple: read(batch=[{"path":"..."}]). Omit end for EOF.
             Batch needed paths alone within the latest remaining budget, one unit each.
             Read plain defaults at definition. Batch policy, caller and loop. Unselected adapters give no wire bound. Responses can follow failed sends.
             Sources sufficient? Answer without a memory cross-check. Qualify unread scope.
@@ -947,7 +947,7 @@ def test_read_path_omission_matches_advertised_contract(bench_team, tmp_path, di
             tools = {t.name: t for t in (await session.list_tools()).tools}
             description = tools['read'].description
             assert ('path for direct reads' in description) == direct
-            assert description.startswith('Supply path or batch.') == (not direct)
+            assert description.startswith('One file: read(path=') == (not direct)
             response = await session.call_tool('read', {'path': None})
             assert response.isError == (not direct)
             budget = json.loads(response.content[-1].text)['research_budget']

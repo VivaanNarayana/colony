@@ -101,7 +101,7 @@ def test_bad_continuation_offsets_fail_without_echo_or_coercion(identity, offset
     server = TaskMCP(Workflow(client, "team", repo), "Read", direct_path="settings.py")
     with pytest.raises(ToolError) as exc:
         call(server, "read", {"offset": offset})
-    assert str(exc.value) == "Task tool failed; adjust the request or use other research tools"
+    assert str(exc.value) == TaskMCP.read_error_hint
     assert call(server, "read", {})["content"] == "TIMEOUT = 30"
 
 

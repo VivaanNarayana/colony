@@ -91,7 +91,7 @@ def test_populated_memory_routes_before_charging(identity, monkeypatch, read_onl
     instructions, fallback = check_startup(server)
     assert len(admissions) == len(receipts) == int(preview)
     if preview:
-        assert instructions.startswith('read(batch): ["settings.py"] End files. 3 left.')
+        assert instructions.startswith('Task paths: ["settings.py"] End files. 3 left.')
         cue = "only config, caller and outer loop" if read_only else "Read defaults at their definition"
         assert cue in instructions[:STARTUP_PREVIEW_CHARS]
         assert receipts[0]["charged_units"] == 1
@@ -150,7 +150,7 @@ def test_read_revalidates_current_authority_after_startup(identity, tmp_path, mo
                      startup_file_admission=lambda: 5, startup_file_receipt=receipts.append,
                      read_path_allowed=allowed.__contains__)
     instructions, fallback = check_startup(server)
-    assert instructions.startswith('read(batch): ["settings.py"] End files. 5 left.')
+    assert instructions.startswith('Task paths: ["settings.py"] End files. 5 left.')
     if revoke == "path":
         allowed.clear()
     elif revoke == "principal":
@@ -257,7 +257,7 @@ def test_actual_cli_init_preview_and_live_reads(running_team, tmp_path, workload
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             preview = instructions[:STARTUP_PREVIEW_CHARS]
-            assert preview.startswith("read(batch): " + json.dumps(paths, separators=(",", ":")))
+            assert preview.startswith("Task paths: " + json.dumps(paths, separators=(",", ":")))
             for cue in ("End files. 5 left.", "Cite reads.", "Gaps unknown.",
                         "Publish new rules before final (0 read units).",
                         "Count requested/bound sends.", "Escapes stop retries.", "Tries=1+retries."):
@@ -302,18 +302,43 @@ def test_manifest_change_revokes_live_cli_access(running_team, tmp_path):
     params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
         "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
         "--ns", "team", "--question", "Trace the current behavior", "--read-only",
-        "--read-unit-limit", "3", "--task-files-from", str(manifest),
+        "--read-unit-limit", "5", "--task-files-from", str(manifest),
     ])
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
-            assert instructions.startswith('read(batch): ["settings.py"] End files. 2 left.')
             assert "Publish new rules" not in instructions
+            allowed = await session.call_tool("read", {"path": "settings.py"})
+            assert not allowed.isError and "TIMEOUT = 30" in json.loads(allowed.content[0].text)["content"]
             manifest.write_text("[]")
             result = await session.call_tool("read", {"path": "settings.py"})
             assert result.isError
             manifest.write_text('["settings.py"]')
-            assert (await session.call_tool("read", {"path": "settings.py"})).isError
+            restored = await session.call_tool("read", {"path": "settings.py"})
+            assert restored.isError
+            remaining = 5 - int(instructions.startswith("Task paths: ")) - 3
+            assert restored.content[0].text.endswith(f"Remaining source-read units: {remaining}.")
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("availability", ["empty", "unknown"])
+def test_manifest_preview_depends_on_availability_but_read_does_not(identity, monkeypatch, availability):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: availability)
+    admissions = []
+    server = TaskMCP(
+        Workflow(client, "team", repo, read_only=True), "Trace the current behavior",
+        startup_files=["settings.py"], startup_file_unit_limit=3,
+        startup_file_admission=lambda: admissions.append(True) or 2,
+        read_path_allowed=lambda name: name == "settings.py",
+    )
+    instructions, fallback = check_startup(server)
+    if availability == "empty":
+        assert instructions.startswith('Task paths: ["settings.py"] End files. 2 left.')
+        assert admissions == [True]
+    else:
+        assert instructions == fallback and not admissions
+    result = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(result[0].text)["content"] == (repo / "settings.py").read_text().rstrip("\n")

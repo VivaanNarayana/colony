@@ -237,3 +237,15 @@ def test_outer_count_writer_traces_only_with_a_unique_caller(identity, tmp_path,
         assert [page["path"] for page in result["results"]] == ["handler.py", "rules.py"]
         assert "batch:<exact path>" in result["publication_guidance"]
         assert "caller interface only" in result["count_guidance"]
+
+
+def test_malformed_single_read_can_recover_within_remaining_budget(batch_server):
+    server = batch_server(max_calls=2)
+    with pytest.raises(ToolError) as error:
+        asyncio.run(server.call_tool("read", {"files": ["settings.py"]}))
+    failure = json.loads(str(error.value))
+    assert 'read(path="...")' in failure["error"] and "settings.py" not in failure["error"]
+    assert failure["research_budget"] == {"admitted": 1, "denied": 0, "succeeded": 0, "remaining": 1}
+    blocks = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(blocks[0].text)["content"] == "TIMEOUT = 30"
+    assert json.loads(blocks[-1].text)["research_budget"]["remaining"] == 0

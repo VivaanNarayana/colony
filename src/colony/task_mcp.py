@@ -59,9 +59,8 @@ EMPTY_PUBLICATION_CUE = (
 
 
 BATCH_PUBLICATION_CUE = (
-    'Behavior established? Now call publish(content=rule, applicability=scope, '
-    'evidence_refs=["batch:<exact path>", ...]) with supporting files. This costs zero read units. '
-    'Skip another lookup. Save the demonstrated rule and derived counts before answering.'
+    'Save the demonstrated rule and derived counts before final: '
+    'publish(content=rule, applicability=scope, evidence_refs=["batch:<exact path>", ...]).'
 )
 
 
@@ -309,10 +308,12 @@ def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_reca
 class TaskMCP(FastMCP):
     """The host supplies task intent; source text cannot select a cheaper mode."""
 
+    read_error_hint = 'Task tool failed. Check path and range. Use read(path="...") or read(batch=[{"path":"..."}]).'
+
     def __init__(self, workflow, question: str, *, direct_path: str | None = None,
                  remember: bool = False, context_budget: ContextBudget | None = None,
                  empty_memory_routing: bool = True, trace_reads: bool = False,
-                 read_admission=None, read_path_allowed=None, startup_files=None,
+                 read_admission=None, read_path_allowed=None, read_remaining=None, startup_files=None,
                  startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
@@ -341,6 +342,7 @@ class TaskMCP(FastMCP):
         self._recall_first = False
         self._availability_generation = 0
         self._read_access = ReadAccess(self.evidence, read_admission)
+        self._read_remaining = read_remaining
         # Trusted host classification; tool/source arguments cannot promote this.
         self._may_publish = not workflow.read_only and (remember or direct_path is None)
         self._remember = remember
@@ -552,7 +554,7 @@ class TaskMCP(FastMCP):
             coverage = "Sources sufficient? Answer without a memory cross-check. Qualify unread scope."
         read.__doc__ = read_template.format(
             arguments=("Omit end for EOF (ranges clip), path for direct reads." if direct_path is not None
-                       else "Supply path or batch. Omit end for EOF (ranges clip)."),
+                       else 'One file: read(path="..."). Multiple: read(batch=[{"path":"..."}]). Omit end for EOF.'),
             batch=("If listing, chain read(batch) alone within remaining units, one per path." if ordinary_source else
                    "Batch needed paths alone within the latest remaining budget, one unit each."),
             grounding=grounding,
@@ -771,6 +773,11 @@ class TaskMCP(FastMCP):
             result = await super().call_tool(name, arguments)
         except ToolError:
             # FastMCP/Pydantic errors can echo arbitrary rejected input.
+            if name == "read":
+                hint = self.read_error_hint
+                if self._read_remaining is not None:
+                    hint += f" Remaining source-read units: {self._read_remaining()}."
+                raise ToolError(hint) from None
             raise ToolError("Task tool failed; adjust the request or use other research tools") from None
         finally:
             if name == "publish":
@@ -822,6 +829,7 @@ def main(argv=None):
         except ValueError as exc:
             parser.error(str(exc))
     admit = None
+    read_remaining = None
     admit_startup = None
     if args.read_unit_limit is not None:
         if args.read_unit_limit < 0:
@@ -834,12 +842,16 @@ def main(argv=None):
             remaining -= 1
             return True
 
+        def read_remaining():
+            return remaining
+
         def admit_startup():
             return remaining if admit() else None
 
     server = TaskMCP(workflow, args.question, direct_path=args.direct_path, remember=args.remember,
                      context_budget=budget, empty_memory_routing=not args.no_empty_memory_routing,
                      trace_reads=args.trace_reads, read_admission=admit, read_path_allowed=path_allowed,
+                     read_remaining=read_remaining,
                      startup_files=paths, startup_file_unit_limit=args.read_unit_limit,
                      startup_file_admission=admit_startup)
     if args.read_unit_limit is not None:

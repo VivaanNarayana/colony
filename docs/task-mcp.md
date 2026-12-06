@@ -305,7 +305,8 @@ checks both the supplied location and its resolved target.
 
 When memory is confirmed empty, or populated and the task independently starts from source, the
 initialize response can include up to eight names and the remaining research
-units. Use `read(batch=...)` for the paths needed to answer. The 247-character
+units under `Task paths:`. Use `read(path="settings.py")` for a single file or
+`read(batch=[{"path":"settings.py"},{"path":"client.py"}])` for several. The 247-character
 preview cap includes the names, end marker, and the active routing and evidence
 guidance. If the complete list and guidance exceed that cap, or a name is
 ambiguous, hidden, instruction-like, missing, or unauthorized, the adapter

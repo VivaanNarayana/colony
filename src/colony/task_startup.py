@@ -187,7 +187,7 @@ class StartupFiles:
                             "Escapes stop retries. Tries=1+retries.")
 
             def preview(remaining):
-                return f"read(batch): {paths_json} End files. {remaining} left. {guidance}"
+                return f"Task paths: {paths_json} End files. {remaining} left. {guidance}"
 
             try:
                 if len(preview(self.unit_limit - 1)) > STARTUP_PREVIEW_CHARS:

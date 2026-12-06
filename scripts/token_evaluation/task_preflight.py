@@ -55,7 +55,7 @@ async def _check(team, protocol, repo, env, *, startup_root=None):
                 raise ValueError('Task adapter must advertise tool-list changes')
             names = {t.name for t in (await session.list_tools()).tools}
             startup_writer = bool(paths and phase == 'learn' and not direct
-                                  and initialized.instructions.startswith('read(batch): '))
+                                  and initialized.instructions.startswith(startup.HINT_PREFIXES))
             advertised = startup_writer and 'publish' in names
             expected = {'read', 'research', 'fixture_files', 'fixture_search'}
             if advertised:
@@ -71,7 +71,7 @@ async def _check(team, protocol, repo, env, *, startup_root=None):
             if result.isError or value.get('hit') is not False or value.get('reason') != 'no_relevant_trail':
                 raise ValueError('Task adapter authenticated empty lookup failed')
             result = await session.call_tool('read', {} if direct else {'path': path})
-            exhausted = bool(paths and limit == 1 and initialized.instructions.startswith('read(batch): '))
+            exhausted = bool(paths and limit == 1 and initialized.instructions.startswith(startup.HINT_PREFIXES))
             reference = not result.isError and bool(json.loads(result.content[0].text).get('evidence_ref'))
             if reference == exhausted:
                 raise ValueError('Task adapter failed to mint evidence reference')

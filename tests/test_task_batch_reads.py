@@ -254,7 +254,7 @@ def test_invalid_batch_rejected_before_reading_without_echo(identity, batch):
     server = make(identity)
     with pytest.raises(ToolError) as exc:
         call(server, batch=batch)
-    assert str(exc.value) == "Task tool failed; adjust the request or use other research tools"
+    assert str(exc.value) == TaskMCP.read_error_hint
     assert not server.evidence._observations and "publish" not in tools(server)
     assert call(server, path="settings.py")["content"] == "TIMEOUT = 30"
 
@@ -475,6 +475,7 @@ def test_writer_selects_only_supporting_paths_from_sole_batch(identity, monkeypa
     server = make(identity)
     batch = call(server, batch=[{"path": "README.md"}, {"path": "settings.py"}])
     assert "batch:<exact path>" in batch["publication_guidance"]
+    assert len(batch["publication_guidance"].encode()) <= 150
     assert call(server, "publish", applicability="settings", content="A default",
                 evidence_refs=["batch:settings.py"])["stored"]
     assert captured == ["settings.py"]
