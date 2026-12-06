@@ -128,8 +128,11 @@ def test_source_allowlist_blocks_existing_unlisted_file(identity, monkeypatch):
     _, repo, _ = identity
     (repo / 'unlisted.py').write_text('PRIVATE = 123')
     server = server_for(identity, monkeypatch)
-    with pytest.raises(ToolError, match='Research request failed'):
+    with pytest.raises(ToolError) as rejected:
         call(server, 'read', path='unlisted.py')
+    failure = json.loads(str(rejected.value))
+    assert 'read(path="...")' in failure['error']
+    assert 'unlisted.py' not in str(rejected.value)
     assert 'publish' not in {t.name for t in asyncio.run(server.list_tools())}
     assert call(server, 'read', path='settings.py')['content'] == 'TIMEOUT = 30'
 
@@ -163,8 +166,12 @@ def test_launch_uses_selected_runtime_without_duplicate_mcp_and_prompt_does_not_
 
 def test_budget_shared_by_reads_search_and_listing_including_failures(identity, monkeypatch):
     server = server_for(identity, monkeypatch, max_calls=3)
-    with pytest.raises(ToolError, match='Research request failed'):
+    with pytest.raises(ToolError) as rejected:
         call(server, 'read', path='private.txt')
+    failure = json.loads(str(rejected.value))
+    assert 'read(path="...")' in failure['error']
+    assert 'private.txt' not in str(rejected.value)
+    assert failure['research_budget'] == {'admitted': 1, 'denied': 0, 'succeeded': 0, 'remaining': 2}
     assert call(server, 'read', path='settings.py')['evidence_ref']
     asyncio.run(server.call_tool('fixture_files', {}))
     with pytest.raises(ValueError, match='Research call limit'):
