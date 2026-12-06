@@ -1068,9 +1068,10 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             result = await session.call_tool('read', {'batch': [{'path': path} for path in sources]})
             batch = json.loads(result.content[0].text)
             cue = batch['publication_guidance']
-            assert cue.startswith('Behavior established? Now publish(')
-            assert 'Save only the demonstrated rule.' in cue
-            assert 'applicability=scope' in cue and 'Skip standalone values unless asked to remember.' in cue
+            assert 'publish(content=rule, applicability=scope' in cue
+            assert 'evidence_refs=["batch:<exact path>", ...]' in cue
+            assert 'demonstrated rule and derived counts' in cue
+            assert 'Values require an explicit' in instructions
             assert list(batch) == ['publication_guidance', 'results']
             assert json.loads(result.content[-1].text)['research_budget'] == {
                 'admitted': len(sources), 'succeeded': len(sources), 'denied': 0, 'remaining': 0}
@@ -1155,7 +1156,7 @@ def test_cold_gateway_publishes_existing_supporting_refs(bench_team, tmp_path, a
             assert set(paths) <= set(listing.content[0].text.splitlines())
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert payload['publication_guidance'].startswith('Behavior established? Now publish(')
+            assert 'evidence_refs=["batch:<exact path>", ...]' in payload['publication_guidance']
             pages = {p['path']: p for p in payload['results']}
             assert set(pages) == set(paths)
             last = batch
