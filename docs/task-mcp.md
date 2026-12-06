@@ -393,9 +393,12 @@ entries. No denied entry executes or acquires an evidence reference.
 
 Legacy outer wrappers that charge only one unit per tool or only recognize `read`
 must **not** enable `trace_reads` until they integrate this per-entry admission
-contract and report expanded units. With a host manifest and per-entry admission, independent read-only count questions
-offer the caller trace directly. A unique conventional entry-point name can supply
-a startup hint. The caller's actual text and the task premise determine binding.
+contract and report expanded units. With a host manifest and per-entry admission,
+independent read-only count questions offer the caller trace directly. A writable
+outer-count question also offers it when the manifest has a unique conventional
+entry point. The writer can publish from that first complete trace using the
+same evidence selectors as a complete batch read. Ambiguous writer roots use
+ordinary reads. The caller's actual text and the task premise determine binding.
 The evaluator charges expanded reads and verifies delivered lines against the
 frozen source. Same-setup follow-ups retain lookup-first routing.
 

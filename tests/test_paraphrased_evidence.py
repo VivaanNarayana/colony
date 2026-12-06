@@ -5,6 +5,7 @@ import runpy
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import httpx
@@ -227,6 +228,10 @@ def test_source_read_guides_retry_counts_once(task_clients, question, bound, exp
     if expected and question.startswith("The configuration changed"):
         assert "requested count ends at the caller" in response["count_guidance"]
         assert "Omit internal counts" in response["count_guidance"]
+    elif expected and "always raises" in question:
+        assert "no matching handler" in response["count_guidance"]
+        assert "zero caller retries" in response["count_guidance"]
+        assert "within that invocation only" in response["count_guidance"]
     elif expected:
         assert "question or cited caller selects" in response["count_guidance"]
         assert "injected parameter" in response["count_guidance"]
@@ -234,6 +239,32 @@ def test_source_read_guides_retry_counts_once(task_clients, question, bound, exp
         assert "Retries exclude the first attempt" in response["count_guidance"]
         assert "limits are ceilings" in response["count_guidance"]
     assert "count_guidance" not in call(reader, "read", path="client.py")
+
+
+def test_gateway_caller_can_retry_a_caught_transport_error(task_clients):
+    repo, connection = task_clients
+    shutil.copyfile(FIXTURES / "gateway" / "v1" / "transport.py", repo / "transport.py")
+    wrapper = repo / "wrapper.py"
+    wrapper.write_text(
+        "def fetch(transport):\n"
+        "    for attempt in range(2):\n"
+        "        try:\n"
+        "            return transport.get('/inventory', timeout_ms=1500)\n"
+        "        except ConnectionError:\n"
+        "            continue\n"
+    )
+    response = object()
+    send = Mock(side_effect=[ConnectionError(), ConnectionError(), response])
+    adapter = runpy.run_path(str(repo / "transport.py"))["RetryingTransport"](send)
+    transport = Mock(wraps=adapter)
+    assert runpy.run_path(str(wrapper))["fetch"](transport) is response
+    assert (transport.get.call_count, send.call_count) == (2, 3)
+
+    reader = connection("reader", "How many wire attempts occur when the adapter raises?")
+    result = call(reader, "read", batch=[{"path": "wrapper.py"}, {"path": "transport.py"}])
+    assert result["results"][0]["content"].splitlines() == wrapper.read_text().splitlines()
+    assert "no matching handler" in result["count_guidance"]
+    assert "For a caught error or a return, follow the actual branch" in result["count_guidance"]
 
 
 def test_partial_followup_suggests_only_a_single_checked_path():

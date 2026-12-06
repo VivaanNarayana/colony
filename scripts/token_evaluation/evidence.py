@@ -284,7 +284,7 @@ def evaluate_mechanisms(root, manifest, rows):
                     batch_selectors.clear()
                     for value in _objects(item):
                         verified = verified_reads(item, value, source_root, files, task, pages=task_pages)
-                        if (source_calls == 1 and tool == 'read' and verified and isinstance(value.get('results'), list)
+                        if (source_calls == 1 and verified and isinstance(value.get('results'), list)
                                 and len(verified) == len(value['results'])
                                 and all(got and source and handle(page) and page.get('complete_file')
                                         for got, source, page in verified)

@@ -37,10 +37,9 @@ ANSWER_POLICY = (
 )
 
 PUBLICATION_POLICY = (
-    "When necessary reads establish new reusable behavior, publish it with all supporting "
-    "observed evidence_refs before answering. Skip known unchanged findings. Values require an explicit "
-    "remember request. Never research solely to publish. Finish the answer and report "
-    "publication status when requested. Omit unrequested publication IDs."
+    "When necessary reads establish new reusable behavior, publish before final with all supporting refs. "
+    "Skip unchanged rules. Values require an explicit remember request. Never research solely to publish. "
+    "Finish the answer and report publication status when requested. Omit unrequested publication IDs."
 )
 
 RESEARCH_GUIDANCE = "No query. Use for requested memory or unresolved facts. Stale? Batch needed refs. Recheck misses on request or save."
@@ -407,6 +406,12 @@ class TaskMCP(FastMCP):
                               "At each layer count calls reached before return or an escaping exception. "
                               "Retries exclude the first attempt; an unreached call has zero retries.")
 
+        if count_guidance and not self._outer_count and re.search(r"\b(?:raises?|raised|throws?|thrown)\b", prose, re.I):
+            count_guidance = ("Trace the first caller invocation through the selected inner loop. If it raises and "
+                              "the caller has no matching handler, stop: one caller invocation, zero caller retries. "
+                              "Count inner attempts within that invocation only. Retries exclude the first attempt. "
+                              "For a caught error or a return, follow the actual branch.")
+
         if self._may_publish and count_guidance:
             if self._outer_count:
                 count_guidance = ("Save and answer at the caller interface only: cite configuration, wiring and loop. "
@@ -414,8 +419,10 @@ class TaskMCP(FastMCP):
             else:
                 count_guidance = "Apply to both the saved finding and final answer: " + count_guidance
 
-        # Only the host's independent count route can advertise a caller bundle.
-        self._caller_read = bool(independent_reader and count_guidance and startup_files is not None and read_admission is not None)
+        # Writers need a unique root to avoid saving a finding from an unrelated adapter.
+        writer_trace = self._may_publish and self._outer_count and self._startup_files and self._startup_files.caller_root
+        self._caller_read = bool((independent_reader or writer_trace) and count_guidance
+                                 and self._startup_files and read_admission is not None)
         super().__init__("Colony task", instructions=self._startup_instructions())
         source_calls = 0
         batch_refs = {}

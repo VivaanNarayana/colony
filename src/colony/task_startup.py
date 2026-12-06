@@ -137,11 +137,16 @@ class StartupFiles:
             self.observe(self.receipt.copy())
         return remaining
 
-    def _caller_guidance(self, question, outer_count):
-        # Names are navigation hints. Only the subsequent charged reads establish the call path.
-        entry_points = [p for p in self.paths if re.search(
+    @property
+    def caller_root(self):
+        # A name is a navigation hint. Charged reads establish the actual call path.
+        entry_points = [p for p in self.paths if _disclosable_name(p) and re.search(
             r"(?:^|[/_-])(?:main|entrypoint|controller|handler|dispatcher|router)\.py$", p, re.I)]
-        roots = entry_points[:1] if len(entry_points) == 1 else []
+        return entry_points[0] if len(entry_points) == 1 else None
+
+    def _caller_guidance(self, question, outer_count):
+        root = self.caller_root
+        roots = [root] if root else []
         if not outer_count:
             named = [p for p in self.paths if re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", question)]
             if not roots or not named:
@@ -165,6 +170,8 @@ class StartupFiles:
             paths_json = json.dumps(self.paths, separators=(",", ":"))
             if caller_question is not None:
                 guidance = self._caller_guidance(caller_question, outer_count)
+                if may_publish:
+                    guidance += " Publish from those lines before final."
             elif may_publish and outer_count:
                 guidance = ("Read config, caller and outer loop only. Skip unselected adapters. "
                             "Publish that caller rule and answer at the same layer.")

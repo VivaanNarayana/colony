@@ -218,3 +218,22 @@ def test_caller_navigation_suggests_only_unambiguous_scoped_paths(names, questio
 
     files = StartupFiles(names, 6, None, None)
     assert expected in files._caller_guidance(question, "wire" not in question)
+
+
+@pytest.mark.parametrize("names,expected", [
+    (["handler.py", "rules.py"], True),
+    (["handler.py", "router.py"], False),
+    (["rules.py"], False),
+])
+def test_outer_count_writer_traces_only_with_a_unique_caller(identity, tmp_path, names, expected):
+    client, repo, _ = identity
+    for name in names:
+        (repo / name).write_bytes(b"from rules import LIMIT" if name == "handler.py" else b"LIMIT = 2")
+    server = create_server(client.home, repo, "How many requests occur?", names, 6,
+                           startup_journal=tmp_path / "startup.jsonl")
+    assert ("trace_read" in {t.name for t in asyncio.run(server.list_tools())}) == expected
+    if expected:
+        result = call(server, "trace_read", paths=["handler.py"])
+        assert [page["path"] for page in result["results"]] == ["handler.py", "rules.py"]
+        assert "batch:<exact path>" in result["publication_guidance"]
+        assert "caller interface only" in result["count_guidance"]

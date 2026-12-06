@@ -835,7 +835,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             if task_id in ('stale', 'insufficient'):
                 fields.add('count_guidance')
                 cue = ('requested count ends at the caller' if task_id == 'stale'
-                       else 'question or cited caller selects the implementation')
+                       else 'zero caller retries')
                 assert cue in value['count_guidance']
             assert set(value) == fields
             assert json.loads(result.content[1].text)['research_budget'] == {
@@ -1077,7 +1077,11 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert 'evidence_refs=["batch:<exact path>", ...]' in cue
             assert 'demonstrated rule and derived counts' in cue
             assert 'Values require an explicit' in instructions
-            assert list(batch) == ['publication_guidance', 'results']
+            expected_fields = {'publication_guidance', 'results'}
+            if scope != 'Selected gateway transport':
+                expected_fields.add('count_guidance')
+                assert 'caller interface only' in batch['count_guidance']
+            assert set(batch) == expected_fields
             assert json.loads(result.content[-1].text)['research_budget'] == {
                 'admitted': len(sources), 'succeeded': len(sources), 'denied': 0, 'remaining': 0}
             assert 'publish' in {t.name for t in (await session.list_tools()).tools}
@@ -1274,7 +1278,8 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             assert set(paths) <= set(listed.content[0].text.splitlines())
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             batch = json.loads(result.content[0].text)
-            assert list(batch) == ['publication_guidance', 'results']
+            assert set(batch) == {'publication_guidance', 'count_guidance', 'results'}
+            assert 'caller interface only' in batch['count_guidance']
             assert 'batch:<exact path>' in batch['publication_guidance']
             assert [p['path'] for p in batch['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in batch['results'])
