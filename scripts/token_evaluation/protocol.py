@@ -61,7 +61,7 @@ def validate_contract(manifest):
 def collector_hashes():
     collector = Path(__file__).resolve().parent
     files = [*sorted(collector.glob("*.py")), collector.parent / "token_evaluation.py",
-             collector.parent / "native_host_trace.py"]
+             collector.parent / "native_host_trace.py", collector / "answer.schema.json"]
     return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
 
@@ -162,15 +162,12 @@ def _validate_manifest(manifest):
     require(manifest.get("track") in {"natural", "controlled"}, "Unknown evaluation track")
     for key in ("target", "client", "limits", "research", "output"):
         require(isinstance(manifest.get(key), dict), "Missing " + key)
-    if "startup_file_list" in manifest["target"]:
-        require(manifest["target"]["startup_file_list"] is True
-                and manifest["target"].get("adapter") == "task",
-                "Startup file list is an opt-in for the candidate task adapter")
-    require("startup_file_list" not in manifest.get("main_target", {}),
-            "Startup file list is candidate-only")
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
+        if "startup_file_list" in target:
+            require(target["startup_file_list"] is True and target.get("adapter") == "task",
+                    "Startup file list requires the selected task adapter")
         require(target.get("adapter") in {"ordinary", "task"}, "Explicit target adapter required")
         if target["adapter"] == "task":
             require(manifest["track"] == "natural", "Task adapter currently requires natural adoption")

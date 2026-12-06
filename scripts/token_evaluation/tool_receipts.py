@@ -8,7 +8,7 @@ import re
 from contextlib import suppress
 
 from .read_contract import arguments as read_arguments
-from .read_contract import split_reads
+from .read_contract import split_reads, trace_batch
 from .redaction import PATTERNS
 from .research_budget import source_blocks
 
@@ -29,12 +29,12 @@ REASONS_BY_TOOL = {
     "ask": LOOKUP_REASONS,
     "research": LOOKUP_REASONS | {"lookup_unavailable"},
     "publish": {"publication_not_eligible", "finding_and_scope_required", "finding_too_large",
-                "publication_failed_or_outcome_unknown"},
+                "publication_failed_or_outcome_unknown", "invalid_evidence_selection"},
     "push": set(),
 }
 TOOLS = {
     "repository.fixture_files", "repository.fixture_read", "repository.fixture_search",
-    "colony.ask", "colony.push", "colony.read", "colony.research", "colony.publish",
+    "colony.ask", "colony.push", "colony.read", "colony.trace_read", "colony.research", "colony.publish",
     "colony.fixture_files", "colony.fixture_search",
 }
 LIMITS = {
@@ -168,6 +168,13 @@ def _outcome(item, arguments, files):
             count += len(matches)
         out.update(result_available=True, empty=len(blocks) == 0, match_count=count,
                    returned_paths=paths[:MAX_PATHS], paths_truncated=len(paths) > MAX_PATHS)
+    elif tool == "trace_read" and len(values) == 1:
+        bound = trace_batch(item, values[0])
+        if bound:
+            paths = [_path(p["path"], files) for p in bound[1]["results"]]
+            if all(paths):
+                out.update(result_available=True, returned_paths=paths[:MAX_PATHS],
+                           paths_truncated=len(paths) > MAX_PATHS)
     elif tool in {"fixture_read", "read"} and len(values) == 1:
         value = values[0]
         if tool == "read":
@@ -308,7 +315,7 @@ def validate(receipts, limits, files):
                 if key == "path":
                     require(_path(value, files) == value)
         base = {"is_error", "result_available", "arguments_available", "arguments_truncated"}
-        extra = ({"returned_paths", "paths_truncated"} if tool == "fixture_files" else
+        extra = ({"returned_paths", "paths_truncated"} if tool in {"fixture_files", "trace_read"} else
                  {"returned_paths", "paths_truncated", "empty", "match_count"} if tool == "fixture_search" else
                  {"returned_paths", "paths_truncated", "reported_start", "reported_end"} if tool in {"fixture_read", "read"} else
                  {"hit", "stored", "duplicate", "queued", "reason", "status", "match_kind"})

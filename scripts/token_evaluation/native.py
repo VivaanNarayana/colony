@@ -15,7 +15,7 @@ from colony.onboard_io import private_directory, write_new
 from . import runtime, startup
 from .adapters import task_args, task_mode
 from .host_discovery import required_host_features, validate_host_discovery
-from .output import instruction
+from .output import ANSWER_SCHEMA, instruction, uses_host_schema
 from .protocol import (
     arm_order,
     arm_protocol,
@@ -108,7 +108,10 @@ def preflight_live(run_dir):
         client = protocol["client"]
         help_text = subprocess.run([client["executable"], "exec", "--help"], capture_output=True,
                                    text=True, timeout=15, check=True, env=env).stdout
-        for flag in ("--ephemeral", "--json", "--ignore-user-config", "--ignore-rules"):
+        flags = ["--ephemeral", "--json", "--ignore-user-config", "--ignore-rules"]
+        if uses_host_schema(protocol["output"]):
+            flags.append("--output-schema")
+        for flag in flags:
             if flag not in help_text:
                 raise ValueError("Unsupported native client: " + flag)
         version = subprocess.run([client["executable"], "--version"], capture_output=True,
@@ -199,6 +202,8 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
     args = [client["executable"], "exec", "--ignore-user-config", "--ignore-rules",
             "--ephemeral", "--json", "--color", "never", "-s", "read-only",
             "--skip-git-repo-check", "-C", str(client_workspace or repo), "-m", client["model"]]
+    if uses_host_schema(protocol["output"]):
+        args += ["--output-schema", str(ANSWER_SCHEMA)]
     for feature in host_features:
         args += ["--enable", feature]
     for feature in ("apps", "plugins", "browser_use", "computer_use", "multi_agent", "memories", "shell_tool", "hooks", "image_generation"):
@@ -235,7 +240,7 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
             intent = task.get('host_intent', {})
             eligible = role == 'a' and (not intent.get('direct_path') or intent.get('remember') is True)
             identity = Path(client_workspace or repo).name
-            startup_paths = startup.paths(root, identity) if startup.enabled(protocol) and arm == 'colony' else {}
+            startup_paths = startup.paths(root, identity) if startup.enabled(protocol, arm) else {}
             child = [protocol['target']['python'], *task_args(protocol, repo, team, task, source_files,
                      startup_journal=startup_paths.get('adapter'))]
             settings['mcp_servers.colony.args'] = [
@@ -268,7 +273,7 @@ def _prompt(protocol, task, guidance):
             'Do not execute source, write files, use shell/web or inspect control/private files. '
             'Cite supporting repository paths and line ranges. '
             f"Repository research budget: {protocol['research']['max_calls']} calls shared across "
-            'read, fixture_files and fixture_search, including failed calls and continuation pages. '
+            'read, fixture_files, fixture_search and each file attempted by trace_read when available. '
             'Each requested batch entry counts toward the limit, including errors and denials. '
             'Entries execute in order up to the remaining allowance; excess entries are denied. '
             'Use research_budget.remaining in existing responses to size further research. '
@@ -428,7 +433,7 @@ def execute_live(run_dir, authorization, auth_home):
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
                         if arm != 'no_colony' and task_mode(selected):
                             row['publication_trace_sha256'] = trace_hash(trace_path(root, ident))
-                        if arm == 'colony' and startup.enabled(selected):
+                        if startup.enabled(protocol, arm):
                             try:
                                 row['startup_trace_sha256'] = startup.hashes(startup.paths(root, ident))
                             except (OSError, ValueError):
@@ -436,7 +441,7 @@ def execute_live(run_dir, authorization, auth_home):
                         with (control / "attempts.jsonl").open("a", encoding="utf-8") as stream:
                             stream.write(json.dumps(row) + "\n")
                         rows.append(row)
-                        if arm == 'colony' and startup.enabled(selected):
+                        if startup.enabled(protocol, arm):
                             observation = startup.inspect(root, ident, row['startup_trace_sha256'], snapshot['files'],
                                 selected['research']['max_calls'], configured=True, completed=state == 'completed')
                             if observation['charged_units']:

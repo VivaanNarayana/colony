@@ -824,7 +824,15 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             assert not result.isError and len(result.content) == 2
             value = json.loads(result.content[0].text)
-            assert set(value) == ({'results', 'publication_guidance'} if learning else {'results'})
+            fields = {'results'}
+            if learning:
+                fields.add('publication_guidance')
+            if task_id in ('stale', 'insufficient'):
+                fields.add('count_guidance')
+                cue = ('requested count ends at the caller' if task_id == 'stale'
+                       else 'question or cited caller selects the implementation')
+                assert cue in value['count_guidance']
+            assert set(value) == fields
             assert json.loads(result.content[1].text)['research_budget'] == {
                 'admitted': len(paths), 'succeeded': len(paths), 'denied': 0, 'remaining': 5 - len(paths)}
             pages = value['results']
@@ -864,7 +872,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             assert after['research'].description == expected
             assert ('publish' in after) == learning
             if learning:
-                assert 'evidence_refs=supporting_refs' in value['publication_guidance']
+                assert 'batch:<exact path>' in value['publication_guidance']
                 if workload == 'gateway' and len(paths) == 4:
                     refs = [p['evidence_ref'] for p in pages if p['path'] in ('client.py', 'handler.py')]
                     saved = await session.call_tool('publish', {
@@ -1060,9 +1068,10 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             result = await session.call_tool('read', {'batch': [{'path': path} for path in sources]})
             batch = json.loads(result.content[0].text)
             cue = batch['publication_guidance']
-            assert cue.startswith('Behavior established? Now publish(')
-            assert 'Save only the demonstrated rule.' in cue
-            assert 'applicability=scope' in cue and 'Value question? Skip unless asked to remember.' in cue
+            assert 'publish(content=rule, applicability=scope' in cue
+            assert 'evidence_refs=["batch:<exact path>", ...]' in cue
+            assert 'demonstrated rule and derived counts' in cue
+            assert 'Values require an explicit' in instructions
             assert list(batch) == ['publication_guidance', 'results']
             assert json.loads(result.content[-1].text)['research_budget'] == {
                 'admitted': len(sources), 'succeeded': len(sources), 'denied': 0, 'remaining': 0}
@@ -1092,6 +1101,17 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert {s['ref'] for s in hit['sources']} == set(sources)
 
         async with stdio_client(reuse) as streams, ClientSession(*streams) as session:
+            assert (await session.initialize()).instructions.startswith('Call research() first.')
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+
+        # The same independent source question without its conversational reference
+        # still permits answering from reads without a lookup.
+        standalone_args = reuse.args.copy()
+        q = standalone_args.index('--question') + 1
+        assert standalone_args[q].startswith('For the same ')
+        standalone_args[q] = standalone_args[q].replace('For the same ', 'For the ', 1)
+        standalone = reuse.model_copy(update={'args': standalone_args})
+        async with stdio_client(standalone) as streams, ClientSession(*streams) as session:
             assert 'Read changes. List gaps. Batch caller + loop. Read listed defaults.' in (await session.initialize()).instructions[:247]
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             assert 'Use for requested memory or unresolved facts.' in catalog['research'].description
@@ -1102,7 +1122,8 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             assert paths == sorted(files)
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert set(payload) == {'results'}
+            assert set(payload) == {'results', 'count_guidance'}
+            assert 'requested count ends at the caller' in payload['count_guidance']
             assert [p['path'] for p in payload['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in payload['results'])
             assert json.loads(batch.content[-1].text)['research_budget'] == {
@@ -1135,7 +1156,7 @@ def test_cold_gateway_publishes_existing_supporting_refs(bench_team, tmp_path, a
             assert set(paths) <= set(listing.content[0].text.splitlines())
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert payload['publication_guidance'].startswith('Behavior established? Now publish(')
+            assert 'evidence_refs=["batch:<exact path>", ...]' in payload['publication_guidance']
             pages = {p['path']: p for p in payload['results']}
             assert set(pages) == set(paths)
             last = batch
@@ -1181,8 +1202,8 @@ def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
             read = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
             batch = json.loads(read.content[0].text)
             cue = batch['publication_guidance']
-            assert cue == ('Behavior established? Now publish(content=rule, applicability=scope, '
-                           'evidence_refs=supporting_refs). Save only the demonstrated rule. Value question? Skip unless asked to remember.')
+            assert 'evidence_refs=["batch:<exact path>", ...]' in cue
+            assert 'derived counts' in cue
             schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
             assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
             refs = [p['evidence_ref'] for p in batch['results']]
@@ -1212,7 +1233,7 @@ def test_value_question_distinguishes_remember_intent(bench_team, tmp_path, reme
             await session.initialize()
             read = await session.call_tool('read', {'path': 'policy.py'})
             page = json.loads(read.content[0].text)
-            assert 'Value question? Skip unless asked to remember.' in page['publication_guidance']
+            assert 'Skip standalone values unless asked to remember.' in page['publication_guidance']
             assert '"delay_ms": 100' in page['content'].splitlines()[0]
             result = await session.call_tool('publish', {'kind': 'value', 'content': 'The default delay is 100 ms.',
                                                          'applicability': 'Queue default',
@@ -1246,7 +1267,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             batch = json.loads(result.content[0].text)
             assert list(batch) == ['publication_guidance', 'results']
-            assert 'evidence_refs=supporting_refs' in batch['publication_guidance']
+            assert 'batch:<exact path>' in batch['publication_guidance']
             assert [p['path'] for p in batch['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in batch['results'])
             finding = {
@@ -1792,9 +1813,13 @@ def test_first_source_batch_returns_all_listed_wiring(bench_team, tmp_path, adap
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert preview.startswith('Read changes. List gaps. Batch caller + loop. Read listed defaults.')
             tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-            assert 'Batch config, caller and loop. Add needed docs or requested adapters.' in tools['read'].description
+            lead = ('Call research() first.' if task == 'useful_hit'
+                    else 'Read changes. List gaps. Batch caller + loop. Read listed defaults.')
+            assert preview.startswith(lead)
+            batch_guidance = ('Batch for other requested facts.' if task == 'useful_hit' and not adaptive
+                              else 'Batch config, caller and loop. Add needed docs or requested adapters.')
+            assert batch_guidance in tools['read'].description
             assert 'Stale? Batch needed refs.' in tools['research'].description
             listing = await session.call_tool('fixture_files', {})
             remaining = json.loads(listing.content[-1].text)['research_budget']['remaining']

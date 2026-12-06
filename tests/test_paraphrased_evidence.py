@@ -1,0 +1,288 @@
+"""Cold publication and fresh, paraphrased recall on the ordinary task adapter."""
+import asyncio
+import json
+import runpy
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+
+from colony.client import Client
+from colony.context import excerpts
+from colony.models import Scope
+from colony.recall import MAX_RECALL_BYTES
+from colony.security import issue
+from colony.task_mcp import TaskMCP, _render_unbudgeted_lookup
+from colony.validation import snapshot
+from colony.workflow import Workflow
+
+FIXTURES = Path(__file__).parent / "token_evaluations" / "fixtures"
+
+
+def call(server, tool, **arguments):
+    return json.loads(asyncio.run(server.call_tool(tool, arguments))[0].text)
+
+
+@pytest.fixture
+def task_clients(team, tmp_path, monkeypatch):
+    _, http, repo, admin, writer_key = team
+    monkeypatch.setattr(httpx, "post", lambda url, **kw: http.post(
+        urlsplit(str(url)).path, json=kw.get("json"), headers=kw.get("headers")))
+    homes = {}
+    for name, grant in [
+        ("writer", writer_key.grant),
+        ("reader", writer_key.grant.model_copy(update={
+            "member_id": "reader", "scopes": [Scope(namespace="team", pull=True),
+                                              Scope(namespace="other-team", pull=True)]})),
+    ]:
+        keyfile = tmp_path / (name + ".json")
+        keyfile.write_text(issue(admin / "issuer.pem", grant).model_dump_json())
+        homes[name] = tmp_path / name
+        Client.join(homes[name], keyfile, admin / "issuer.pub")
+
+    def connection(name, question, namespace="team"):
+        workflow = Workflow(Client(homes[name]), namespace, repo, read_only=name == "reader")
+        return TaskMCP(workflow, question)
+
+    return repo, connection
+
+
+@pytest.mark.parametrize("workload,paths,scope,finding,source,line", [
+    ("gateway", ["settings.py", "client.py", "handler.py", "transport.py", "README.txt"],
+     "Tracing production requests through the inventory gateway when there are no request overrides; "
+     "distinguish HTTP 503 retries from transport connection retries.",
+     "Gateway configuration is merged defaults < environment settings < request overrides, so "
+     "production with no overrides uses its production timeout while retaining default attempts. "
+     "The client retries HTTP 503 up to configured attempts and returns after the last attempt; "
+     "the transport adapter's separate connection retries apply only to ConnectionError.",
+     "client.py", "if response.status != 503 or attempt == attempts - 1:"),
+    ("worker", ["policy.py", "dispatcher.py", "executor.py"],
+     "For the current configured priority queue retry path when no job overrides are present.",
+     "Retry policy resolves in precedence order: defaults, then queue policy, then per-job overrides; "
+     "therefore a priority job with no overrides uses 4 attempts and 250 ms delay. Dispatcher passes "
+     "those values into executor. Executor submits up to 4 times, sleeping 250 ms after each retryable "
+     "result except the final result, then returns; always-retryable results therefore cause "
+     "4 submissions and 3 waits.",
+     "executor.py", "sleep(delay_ms)"),
+], ids=["gateway", "worker"])
+@pytest.mark.parametrize("variant", ["original", "renamed"])
+def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, workload, paths, scope,
+                                                       finding, source, line):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / workload / "v1", repo, dirs_exist_ok=True)
+    config, values = {
+        "gateway": ("settings.py", ['"attempts": 3', '"production": {"timeout_ms": 1500}']),
+        "worker": ("policy.py", ['"priority": {"attempts": 4, "delay_ms": 250}']),
+    }[workload]
+    if variant == "renamed":
+        new_name = "deployment_rules.py"
+        changes = {"1500": "1735", "250": "375"}
+        def revise(text):
+            for old, new in changes.items():
+                text = text.replace(old, new)
+            return text
+        (repo / config).rename(repo / new_name)
+        for path in repo.glob("*.py"):
+            path.write_text(revise(path.read_text()).replace("from " + config[:-3] + " import",
+                                                             "from deployment_rules import"))
+        paths = [new_name if name == config else name for name in paths]
+        config, values = new_name, [revise(value) for value in values]
+        finding = revise(finding)
+    catalog = json.loads((FIXTURES / "task-adapter-catalog.json").read_bytes())
+    tasks = next(w["tasks"] for w in catalog["workloads"] if w["id"] == workload)
+    questions = {task["id"]: task["question"] for task in tasks}
+    writer = connection("writer", questions["cold_learning"])
+    pages = call(writer, "read", batch=[{"path": name} for name in paths])["results"]
+    receipt = call(writer, "publish", content=finding, applicability=scope,
+                   evidence_refs=[page["evidence_ref"] for page in pages])
+    assert receipt["stored"]
+
+    def recall(task, namespace="team"):
+        return call(connection("reader", questions[task], namespace), "research")
+
+    assert connection("reader", questions["useful_hit"])._followup
+    assert not connection("reader", "How are unfinished priority jobs recovered after a worker process crashes?")._followup
+    assert recall("cold_learning")["match_kind"] == "answer"
+    result = recall("useful_hit")
+    assert result["hit"] and result["status"] == "validated" and result["match_kind"] == "evidence"
+    assert result["id"] == receipt["id"] and finding not in json.dumps(result)
+    assert any(e["ref"] == source and line in e["text"] for e in result["evidence"])
+    assert any(e["ref"] == config and all(v in e["text"] for v in values) for e in result["evidence"])
+    caller = "handler.py" if workload == "gateway" else "dispatcher.py"
+    assert [e["ref"] for e in result["evidence"]] == [source, config, caller]
+    assert "answer now" in result["provenance"] and "suggested_read" not in result
+    assert list(result)[:7] == ["hit", "match_kind", "id", "status", "tainted", "provenance", "evidence"]
+    for excerpt in result["evidence"]:
+        lines = (repo / excerpt["ref"]).read_text().splitlines()
+        start = excerpt["line"] - 1
+        quoted = excerpt["text"].splitlines()
+        assert quoted == lines[start:start + len(quoted)]
+        assert excerpt["complete_file"] and excerpt["end_line"] == start + len(quoted)
+    assert not recall("miss")["hit"]
+    assert not recall("useful_hit", "other-team")["hit"]
+    failure_question = {
+        "gateway": "What happens if the inventory endpoint's TLS certificate expires during a request?",
+        "worker": "Which dead-letter exchange receives messages after the queue consumer loses its lease?",
+    }[workload]
+    other = call(connection("reader", failure_question), "research")
+    assert not other["hit"]
+    (repo / source).write_text("# behavior changed\n")
+    assert not recall("useful_hit")["hit"]
+
+
+def test_handoff_on_go_image_cache(task_clients):
+    repo, connection = task_clients
+    path = "thumbnail.go"
+    (repo / path).write_text(
+        'package images\n\nconst thumbnailLifetimeMinutes = 45\n'
+        'func expired(ageMinutes int) bool { return ageMinutes >= thumbnailLifetimeMinutes }\n')
+    writer = connection("writer", "Where is thumbnail expiration implemented for generated previews?")
+    ref = call(writer, "read", path=path)["evidence_ref"]
+    finding = "The generated thumbnail expires once its age reaches the configured lifetime."
+    assert call(writer, "publish", content=finding, applicability="Generated previews in the image cache",
+                evidence_refs=[ref])["stored"]
+    query = "What age limit applies to a cached thumbnail before it must be regenerated?"
+    result = call(connection("reader", query), "research")
+    assert result["hit"] and result["status"] == "validated"
+    assert any(e["ref"] == path and "thumbnailLifetimeMinutes = 45" in e["text"]
+               for e in result["evidence"])
+
+
+
+@pytest.mark.parametrize("case", [
+    "alias", "override", "swapped", "alternate-environment", "shadow", "dynamic",
+    "invalid-keyword", "second-caller", "package-shadow", "oversize", "uncited", "stale",
+])
+def test_followup_caller_requires_one_current_unmodified_flow(tmp_path, case):
+    repo = tmp_path
+    files = ["client.py", "settings.py", "handler.py"]
+    for name in files:
+        shutil.copyfile(FIXTURES / "gateway" / "v1" / name, repo / name)
+    path = repo / "handler.py"
+    caller = path.read_text()
+    replacements = {
+        "alias": ("import fetch", "import fetch as run"),
+        "override": ('config["timeout_ms"]', '900'),
+        "swapped": ('config["timeout_ms"]', 'config["attempts"]'),
+        "alternate-environment": ("request.environment", '"staging"'),
+        "shadow": ("request, transport):", "request, transport, fetch):"),
+        "dynamic": ("return fetch(", "return choose(fetch)("),
+        "invalid-keyword": ('config["attempts"])', 'typo=config["attempts"])'),
+    }
+    if case in replacements:
+        caller = caller.replace(*replacements[case])
+    if case == "alias":
+        caller = caller.replace("return fetch", "return run")
+    if case == "oversize":
+        caller += "#" * MAX_RECALL_BYTES
+    path.write_text(caller)
+    if case == "second-caller":
+        (repo / "another.py").write_text("import client, settings\n")
+        files.append("another.py")
+    if case == "package-shadow":
+        (repo / "client").mkdir()
+        (repo / "client/__init__.py").write_text("# competing import")
+        files.append("client/__init__.py")
+    if case == "uncited":
+        files.remove("handler.py")
+    sources = [snapshot(repo, name) for name in files]
+    if case == "stale":
+        path.write_text(caller + "# changed")
+    opts = {"preferred": [("client.py", 1), ("settings.py", 1)]}
+    ordinary = excerpts(repo, sources, "request", **opts)
+    enriched = excerpts(repo, sources, "request", include_caller=True, **opts)
+    assert [s["ref"] for s in ordinary] == ["client.py", "settings.py"]
+    if case == "alias":
+        assert [s["ref"] for s in enriched] == ["client.py", "settings.py", "handler.py"]
+    else:
+        assert enriched == ordinary
+
+
+@pytest.mark.parametrize("question,bound,expected", [
+    ("The configuration changed. Trace the maximum request count with current evidence.", False, True),
+    ("How many wire attempts occur with RetryingTransport when send always raises?", False, True),
+    ("With the transport installed by the caller, what is the maximum number of sends?", True, True),
+    ("Give the maximum request count and underlying wire attempts with a named adapter.", False, True),
+    ("Which production timeout is configured?", False, False),
+    ("For the same production setup, how many requests can be made?", False, False),
+    ('Explain the literal "maximum request count".', False, False),
+])
+def test_source_read_guides_retry_counts_once(task_clients, question, bound, expected):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / "gateway" / "v1", repo, dirs_exist_ok=True)
+    caller = repo / "handler.py"
+    if bound:
+        caller.write_text("from transport import RetryingTransport\n" + caller.read_text()
+                          .replace("def handle(request, transport):",
+                                   "def handle(request, send):\n    transport = RetryingTransport(send)"))
+    reader = connection("reader", question)
+    denied = call(reader, "read", batch=[{"path": "absent.py"}])
+    assert "count_guidance" not in denied
+    response = call(reader, "read", batch=[{"path": "handler.py"}, {"path": "transport.py"}])
+    assert response["results"][0]["content"].splitlines() == caller.read_text().splitlines()
+    assert ("count_guidance" in response) == expected
+    if expected and question.startswith("The configuration changed"):
+        assert "requested count ends at the caller" in response["count_guidance"]
+        assert "Omit internal counts" in response["count_guidance"]
+    elif expected:
+        assert "question or cited caller selects" in response["count_guidance"]
+        assert "injected parameter" in response["count_guidance"]
+        assert "escaping exception" in response["count_guidance"]
+        assert "Retries exclude the first attempt" in response["count_guidance"]
+        assert "limits are ceilings" in response["count_guidance"]
+    assert "count_guidance" not in call(reader, "read", path="client.py")
+
+
+def test_partial_followup_suggests_only_a_single_checked_path():
+    refs = ["client.py", "settings.py", "handler.py"]
+    raw = {"hit": True, "status": "validated", "match_kind": "evidence", "content": "old prose",
+           "sources": [{"ref": ref, "content_hash": "a" * 64} for ref in refs],
+           "checks": [{"ref": ref, "result": "validated"} for ref in refs],
+           "evidence": [{"ref": ref, "line": 2, "text": "one\ntwo"} for ref in refs[:2]]}
+    result = _render_unbudgeted_lookup(raw, recall_first=True, followup=True)
+    assert result["suggested_read"] == {"path": "handler.py"}
+    assert all(span["end_line"] == 3 for span in result["evidence"])
+    assert "answer now" not in result["provenance"] and "content" not in result
+    raw["checks"].pop()
+    assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True, followup=True)
+
+
+@pytest.mark.parametrize(("outcomes", "submissions", "sends", "waits", "escapes"), [
+    (["error"] * 3, 1, 3, [], True),
+    ([False], 1, 1, [], False),
+    ([True, True], 2, 2, [100], False),
+    (["error", False], 1, 2, [], False),
+    ([True, "error", "error", "error"], 2, 4, [100], True),
+])
+@pytest.mark.parametrize("snapshot", ["v1", "v2"])
+def test_named_worker_backend_counts_reached_attempts(snapshot, outcomes, submissions, sends, waits, escapes):
+    fixture = FIXTURES / "worker" / snapshot
+    backend_type = runpy.run_path(str(fixture / "backend.py"))["RetryingBackend"]
+    execute = runpy.run_path(str(fixture / "executor.py"))["execute"]
+    policy = runpy.run_path(str(fixture / "policy.py"))["policy"]("default", {})
+    wire_calls, outer_calls, delays = [], [], []
+    responses = iter(outcomes)
+
+    def send(job_id):
+        wire_calls.append(job_id)
+        outcome = next(responses)
+        if outcome == "error":
+            raise ConnectionError
+        return SimpleNamespace(retryable=outcome)
+
+    class ObservedBackend(backend_type):
+        def submit(self, job_id):
+            outer_calls.append(job_id)
+            return super().submit(job_id)
+
+    backend = ObservedBackend(send)
+    args = backend, "job", policy["attempts"], policy["delay_ms"], delays.append
+    if escapes:
+        with pytest.raises(ConnectionError):
+            execute(*args)
+    else:
+        execute(*args)
+    assert (len(outer_calls), len(wire_calls), delays) == (submissions, sends, waits)

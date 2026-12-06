@@ -17,6 +17,18 @@ requested answer detail. The host's other authorized research tools remain usabl
 Successful `read` and unbudgeted `research` calls each return one compact JSON text block.
 Parse that block for source text, citation bounds and evidence references.
 
+For a read-only follow-up referring to the same setup, a present memory store
+routes the worker to research before discovery. A writable session that receives
+a startup file list on empty memory can discover the publication tool immediately. Its handler
+requires evidence references from successful reads in that session before storing
+a finding. Unrequested standalone values remain ineligible.
+
+When a paraphrased question misses both saved answers and direct source matches,
+Colony can use an earlier question and its finding to locate relevant passages
+in that finding's cited files. The resulting evidence hit quotes current source
+lines. Consumers should use those lines to decide which parts of the question
+they can answer.
+
 For `research()` without a context budget, a validated `match_kind: "evidence"`
 hit delivers each selected span in `evidence`. Consumers that previously read
 the generated top-level `content` summary should read each entry's `text` and
@@ -143,7 +155,8 @@ and Git repository bindings are supported. Each process must serve one task and
 one principal; restart for another task. No cross-task evidence references persist.
 
 Publication is conditional. For a research task (no `--direct-path`), successful
-reads with references make `publish` discoverable. A direct task keeps publication
+reads with references unlock `publish`. A writable startup-list session advertises
+its schema before those reads. Other sessions discover it after reading. A direct task keeps publication
 unavailable unless the host passes `--remember` for an explicit user request.
 Lookup-only reuse never unlocks publication. The host must not classify a broad
 research task as direct merely because it mentions a filename.
@@ -285,15 +298,16 @@ the host starts a fresh task with a trusted manifest. An unreadable, invalid,
 checkout-owned, or over-16 KiB manifest is rejected at launch. The adapter
 checks both the supplied location and its resolved target.
 
-When the store is confirmed empty and the task starts from source, the
+When memory is confirmed empty, or populated and the task independently starts from source, the
 initialize response can include up to eight names and the remaining research
 units. Use `read(batch=...)` for the paths needed to answer. The 247-character
 preview cap includes the names, end marker, and the active routing and evidence
 guidance. If the complete list and guidance exceed that cap, or a name is
 ambiguous, hidden, instruction-like, missing, or unauthorized, the adapter
 uses ordinary routing with the same read allowlist. It also uses ordinary
-routing for direct, recall, and repository containment tasks, present or
-unknown memory, disabled empty-memory routing, and unavailable admission.
+routing for direct, recall, and repository containment tasks, unknown memory,
+disabled availability routing, and unavailable admission. With populated memory,
+read-only follow-ups about the same setup keep their research-first route.
 The startup list requires `--read-unit-limit`. The manifest also serves as an
 independent read allowlist. A task list cannot establish repository-wide absence. The
 response contains file names and routing only. Source text and evidence
@@ -319,7 +333,14 @@ compact ordered path JSON, one charged unit, and the remaining count. It
 records a navigation attempt and cannot mint a read reference. Leave out
 `startup_files` to retain the ordinary startup policy.
 
-## Opt-in dependency bundles
+A writer that has made exactly one complete batch read can select supporting files
+with `evidence_refs=["batch:<exact returned path>", ...]`. The adapter resolves each
+selector to that batch's original opaque reference. Subsequent reads, duplicate paths,
+partial pages and unsuccessful entries disable the shortcut. Ordinary references
+retain their session, expiry, scope and file-identity checks. An unknown selection
+returns `invalid_evidence_selection` before the write.
+
+## Caller reads and opt-in dependency bundles
 
 `--trace-reads` additionally exposes `trace_read(paths=[...], max_files=8)`.
 Paths are bounded to 1-8 entries and 1,024 characters each; `max_files` is 1-8.
@@ -367,10 +388,11 @@ entries. No denied entry executes or acquires an evidence reference.
 
 Legacy outer wrappers that charge only one unit per tool or only recognize `read`
 must **not** enable `trace_reads` until they integrate this per-entry admission
-contract and report expanded units. The existing evaluation adapter does not
-enable `trace_read`; evaluator schema/receipt/accounting support remains a
-separate change. This PR does not change frozen protocols or historical results,
-add a host completion hook, or establish native token savings or model compliance.
+contract and report expanded units. With a host manifest and per-entry admission, independent read-only count questions
+offer the caller trace directly. A unique conventional entry-point name can supply
+a startup hint. The caller's actual text and the task premise determine binding.
+The evaluator charges expanded reads and verifies delivered lines against the
+frozen source. Same-setup follow-ups retain lookup-first routing.
 
 Embedded hosts with a path allowlist can pass `read_path_allowed(path)` to
 `TaskMCP`. Use only metadata and return exactly `True` for allowed repository

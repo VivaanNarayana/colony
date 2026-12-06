@@ -25,7 +25,7 @@ from .protocol import (
 )
 from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
 from .quality import CONTRACT as QUALITY_CONTRACT
-from .read_contract import split_reads
+from .read_contract import split_reads, trace_batch
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
@@ -114,13 +114,13 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                 counts['first_mcp_action'] = server + '.' + tool
             counts["unapproved_calls"] += not allowed
             counts["colony_calls"] += colony
-            counts['task_adapter_calls'] += colony and tool in {'read', 'research', 'publish'}
+            counts['task_adapter_calls'] += colony and tool in {'read', 'trace_read', 'research', 'publish'}
             counts['task_publish_attempts'] += colony and tool == 'publish'
-        units = research_units(server, tool, item.get('arguments'))
+        units = research_units(server, tool, item.get('arguments'), item.get('result'))
         increment = max(0, units - charged.get(identity, 0))
         charged[identity] = max(units, charged.get(identity, 0))
         counts['research_calls'] += increment
-        if colony and tool == 'read':
+        if colony and tool in {'read', 'trace_read'}:
             counts['task_read_attempts'] += increment
         if identity in completed:
             if event.get("type") == "item.completed":
@@ -154,6 +154,11 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                 continue
             if not isinstance(value, dict):
                 continue
+            if tool == 'trace_read':
+                bound = trace_batch(item, value)
+                if bound is not None:
+                    counts['task_reference_results'] += sum(isinstance(p.get('evidence_ref'), str)
+                                                            for p in bound[1]['results'])
             if tool == 'read':
                 counts['task_reference_results'] += sum(isinstance(v.get('evidence_ref'), str)
                     and 'error' not in v for _, v in split_reads(item, value))
@@ -256,7 +261,7 @@ def _load(run_dir):
         answer = extract_answer(path, manifest["output"]["answer_policy"])
         workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
         current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
-        configured = key[0] == 'colony' and startup.enabled(manifest)
+        configured = startup.enabled(manifest, key[0])
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
             completed=state == 'completed')
@@ -336,7 +341,7 @@ def review_subject(run_dir, run, manifest, row, case):
             if event.get("type") != "item.completed" or item.get("type") != "mcp_tool_call":
                 continue
             server = str(item.get("server", "")).lower()
-            if server == 'colony' and item.get('tool') == 'read':
+            if server == 'colony' and item.get('tool') in {'read', 'trace_read'}:
                 for value in _objects(item):
                     for got, _, _ in verified_reads(item, value, source_root, current['files'], task, pages=task_pages):
                         spans += got

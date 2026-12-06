@@ -54,7 +54,17 @@ async def _check(team, protocol, repo, env, *, startup_root=None):
             if not initialized.capabilities.tools or not initialized.capabilities.tools.listChanged:
                 raise ValueError('Task adapter must advertise tool-list changes')
             names = {t.name for t in (await session.list_tools()).tools}
-            if names != {'read', 'research', 'fixture_files', 'fixture_search'}:
+            startup_writer = bool(paths and phase == 'learn' and not direct
+                                  and initialized.instructions.startswith('read(batch): '))
+            advertised = startup_writer and 'publish' in names
+            expected = {'read', 'research', 'fixture_files', 'fixture_search'}
+            if advertised:
+                expected.add('publish')
+                early = await session.call_tool('publish', {
+                    'content': 'unverified', 'applicability': 'preflight', 'evidence_refs': []})
+                if json.loads(early.content[0].text).get('reason') != 'publication_not_eligible':
+                    raise ValueError('Startup publication requires an observed evidence reference')
+            if names != expected:
                 raise ValueError('Task adapter startup catalog mismatch')
             result = await session.call_tool('research', {})
             value = json.loads(result.content[0].text) if not result.isError else {}
@@ -71,7 +81,7 @@ async def _check(team, protocol, repo, env, *, startup_root=None):
             if eligible:
                 await asyncio.wait_for(notifications.wait(), 5)
             names = {t.name for t in (await session.list_tools()).tools}
-            if ('publish' in names) != eligible or 'ask' in names or 'push' in names:
+            if ('publish' in names) != (eligible or advertised) or 'ask' in names or 'push' in names:
                 raise ValueError('Task adapter conditional publication catalog mismatch')
             roles[identity] = {
                 'args': args, 'tools_after_read': sorted(names), 'evidence_reference': reference,
