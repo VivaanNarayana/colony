@@ -835,7 +835,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             if task_id in ('stale', 'insufficient'):
                 fields.add('count_guidance')
                 cue = ('requested count ends at the caller' if task_id == 'stale'
-                       else 'zero caller retries')
+                       else 'zero wrapper retries')
                 assert cue in value['count_guidance']
             assert set(value) == fields
             assert json.loads(result.content[1].text)['research_budget'] == {

@@ -407,10 +407,10 @@ class TaskMCP(FastMCP):
                               "Retries exclude the first attempt; an unreached call has zero retries.")
 
         if count_guidance and not self._outer_count and re.search(r"\b(?:raises?|raised|throws?|thrown)\b", prose, re.I):
-            count_guidance = ("Trace the first caller invocation through the selected inner loop. If it raises and "
-                              "the caller has no matching handler, stop: one caller invocation, zero caller retries. "
-                              "Count inner attempts within that invocation only. Retries exclude the first attempt. "
-                              "For a caught error or a return, follow the actual branch.")
+            count_guidance = ("Name each method and the call it repeats. The adapter owns repeat sends; "
+                              "the wrapper owns repeat adapter calls. Count retries after each first call. "
+                              "If the first adapter call raises with no matching handler in the wrapper: "
+                              "one adapter call, zero wrapper retries. For a caught error or a return, follow the actual branch.")
 
         if self._may_publish and count_guidance:
             if self._outer_count:

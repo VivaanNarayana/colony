@@ -230,8 +230,9 @@ def test_source_read_guides_retry_counts_once(task_clients, question, bound, exp
         assert "Omit internal counts" in response["count_guidance"]
     elif expected and "always raises" in question:
         assert "no matching handler" in response["count_guidance"]
-        assert "zero caller retries" in response["count_guidance"]
-        assert "within that invocation only" in response["count_guidance"]
+        assert "zero wrapper retries" in response["count_guidance"]
+        assert "adapter owns repeat sends" in response["count_guidance"]
+        assert "wrapper owns repeat adapter calls" in response["count_guidance"]
     elif expected:
         assert "question or cited caller selects" in response["count_guidance"]
         assert "injected parameter" in response["count_guidance"]
