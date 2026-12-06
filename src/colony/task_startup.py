@@ -137,7 +137,7 @@ class StartupFiles:
             self.observe(self.receipt.copy())
         return remaining
 
-    def instructions(self, evidence, *, eligible, may_publish):
+    def instructions(self, evidence, *, eligible, may_publish, populated=False):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -150,10 +150,13 @@ class StartupFiles:
                     or len({path.lower() for path in self.paths}) != len(self.paths)):
                 return None
             paths_json = json.dumps(self.paths, separators=(",", ":"))
-            guidance = "Cite reads. Gaps unknown. Lookup on request/change. "
-            if may_publish:
-                guidance = "Cite reads. Gaps unknown. Publish new rules before final (0 read units). "
-            guidance += "Count requested/bound sends. Escapes stop retries. Tries=1+retries."
+            if populated:
+                guidance = ("Read defaults at their definition. For changed behavior batch config, "
+                            "caller and loop. Cite reads.")
+            else:
+                action = "Publish new rules before final (0 read units)." if may_publish else "Lookup on request/change."
+                guidance = (f"Cite reads. Gaps unknown. {action} Count requested/bound sends. "
+                            "Escapes stop retries. Tries=1+retries.")
 
             def preview(remaining):
                 return f"read(batch): {paths_json} End files. {remaining} left. {guidance}"

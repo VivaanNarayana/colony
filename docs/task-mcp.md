@@ -19,7 +19,7 @@ Parse that block for source text, citation bounds and evidence references.
 
 For a read-only follow-up referring to the same setup, a present memory store
 routes the worker to research before discovery. A writable session that receives
-a startup file list can discover the publication tool immediately. Its handler
+a startup file list on empty memory can discover the publication tool immediately. Its handler
 requires evidence references from successful reads in that session before storing
 a finding. Unrequested standalone values remain ineligible.
 
@@ -298,15 +298,16 @@ the host starts a fresh task with a trusted manifest. An unreadable, invalid,
 checkout-owned, or over-16 KiB manifest is rejected at launch. The adapter
 checks both the supplied location and its resolved target.
 
-When the store is confirmed empty and the task starts from source, the
+When memory is confirmed empty, or populated and the task independently starts from source, the
 initialize response can include up to eight names and the remaining research
 units. Use `read(batch=...)` for the paths needed to answer. The 247-character
 preview cap includes the names, end marker, and the active routing and evidence
 guidance. If the complete list and guidance exceed that cap, or a name is
 ambiguous, hidden, instruction-like, missing, or unauthorized, the adapter
 uses ordinary routing with the same read allowlist. It also uses ordinary
-routing for direct, recall, and repository containment tasks, present or
-unknown memory, disabled empty-memory routing, and unavailable admission.
+routing for direct, recall, and repository containment tasks, unknown memory,
+disabled availability routing, and unavailable admission. With populated memory,
+read-only follow-ups about the same setup keep their research-first route.
 The startup list requires `--read-unit-limit`. The manifest also serves as an
 independent read allowlist. A task list cannot establish repository-wide absence. The
 response contains file names and routing only. Source text and evidence

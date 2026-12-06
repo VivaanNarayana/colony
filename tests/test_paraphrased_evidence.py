@@ -198,6 +198,35 @@ def test_followup_caller_requires_one_current_unmodified_flow(tmp_path, case):
         assert enriched == ordinary
 
 
+@pytest.mark.parametrize("question,bound,expected", [
+    ("The configuration changed. Trace the maximum request count with current evidence.", False, True),
+    ("How many wire attempts occur with RetryingTransport when send always raises?", False, True),
+    ("With the transport installed by the caller, what is the maximum number of sends?", True, True),
+    ("Which production timeout is configured?", False, False),
+    ("For the same production setup, how many requests can be made?", False, False),
+    ('Explain the literal "maximum request count".', False, False),
+])
+def test_source_read_guides_retry_counts_once(task_clients, question, bound, expected):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / "gateway" / "v1", repo, dirs_exist_ok=True)
+    caller = repo / "handler.py"
+    if bound:
+        caller.write_text("from transport import RetryingTransport\n" + caller.read_text()
+                          .replace("def handle(request, transport):",
+                                   "def handle(request, send):\n    transport = RetryingTransport(send)"))
+    reader = connection("reader", question)
+    denied = call(reader, "read", batch=[{"path": "absent.py"}])
+    assert "count_guidance" not in denied
+    response = call(reader, "read", batch=[{"path": "handler.py"}, {"path": "transport.py"}])
+    assert response["results"][0]["content"].splitlines() == caller.read_text().splitlines()
+    assert ("count_guidance" in response) == expected
+    if expected:
+        assert "question or cited caller selects" in response["count_guidance"]
+        assert "injected parameter" in response["count_guidance"]
+        assert "escaping exception" in response["count_guidance"]
+    assert "count_guidance" not in call(reader, "read", path="client.py")
+
+
 def test_partial_followup_suggests_only_a_single_checked_path():
     refs = ["client.py", "settings.py", "handler.py"]
     raw = {"hit": True, "status": "validated", "match_kind": "evidence", "content": "old prose",

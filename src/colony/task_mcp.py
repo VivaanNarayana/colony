@@ -368,9 +368,25 @@ class TaskMCP(FastMCP):
             self._base_instructions += " " + PUBLICATION_POLICY
         super().__init__("Colony task", instructions=self._startup_instructions())
 
+        retry_guidance_pending = workflow.read_only and ordinary_source and not self._followup and bool(re.search(
+            r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
+            r"|\b(?:how many|maximum|at most)\s+(?:[\w-]+\s+){0,2}(?:requests|calls|sends)\b",
+            prose, re.IGNORECASE,
+        ))
+
         def observe(results, response):
-            if self._may_publish and any(result["evidence_ref"] for result in results):
-                with self._publication_lock:
+            nonlocal retry_guidance_pending
+            if not any(result["evidence_ref"] for result in results):
+                return response
+            with self._publication_lock:
+                if retry_guidance_pending:
+                    response = {"count_guidance": (
+                        "Answer at the requested interface. Give internal attempts only if asked and the "
+                        "question or cited caller selects the implementation. An injected parameter and "
+                        "a class definition alone establish no wire limit. Stop at an escaping exception."
+                    ), **response}
+                    retry_guidance_pending = False
+                if self._may_publish:
                     first = not self._publication_ready and not self._publication_attempted
                     self._publication_ready = True
                     if first:
@@ -629,14 +645,17 @@ class TaskMCP(FastMCP):
             return fallback
         if self._startup_source_route:
             await self._refresh_availability()
+        populated = self._availability_state == "present"
+        eligible = self._availability_state == "empty" or (populated and not self._followup)
         preview = startup.instructions(
             self.evidence,
-            eligible=self._startup_source_route and self._availability_state == "empty",
+            eligible=self._startup_source_route and not self._recall_first and eligible,
+            populated=populated,
             may_publish=self._may_publish,
         )
         if preview is None:
             return fallback
-        self._startup_publish_visible = self._may_publish
+        self._startup_publish_visible = self._may_publish and not populated
         return (preview + " The names cover the host's task scope. Use current reads as evidence. "
                 "Each requested file spends one unit. " + self._base_instructions)
 

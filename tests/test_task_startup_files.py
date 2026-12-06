@@ -26,7 +26,7 @@ def check_startup(server):
     async def initialize():
         server._availability_enabled = server._empty_memory_routing
         await server._refresh_availability()
-        server._recall_first = server._availability_state == "present" and server._wants_saved_finding
+        server._recall_first = server._availability_state == "present" and (server._wants_saved_finding or server._followup)
         fallback = server._startup_instructions()
         return await server._initialization_instructions(fallback), fallback
 
@@ -34,7 +34,7 @@ def check_startup(server):
 
 
 @pytest.mark.parametrize("question,options,memory,paths", [
-    ("Explain behavior", {}, "present", ["settings.py"]),
+    ("Explain behavior", {"direct_path": "settings.py"}, "present", ["settings.py"]),
     ("Explain behavior", {}, "unknown", ["settings.py"]),
     ("Explain behavior", {"empty_memory_routing": False}, "empty", ["settings.py"]),
     ("Describe settings", {"direct_path": "settings.py"}, "empty", ["settings.py"]),
@@ -71,6 +71,34 @@ def test_ineligible_path_or_route_uses_ordinary_instructions(identity, monkeypat
     )
     instructions, fallback = check_startup(server)
     assert instructions == fallback and "End files." not in instructions and not admitted
+
+
+@pytest.mark.parametrize("read_only,question,preview", [
+    (False, "What is the default timeout before overrides?", True),
+    (True, "The policy changed. What is the current submission bound?", True),
+    (True, "For the same production setup, how many requests can be made?", False),
+    (True, "Summarize the previously saved finding.", False),
+    (True, "Does this repository contain a measured latency?", False),
+])
+def test_populated_memory_routes_before_charging(identity, monkeypatch, read_only, question, preview):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    admissions, receipts = [], []
+    server = TaskMCP(Workflow(client, "team", repo, read_only=read_only), question,
+                     startup_files=["settings.py"], startup_file_unit_limit=4,
+                     startup_file_admission=lambda: admissions.append(True) or 3,
+                     startup_file_receipt=receipts.append, read_path_allowed=lambda _: True)
+    instructions, fallback = check_startup(server)
+    assert len(admissions) == len(receipts) == int(preview)
+    if preview:
+        assert instructions.startswith('read(batch): ["settings.py"] End files. 3 left.')
+        assert "batch config, caller and loop" in instructions[:STARTUP_PREVIEW_CHARS]
+        assert receipts[0]["charged_units"] == 1
+        assert check_startup(server)[0] == fallback and len(admissions) == 1
+    else:
+        assert instructions == fallback
+        if server._followup or server._wants_saved_finding:
+            assert instructions.startswith("Call research() first.")
 
 
 @pytest.mark.parametrize("decline", ["absent_policy", "deny_disclosure", "no_quota", "error"])
