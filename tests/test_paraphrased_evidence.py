@@ -1,8 +1,10 @@
 """Cold publication and fresh, paraphrased recall on the ordinary task adapter."""
 import asyncio
 import json
+import runpy
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import httpx
@@ -112,6 +114,7 @@ def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, 
     caller = "handler.py" if workload == "gateway" else "dispatcher.py"
     assert [e["ref"] for e in result["evidence"]] == [source, config, caller]
     assert "answer now" in result["provenance"] and "suggested_read" not in result
+    assert list(result)[:7] == ["hit", "match_kind", "id", "status", "tainted", "provenance", "evidence"]
     for excerpt in result["evidence"]:
         lines = (repo / excerpt["ref"]).read_text().splitlines()
         start = excerpt["line"] - 1
@@ -228,6 +231,8 @@ def test_source_read_guides_retry_counts_once(task_clients, question, bound, exp
         assert "question or cited caller selects" in response["count_guidance"]
         assert "injected parameter" in response["count_guidance"]
         assert "escaping exception" in response["count_guidance"]
+        assert "Retries exclude the first attempt" in response["count_guidance"]
+        assert "limits are ceilings" in response["count_guidance"]
     assert "count_guidance" not in call(reader, "read", path="client.py")
 
 
@@ -243,3 +248,41 @@ def test_partial_followup_suggests_only_a_single_checked_path():
     assert "answer now" not in result["provenance"] and "content" not in result
     raw["checks"].pop()
     assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True, followup=True)
+
+
+@pytest.mark.parametrize(("outcomes", "submissions", "sends", "waits", "escapes"), [
+    (["error"] * 3, 1, 3, [], True),
+    ([False], 1, 1, [], False),
+    ([True, True], 2, 2, [100], False),
+    (["error", False], 1, 2, [], False),
+    ([True, "error", "error", "error"], 2, 4, [100], True),
+])
+@pytest.mark.parametrize("snapshot", ["v1", "v2"])
+def test_named_worker_backend_counts_reached_attempts(snapshot, outcomes, submissions, sends, waits, escapes):
+    fixture = FIXTURES / "worker" / snapshot
+    backend_type = runpy.run_path(str(fixture / "backend.py"))["RetryingBackend"]
+    execute = runpy.run_path(str(fixture / "executor.py"))["execute"]
+    policy = runpy.run_path(str(fixture / "policy.py"))["policy"]("default", {})
+    wire_calls, outer_calls, delays = [], [], []
+    responses = iter(outcomes)
+
+    def send(job_id):
+        wire_calls.append(job_id)
+        outcome = next(responses)
+        if outcome == "error":
+            raise ConnectionError
+        return SimpleNamespace(retryable=outcome)
+
+    class ObservedBackend(backend_type):
+        def submit(self, job_id):
+            outer_calls.append(job_id)
+            return super().submit(job_id)
+
+    backend = ObservedBackend(send)
+    args = backend, "job", policy["attempts"], policy["delay_ms"], delays.append
+    if escapes:
+        with pytest.raises(ConnectionError):
+            execute(*args)
+    else:
+        execute(*args)
+    assert (len(outer_calls), len(wire_calls), delays) == (submissions, sends, waits)

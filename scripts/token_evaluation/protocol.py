@@ -61,7 +61,7 @@ def validate_contract(manifest):
 def collector_hashes():
     collector = Path(__file__).resolve().parent
     files = [*sorted(collector.glob("*.py")), collector.parent / "token_evaluation.py",
-             collector.parent / "native_host_trace.py"]
+             collector.parent / "native_host_trace.py", collector / "answer.schema.json"]
     return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
 

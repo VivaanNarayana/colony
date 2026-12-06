@@ -15,7 +15,7 @@ from colony.onboard_io import private_directory, write_new
 from . import runtime, startup
 from .adapters import task_args, task_mode
 from .host_discovery import required_host_features, validate_host_discovery
-from .output import instruction
+from .output import ANSWER_SCHEMA, instruction, uses_host_schema
 from .protocol import (
     arm_order,
     arm_protocol,
@@ -108,7 +108,10 @@ def preflight_live(run_dir):
         client = protocol["client"]
         help_text = subprocess.run([client["executable"], "exec", "--help"], capture_output=True,
                                    text=True, timeout=15, check=True, env=env).stdout
-        for flag in ("--ephemeral", "--json", "--ignore-user-config", "--ignore-rules"):
+        flags = ["--ephemeral", "--json", "--ignore-user-config", "--ignore-rules"]
+        if uses_host_schema(protocol["output"]):
+            flags.append("--output-schema")
+        for flag in flags:
             if flag not in help_text:
                 raise ValueError("Unsupported native client: " + flag)
         version = subprocess.run([client["executable"], "--version"], capture_output=True,
@@ -199,6 +202,8 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
     args = [client["executable"], "exec", "--ignore-user-config", "--ignore-rules",
             "--ephemeral", "--json", "--color", "never", "-s", "read-only",
             "--skip-git-repo-check", "-C", str(client_workspace or repo), "-m", client["model"]]
+    if uses_host_schema(protocol["output"]):
+        args += ["--output-schema", str(ANSWER_SCHEMA)]
     for feature in host_features:
         args += ["--enable", feature]
     for feature in ("apps", "plugins", "browser_use", "computer_use", "multi_agent", "memories", "shell_tool", "hooks", "image_generation"):

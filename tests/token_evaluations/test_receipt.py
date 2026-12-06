@@ -191,7 +191,7 @@ def test_mocked_native_writer_round_trips_learn_and_read_only_receipts(tmp_path,
         def communicate(self, prompt, timeout):
             assert prompt and timeout > 0
             events = [{"type": "turn.started"}, {"type": "item.completed", "item": {
-                "type": "agent_message", "text": '{"facts":{},"sources":[]}'}},
+                "type": "agent_message", "text": '{"facts":[],"sources":[]}'}},
                 {"type": "turn.completed", "usage": {"input_tokens": 10,
                  "cached_input_tokens": 4, "output_tokens": 2}}]
             self.stdout.write(("\n".join(map(json.dumps, events)) + "\n").encode())

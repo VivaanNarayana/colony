@@ -27,7 +27,25 @@ def output(format="json"):
     '{"facts": ' + "9" * 5000 + ', "sources": 1e9999}',
 ])
 def test_json_structure_does_not_add_value_or_citation_types(text):
-    assert structurally_compliant(text, output())
+    assert structurally_compliant(text, {**output(), "contract": "colony.token-evaluation-output/1"})
+
+
+@pytest.mark.parametrize(("value", "valid"), [
+    ({"facts": ["done"], "sources": ["code.py:3-5"]}, True),
+    ({"facts": [2], "sources": []}, False),
+    ({"facts": [], "sources": [None]}, False),
+    ({"facts": {}, "sources": []}, False),
+    ({"facts": [], "sources": [], "extra": 0}, False),
+])
+def test_host_schema_matches_raw_answer_check(value, valid):
+    import json
+
+    from jsonschema import Draft202012Validator
+
+    from scripts.token_evaluation.output import ANSWER_SCHEMA
+
+    assert Draft202012Validator(json.loads(ANSWER_SCHEMA.read_bytes())).is_valid(value) == valid
+    assert structurally_compliant(json.dumps(value), output()) == valid
 
 
 @pytest.mark.parametrize("text", [

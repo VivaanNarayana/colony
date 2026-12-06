@@ -363,7 +363,7 @@ structural check through `output.contract`:
 {
   "contract": "colony.token-evaluation/10",
   "output": {
-    "contract": "colony.token-evaluation-output/1",
+    "contract": "colony.token-evaluation-output/2",
     "answer_policy": "last_agent_message",
     "format": "json"
   }
@@ -379,22 +379,18 @@ Do not add the new version/field to an old protocol or relabel old answers, labe
 reports, failures or statuses under these rules. A new candidate comparison needs
 a new frozen protocol and separate native authorization.
 
-For JSON output, the same shared final-answer instruction is supplied to every
-task in both arms, in both tracks. The selected answer must parse as one JSON
-object with both `facts` and `sources` at its top level. Nested-only sources,
-Markdown fences, prose around the object, multiple objects, arrays, scalars and
-malformed JSON do not satisfy this structure. The check requires key presence;
-it introduces no value-type, citation-format or additional-key restriction.
-Structurally accepted output can still be incorrect, unsupported or insufficient.
-Correctness, grounding and citation obligations remain necessary for success,
-alongside controlled-mechanism/tool-policy checks. Under `/7`, both independent
-reviewers must explicitly pass both semantic obligations; they cannot override a
-structural failure.
+For JSON output, every arm receives the same instruction and native
+`--output-schema` argument. Output contract `/2` freezes the schema file with
+the collector. The final object contains exactly two arrays of strings. Use
+`facts` for findings and qualifications and `sources` for path and line
+citations or observed tool outcomes. For example,
+`{"facts":["The caller passes its timeout unchanged."],"sources":["client.py:3-7"]}`.
+The collector checks the selected raw answer independently. Both blinded
+reviewers must still pass the semantic obligations even when the shape is valid.
 
-For example, both `{"facts": [], "sources": []}` and
-`{"facts": {"answer": "..."}, "sources": {"citation": "..."}}` have the required
-structure. Neither example establishes factual quality or grounding. An object
-such as `{"facts": [{"sources": []}]}` fails because it lacks top-level `sources`.
+Historical output contract `/1` checked only the presence of the two top-level
+keys and used a prompt without a host schema. Replay with its pinned collector.
+
 The `free_text` option retains independent semantic review without the JSON
 structural gate. Extraction remains frozen separately; no messages are rewritten or repaired
 to make the selected answer comply. The output contract does not alter runtime behavior, task questions, source
