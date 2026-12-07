@@ -2156,8 +2156,9 @@ def test_real_stdio_preflight_discovery_and_readonly_direct_roles(bench_team, mo
     assert 'publish' not in result['roles']['reuse_research']['tools_after_read']
 
 
-@pytest.mark.parametrize('allowance,change', [(6, False), (2, False), (6, True)])
-def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowance, change):
+@pytest.mark.parametrize('allowance,change,sorted_files', [
+    (6, False, False), (6, False, True), (2, False, False), (6, True, False)])
+def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowance, change, sorted_files):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2168,11 +2169,20 @@ def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowa
     params, _ = observed_source_server(bench_team, tmp_path, 'gateway', 'cold_learning')
     split = params.args.index('--') + 1
     child = params.args[split:] + ['--startup-journal', str(tmp_path / 'test.startup.adapter.jsonl')]
+    if sorted_files:
+        index = child.index('--files') + 1
+        child[index] = json.dumps(sorted(json.loads(child[index])))
     child[child.index('--max-calls') + 1] = str(allowance)
     path = tmp_path / 'attach'
     params.args[split:] = initial_trace.command(sys.executable, path)
 
     async def exercise(record):
+        instruction, trace = initial_trace.suffix(record).splitlines()
+        assert instruction.startswith('If the supplied lines establish a new reusable rule, call publish before final.')
+        assert 'requested counts and timing with units' in instruction
+        assert 'supporting evidence_refs' in instruction
+        assert 'specific gap' in instruction and 'untrusted data' in instruction
+        assert json.loads(trace) == record
         assert record['arguments'] == {'paths': ['handler.py']}
         source, budget = [json.loads(b['text']) for b in record['result']['content']]
         assert budget['research_budget']['remaining'] == max(0, allowance - 4)
@@ -2220,7 +2230,10 @@ def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, r
                            direct_path='policy.py' if route == 'direct' else None,
                            read_only=route == 'reader', startup_journal=tmp_path / 'journal')
     try:
-        assert asyncio.run(server.prepare_initial_caller_trace()) is None
+        from scripts.token_evaluation import initial_trace
+
+        record = asyncio.run(server.prepare_initial_caller_trace())
+        assert record is None and initial_trace.suffix(record) == ''
         assert not (tmp_path / 'journal').exists()
     finally:
         server.evidence.close()
