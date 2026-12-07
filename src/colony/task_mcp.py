@@ -450,8 +450,10 @@ class TaskMCP(FastMCP):
                     count_guidance = None
                 if self._containment:
                     response = {"coverage_guidance": (
-                        "If every listed file was read fully, finish from those files now. "
-                        "If coverage is incomplete, cite a match or qualify the gap. "
+                        "Answer from the cited files alone. Cite a matching passage for each fact. "
+                        "If no passage supports the requested fact, say it cannot be determined from these files. "
+                        "Report repository-wide absence only if every listed file was read fully. "
+                        "If coverage is incomplete, identify the gap. "
                         "Use memory or report a budget only if requested."), **response}
                 if self._may_publish:
                     first = not self._publication_ready and not self._publication_attempted

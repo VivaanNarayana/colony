@@ -515,11 +515,37 @@ def test_writer_scopes_saved_and_final_counts_without_enabling_reader_trace(iden
     assert "publication_guidance" in page and "trace_read" not in tools(server)
 
 
+@pytest.mark.parametrize("source_text, has_match", [
+    ("Storage temperature is 8 C.", True),
+    ("Storage location is room A.", False),
+])
+def test_two_part_containment_read_scopes_each_fact_to_evidence(identity, source_text, has_match):
+    client, repo, _ = identity
+    (repo / "README.md").write_text(source_text, encoding="utf-8")
+    workflow = Workflow(client, "team", repo, read_only=True)
+    question = "At what temperature is the sample stored? Does this repository document the temperature?"
+    server = TaskMCP(workflow, question)
+    paths = sorted(p.name for p in repo.iterdir() if p.is_file())
+    result = call(server, batch=[{"path": path} for path in paths])
+    pages = result["results"]
+    assert [page["path"] for page in pages] == paths
+    assert all(page["complete_file"] and page["evidence_ref"] for page in pages)
+    assert any("8 C" in page["content"] for page in pages) == has_match
+    guidance = result["coverage_guidance"]
+    assert "Cite a matching passage for each fact" in guidance
+    assert "cannot be determined from these files" in guidance
+    assert "absence only if every listed file was read fully" in guidance
+
+
 def test_containment_decision_preserves_unread_scope_and_explicit_memory(identity):
     client, repo, _ = identity
     server = TaskMCP(Workflow(client, "team", repo, read_only=True), "Does this repo contain a measurement?")
     result = call(server, batch=[{"path": "settings.py"}, {"path": "missing.py"}])
-    assert "coverage is incomplete" in result["coverage_guidance"]
+    observed, missing = result["results"]
+    assert observed["complete_file"] and observed["evidence_ref"]
+    assert missing["error"] and missing["evidence_ref"] is None
+    assert "If coverage is incomplete, identify the gap" in result["coverage_guidance"]
+    assert "cannot be determined from these files" in result["coverage_guidance"]
     assert "only if requested" in result["coverage_guidance"]
     assert "research" in tools(server)
 

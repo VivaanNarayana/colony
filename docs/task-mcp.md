@@ -274,6 +274,7 @@ when requested. Report any unobserved scope. Keep budget balances and publicatio
 out of the answer unless requested. List files in any memory state. When the unread inventory fits
 the remaining allowance, batch it before spending a unit on search.
 A verified span can establish presence. Repository-wide absence requires complete coverage.
+If the files do not establish a requested fact, say so and limit the answer to the observed evidence.
 A literal miss or incomplete coverage leaves the answer unknown, including in structured fields. Ordinary writable tasks preview when to publish.
 Once those reads answer the question, skip
 the lookup unless the user asks or memory changes. The `research` tool takes its
