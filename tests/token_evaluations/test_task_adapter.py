@@ -839,9 +839,9 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             if task_id == 'miss':
                 fields.add('coverage_guidance')
                 assert 'every listed file' in value['coverage_guidance']
-            if task_id in ('stale', 'insufficient'):
+            if task_id in ('useful_hit', 'stale', 'insufficient'):
                 fields.add('count_guidance')
-                cue = ('requested count ends at the caller' if task_id == 'stale'
+                cue = ('requested count ends at the caller' if task_id != 'insufficient'
                        else 'zero wrapper retries')
                 assert cue in value['count_guidance']
             assert set(value) == fields
