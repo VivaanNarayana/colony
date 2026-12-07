@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from pathlib import Path
 
 from colony.onboard_io import private_directory, write_new
@@ -397,12 +397,13 @@ def execute_live(run_dir, authorization, auth_home):
                         # The generated guidance is charged exactly once in the prompt.
                         client_workspace = root / "sessions" / ident
                         client_workspace.mkdir(parents=True, exist_ok=False)
-                        child = None
+                        prepared = nullcontext()
                         if initial_trace.enabled(selected, task, arm):
                             child = [selected['target']['python'], *task_args(selected, repo, team, task,
                                      snapshot['files'], startup_journal=startup.paths(root, ident)['adapter'])]
-                        with initial_trace.session(child, env, initial_trace.endpoint(root, ident),
-                                                   min(30, _wall_remaining(deadline))) as record:
+                            prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
+                                                            min(30, _wall_remaining(deadline)))
+                        with prepared as record:
                             prompt = (_prompt(selected, task, guidance) + initial_trace.suffix(record)).encode("utf-8")
                             (root / "prompts").mkdir(exist_ok=True)
                             prompt_path = root / "prompts" / (ident + ".txt")
