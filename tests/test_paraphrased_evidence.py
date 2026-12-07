@@ -354,6 +354,67 @@ def test_source_read_guides_retry_counts_once(task_clients, question, bound, exp
     assert "count_guidance" not in call(reader, "read", path="client.py")
 
 
+@pytest.mark.parametrize("bound,named", [(False, False), (True, False), (False, True)])
+def test_same_setup_miss_guides_binding_on_first_successful_read(task_clients, bound, named):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / "gateway" / "v1", repo, dirs_exist_ok=True)
+    if bound:
+        caller = repo / "handler.py"
+        caller.write_text("from transport import RetryingTransport\n" + caller.read_text().replace(
+            "def handle(request, transport):", "def handle(request, send):\n    transport = RetryingTransport(send)"))
+    question = ("For the same production setup, how many wire attempts occur with RetryingTransport?" if named else
+                "For the same production setup, summarize the maximum inventory request count and per-request timeout.")
+    reader = connection("reader", question)
+    assert reader._followup
+    assert "count_guidance" not in call(reader, "read", path="settings.py")
+    assert not call(reader, "research")["hit"]
+    assert "count_guidance" not in call(reader, "read", batch=[{"path": "absent.py"}])
+    page = call(reader, "read", batch=[{"path": name} for name in ("handler.py", "client.py", "transport.py")])
+    assert ("RetryingTransport(send)" in page["results"][0]["content"]) == bound
+    assert "CONNECT_ATTEMPTS = 2" in page["results"][2]["content"]
+    cue = page["count_guidance"]
+    if named:
+        assert "question or cited caller selects the implementation" in cue
+    else:
+        assert "requested count ends at the caller" in cue and "Omit unbound adapter counts" in cue
+    assert "count_guidance" not in call(reader, "read", path="client.py")
+
+
+@pytest.mark.parametrize("scope,body", [
+    ("Gateway request configuration and retry behavior",
+     "Gateway production requests merge defaults, then environment settings, then overrides; the handler passes "
+     "the resulting timeout and attempt limit to the client. The retry loop makes at most that many requests "
+     "and stops early on any non-503 response."),
+    ("This gateway's production request path",
+     "The handler passes merged settings to fetch; settings precedence is defaults, then environment, then "
+     "explicit overrides. The client issues at most configured attempts and stops on a non-503 response or "
+     "the final attempt. Timeout is passed to each transport request."),
+])
+@pytest.mark.parametrize("include_result", [False, True])
+def test_gateway_publication_cue_and_recorded_handoff(task_clients, scope, body, include_result):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / "gateway/v1", repo, dirs_exist_ok=True)
+    catalog = json.loads((FIXTURES / "task-adapter-catalog.json").read_bytes())
+    questions = {t["id"]: t["question"] for w in catalog["workloads"] if w["id"] == "gateway" for t in w["tasks"]}
+    writer = connection("writer", questions["cold_learning"])
+    page = call(writer, "read", batch=[{"path": p} for p in ("handler.py", "client.py", "settings.py")])
+    assert "End the saved finding" in page["publication_guidance"]
+    assert "numeric limit" in page["publication_guidance"] and "timing with its unit" in page["publication_guidance"]
+    if include_result:
+        body += " With production settings and no overrides, fetch makes up to three inventory GETs, each with a 1500 ms timeout."
+    saved = call(writer, "publish", content=body, applicability=scope, evidence_refs=page["evidence_refs"])
+    assert saved["stored"]
+    result = call(connection("reader", questions["useful_hit"]), "research")
+    if include_result:
+        assert result["status"] == "validated" and result["id"] == saved["id"]
+        assert [s["ref"] for s in result["evidence"]] == ["client.py", "settings.py", "handler.py"]
+    elif not result["hit"]:
+        assert result["reason"] == "no_relevant_trail"
+    else:
+        # A future retrieval improvement may also recover the original publication.
+        assert result["status"] == "validated" and result["id"] == saved["id"]
+
+
 def test_gateway_caller_can_retry_a_caught_transport_error(task_clients):
     repo, connection = task_clients
     shutil.copyfile(FIXTURES / "gateway" / "v1" / "transport.py", repo / "transport.py")

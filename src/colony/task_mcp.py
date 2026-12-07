@@ -370,14 +370,16 @@ class TaskMCP(FastMCP):
         self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
                           and SAME_SETUP.match(prose) is not None)
         independent_reader = ordinary_source and workflow.read_only and not self._followup
-        count_task = independent_reader or (self._may_publish and ordinary_source)
-        self._outer_count = (
+        self._followup_lookup_complete = False
+        count_task = ordinary_source and (workflow.read_only or self._may_publish)
+        outer_count = (
             count_task
             and re.search(r"\b(?:requests?|submissions?|calls?)\b", prose, re.I) is not None
             and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
             and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
                               r"connection|both|each layer)\b", prose, re.I)
         )
+        self._outer_count = outer_count and not self._followup  # Source-first startup routing.
         self._startup_files = None
         self._startup_publish_visible = False
         self._startup_source_route = False
@@ -399,7 +401,7 @@ class TaskMCP(FastMCP):
             self._base_instructions += " " + PUBLICATION_POLICY
 
         count_guidance = None
-        if self._outer_count:
+        if outer_count:
             scope = ("Save and answer at the caller interface only." if self._may_publish
                      else "The requested count ends at the caller's method call.")
             if re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
@@ -419,14 +421,14 @@ class TaskMCP(FastMCP):
                               "At each layer count calls reached before return or an escaping exception. "
                               "Retries exclude the first attempt; an unreached call has zero retries.")
 
-        if count_guidance and not self._outer_count and re.search(r"\b(?:raises?|raised|throws?|thrown)\b", prose, re.I):
+        if count_guidance and not outer_count and re.search(r"\b(?:raises?|raised|throws?|thrown)\b", prose, re.I):
             count_guidance = ("Start with the first adapter call. If it raises and the wrapper has no matching handler, "
                               "stop there: 1 adapter call, zero wrapper retries. Let S be the sends reached inside that "
                               "one call: total wire attempts = S, adapter retries = S - 1. The wrapper ceiling never "
                               "multiplies S on this path. Name the method doing each repeat. "
                               "For a caught error or a return, follow the actual branch.")
 
-        if self._may_publish and count_guidance and not self._outer_count:
+        if self._may_publish and count_guidance and not outer_count:
             count_guidance = "Apply to both the saved finding and final answer: " + count_guidance
 
         # Writers need a unique root to avoid saving a finding from an unrelated adapter.
@@ -449,7 +451,7 @@ class TaskMCP(FastMCP):
             if not any(result["evidence_ref"] for result in results):
                 return response
             with self._publication_lock:
-                if count_guidance:
+                if count_guidance and (not self._followup or self._followup_lookup_complete):
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
                 if self._containment:
@@ -471,8 +473,11 @@ class TaskMCP(FastMCP):
                                 and all(r.get("complete_file") and r.get("evidence_ref") for r in results)
                                 and len({r["path"] for r in results}) == len(results)):
                             batch_refs.update(("batch:" + r["path"], r["evidence_ref"]) for r in results)
-                            return {"publication_guidance": BATCH_PUBLICATION_CUE,
-                                    "evidence_refs": list(batch_refs), **response}
+                            cue = BATCH_PUBLICATION_CUE
+                            response = {"evidence_refs": list(batch_refs), **response}
+                        if outer_count:
+                            cue += (" End the saved finding with one sentence naming the demonstrated setup, "
+                                    "counted operation, numeric limit and any requested timing with its unit and scope.")
                         return {"publication_guidance": cue, **response}
             return response
 
@@ -783,6 +788,10 @@ class TaskMCP(FastMCP):
         before = (self._publication_ready, self._publication_attempted)
         try:
             result = await super().call_tool(name, arguments)
+            if name == "research" and self._followup:
+                # Surface the cue only if the reader subsequently needs source evidence.
+                with self._publication_lock:
+                    self._followup_lookup_complete = True
         except ToolError:
             # FastMCP/Pydantic errors can echo arbitrary rejected input.
             if name == "read":
