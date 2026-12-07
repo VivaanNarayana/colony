@@ -165,6 +165,7 @@ def main():
     parser.add_argument('--context-budget', type=int)
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
+    parser.add_argument('--prepare-initial-trace', action='store_true')
     args = parser.parse_args()
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
@@ -176,7 +177,15 @@ def main():
                            read_only=args.read_only, context_budget=budget,
                            startup_journal=args.startup_journal)
     try:
-        server.run(transport='stdio')
+        if args.prepare_initial_trace:
+            async def serve():
+                prepare = getattr(server, 'prepare_initial_caller_trace', None)
+                record = await prepare() if prepare else None
+                print(json.dumps(record, separators=(',', ':')), flush=True)
+                await server.run_stdio_async()
+            asyncio.run(serve())
+        else:
+            server.run(transport='stdio')
     finally:
         server.evidence.close()
 

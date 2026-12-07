@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import initial_trace
 from .adapters import research_call, research_units
 from .protocol import validate_evidence_policy
 from .redaction import redacted_source_lines
@@ -255,8 +256,9 @@ def evaluate_mechanisms(root, manifest, rows):
             continue
         research_attempts, unresolved_calls = {}, set()
         turn = 0
-        for line_number, line in enumerate(path.read_text(encoding='utf-8').splitlines()):
-            event = json.loads(line)
+        lines = path.read_text(encoding='utf-8').splitlines()
+        events = [*initial_trace.events(row.get('initial_caller_trace')), *map(json.loads, lines)]
+        for line_number, event in enumerate(events):
             item = event.get('item', {})
             event_type = event.get('type')
             if event_type == 'turn.started':

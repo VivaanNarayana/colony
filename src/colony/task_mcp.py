@@ -381,6 +381,7 @@ class TaskMCP(FastMCP):
         )
         self._outer_count = outer_count and not self._followup  # Source-first startup routing.
         self._startup_files = None
+        self._prepared_startup = None
         self._startup_publish_visible = False
         self._startup_source_route = False
         if startup_files is not None:
@@ -741,7 +742,38 @@ class TaskMCP(FastMCP):
         lead = READ_ROUTING if self._wants_saved_finding else SOURCE_ROUTING
         return lead + lookup + " " + self._base_instructions
 
+    async def prepare_initial_caller_trace(self):
+        """Deliver one ordinary caller trace to an initializing host on this session."""
+        startup = self._startup_files
+        if (startup is None or startup.decided or not self._startup_source_route
+                or not self._may_publish or not self._caller_read or not self._outer_count
+                or not startup.caller_root):
+            return None
+        self._availability_enabled = self._empty_memory_routing
+        await self._refresh_availability()
+        if self._availability_state != "empty":
+            return None
+        preview = await self._prepare_startup_instructions("")
+        if not preview:
+            return None
+        prefix, route, _ = preview.partition("First trace_read(")
+        self._prepared_startup = preview
+        if not route or startup.receipt["remaining_units"] < 1:
+            return None
+        arguments = {"paths": [startup.caller_root]}
+        blocks = await self.call_tool("trace_read", arguments)
+        self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
+                                  "Publish from supported lines before final. " + self._base_instructions)
+        return {"arguments": arguments, "result": {"content": [
+            block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
+
     async def _initialization_instructions(self, fallback):
+        if self._prepared_startup is not None:
+            preview, self._prepared_startup = self._prepared_startup, None
+            return preview
+        return await self._prepare_startup_instructions(fallback)
+
+    async def _prepare_startup_instructions(self, fallback):
         startup = self._startup_files
         if startup.decided:
             return fallback

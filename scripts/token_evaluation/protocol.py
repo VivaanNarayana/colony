@@ -165,6 +165,9 @@ def _validate_manifest(manifest):
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
+        if "initial_caller_trace" in target:
+            require(target["initial_caller_trace"] is True and target.get("startup_file_list") is True,
+                    "Host caller trace requires startup file lists")
         if "startup_file_list" in target:
             require(target["startup_file_list"] is True and target.get("adapter") == "task",
                     "Startup file list requires the selected task adapter")

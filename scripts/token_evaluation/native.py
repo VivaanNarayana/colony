@@ -12,7 +12,7 @@ from pathlib import Path
 
 from colony.onboard_io import private_directory, write_new
 
-from . import runtime, startup
+from . import initial_trace, runtime, startup
 from .adapters import task_args, task_mode
 from .host_discovery import required_host_features, validate_host_discovery
 from .output import ANSWER_SCHEMA, instruction, uses_host_schema
@@ -243,6 +243,8 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
             startup_paths = startup.paths(root, identity) if startup.enabled(protocol, arm) else {}
             child = [protocol['target']['python'], *task_args(protocol, repo, team, task, source_files,
                      startup_journal=startup_paths.get('adapter'))]
+            if client_workspace and initial_trace.enabled(protocol, task, arm):
+                child = initial_trace.command(protocol['target']['python'], initial_trace.endpoint(root, identity))
             settings['mcp_servers.colony.args'] = [
                 '-I', str(observer_path()), '--output', str(trace_path(root, identity)),
                 *(['--startup-output', str(startup_paths['wire'])] if startup_paths else []),
@@ -395,42 +397,52 @@ def execute_live(run_dir, authorization, auth_home):
                         # The generated guidance is charged exactly once in the prompt.
                         client_workspace = root / "sessions" / ident
                         client_workspace.mkdir(parents=True, exist_ok=False)
-                        prompt = _prompt(selected, task, guidance).encode("utf-8")
-                        (root / "prompts").mkdir(exist_ok=True)
-                        prompt_path = root / "prompts" / (ident + ".txt")
-                        with prompt_path.open("xb") as stream:
-                            stream.write(prompt)
-                        args = _client_args(protocol, repo, team, task, root, arm, env, snapshot["files"],
-                                            client_workspace=client_workspace)
-                        invocation = {"id": ident, "arm": arm, "workload": workload["id"], "task": task["id"],
-                                      "args": args, "prompt_sha256": _sha(prompt_path), "native_evidence": True,
-                                      "guidance_sha256": hashlib.sha256(guidance.encode("utf-8")).hexdigest(),
-                                      "protocol_sha256": run["protocol_sha256"], "frozenclient_executable_sha256": protocol["client"]["sha256"],
-                                      "configuration": config, "client_workspace": str(client_workspace)}
-                        _save(control / (ident + "-invocation.json"), invocation)
-                        log = root / "logs" / (ident + ".events.jsonl")
-                        start = time.monotonic()
-                        state = "completed"
-                        with log.open("xb") as stdout, (control / (ident + ".stderr.log")).open("xb") as stderr:
-                            _wall_remaining(deadline)
-                            process = subprocess.Popen(args, cwd=client_workspace, env=env, stdin=subprocess.PIPE,
-                                                       stdout=stdout, stderr=stderr, start_new_session=os.name != "nt",
-                                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                            try:
-                                timeout = min(limits["session_seconds"], _wall_remaining(deadline))
-                                process.communicate(prompt, timeout=timeout)
-                            except subprocess.TimeoutExpired:
-                                state = "timeout"
-                                runtime._stop(process)
-                            except BaseException:
-                                runtime._stop(process)
-                                raise
+                        child = None
+                        if initial_trace.enabled(selected, task, arm):
+                            child = [selected['target']['python'], *task_args(selected, repo, team, task,
+                                     snapshot['files'], startup_journal=startup.paths(root, ident)['adapter'])]
+                        with initial_trace.session(child, env, initial_trace.endpoint(root, ident),
+                                                   min(30, _wall_remaining(deadline))) as record:
+                            prompt = (_prompt(selected, task, guidance) + initial_trace.suffix(record)).encode("utf-8")
+                            (root / "prompts").mkdir(exist_ok=True)
+                            prompt_path = root / "prompts" / (ident + ".txt")
+                            with prompt_path.open("xb") as stream:
+                                stream.write(prompt)
+                            args = _client_args(protocol, repo, team, task, root, arm, env, snapshot["files"],
+                                                client_workspace=client_workspace)
+                            invocation = {"id": ident, "arm": arm, "workload": workload["id"], "task": task["id"],
+                                          "args": args, "prompt_sha256": _sha(prompt_path), "native_evidence": True,
+                                          "guidance_sha256": hashlib.sha256(guidance.encode("utf-8")).hexdigest(),
+                                          "protocol_sha256": run["protocol_sha256"], "frozenclient_executable_sha256": protocol["client"]["sha256"],
+                                          "configuration": config, "client_workspace": str(client_workspace)}
+                            if record is not None:
+                                invocation["initial_caller_trace"] = record
+                            _save(control / (ident + "-invocation.json"), invocation)
+                            log = root / "logs" / (ident + ".events.jsonl")
+                            start = time.monotonic()
+                            state = "completed"
+                            with log.open("xb") as stdout, (control / (ident + ".stderr.log")).open("xb") as stderr:
+                                _wall_remaining(deadline)
+                                process = subprocess.Popen(args, cwd=client_workspace, env=env, stdin=subprocess.PIPE,
+                                                           stdout=stdout, stderr=stderr, start_new_session=os.name != "nt",
+                                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                try:
+                                    timeout = min(limits["session_seconds"], _wall_remaining(deadline))
+                                    process.communicate(prompt, timeout=timeout)
+                                except subprocess.TimeoutExpired:
+                                    state = "timeout"
+                                    runtime._stop(process)
+                                except BaseException:
+                                    runtime._stop(process)
+                                    raise
                         if process.returncode and state == "completed":
                             state = "failed"
                         answer = extract_answer(log, protocol["output"]["answer_policy"])
                         row = {**{k: invocation[k] for k in ("id", "arm", "workload", "task")}, "state": state,
                                "seconds": time.monotonic() - start, "events": log.name,
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
+                        if record is not None:
+                            row['initial_caller_trace_sha256'] = digest(record)
                         if arm != 'no_colony' and task_mode(selected):
                             row['publication_trace_sha256'] = trace_hash(trace_path(root, ident))
                         if startup.enabled(protocol, arm):

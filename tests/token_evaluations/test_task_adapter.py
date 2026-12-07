@@ -2154,3 +2154,73 @@ def test_real_stdio_preflight_discovery_and_readonly_direct_roles(bench_team, mo
     assert not result['roles']['learn_direct']['tools_changed_received']
     assert 'publish' not in result['roles']['learn_direct']['tools_after_read']
     assert 'publish' not in result['roles']['reuse_research']['tools_after_read']
+
+
+@pytest.mark.parametrize('allowance,change', [(6, False), (2, False), (6, True)])
+def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowance, change):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.client import Client
+    from scripts.token_evaluation import initial_trace
+
+    homes, repo = bench_team
+    params, _ = observed_source_server(bench_team, tmp_path, 'gateway', 'cold_learning')
+    split = params.args.index('--') + 1
+    child = params.args[split:] + ['--startup-journal', str(tmp_path / 'test.startup.adapter.jsonl')]
+    child[child.index('--max-calls') + 1] = str(allowance)
+    path = tmp_path / 'attach'
+    params.args[split:] = initial_trace.command(sys.executable, path)
+
+    async def exercise(record):
+        assert record['arguments'] == {'paths': ['handler.py']}
+        source, budget = [json.loads(b['text']) for b in record['result']['content']]
+        assert budget['research_budget']['remaining'] == max(0, allowance - 4)
+        assert source['observed_trace_paths'][0] == 'handler.py'
+        assert len(source['observed_trace_paths']) == min(3, allowance - 1)
+        refs = [page['evidence_ref'] for page in source['results'] if page.get('evidence_ref')]
+        assert len(refs) == len(source['observed_trace_paths'])
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            init = await session.initialize()
+            assert 'Caller trace supplied in task data' in init.instructions
+            assert 'First trace_read' not in init.instructions
+            if change:
+                (repo / 'handler.py').write_text('# replacement\n', encoding='utf-8')
+            saved = await session.call_tool('publish', {
+                'content': 'The handler passes the resolved request settings to fetch.',
+                'applicability': 'Gateway request configuration', 'evidence_refs': refs})
+            outcome = json.loads(saved.content[0].text)
+            if change:
+                assert not outcome.get('stored')
+            elif allowance == 6:
+                assert outcome['stored']
+                question = child[child.index('--question') + 1]
+                assert Client(homes['b']).ask(question, 'bench')['id'] == outcome['id']
+        journal = tmp_path / 'test.startup.adapter.jsonl'
+        assert [json.loads(line)['event'] for line in journal.read_bytes().splitlines()] == ['charge', 'initialize']
+
+    with initial_trace.session(child, params.env, path) as record:
+        asyncio.run(exercise(record))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])
+def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, route):
+    homes, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, 'worker', 'cold_learning',
+                                          populated=route == 'populated')
+    paths = list(files)
+    if route == 'ambiguous':
+        paths.append('handler.py')
+        (repo / 'handler.py').write_bytes(b'')
+    if route == 'denied':
+        (repo / paths[0]).unlink()
+    server = create_server(homes['b' if route == 'reader' else 'a'], repo,
+                           params.args[params.args.index('--question') + 1], paths, 6,
+                           direct_path='policy.py' if route == 'direct' else None,
+                           read_only=route == 'reader', startup_journal=tmp_path / 'journal')
+    try:
+        assert asyncio.run(server.prepare_initial_caller_trace()) is None
+        assert not (tmp_path / 'journal').exists()
+    finally:
+        server.evidence.close()

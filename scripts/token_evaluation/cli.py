@@ -79,6 +79,8 @@ def template(args):
     target['adapter'] = args.adapter
     if getattr(args, 'startup_file_list', False):
         target['startup_file_list'] = True
+    if getattr(args, 'initial_caller_trace', False):
+        target['initial_caller_trace'] = True
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
         if any(main_flags) or getattr(args, 'main_startup_file_list', False):
@@ -93,6 +95,8 @@ def template(args):
         main_target['adapter'] = args.main_adapter
         if getattr(args, 'main_startup_file_list', False):
             main_target['startup_file_list'] = True
+        if getattr(args, 'initial_caller_trace', False):
+            main_target['initial_caller_trace'] = True
     executable = str(Path(args.client).resolve(strict=True))
     version = subprocess.run([executable, "--version"], capture_output=True, text=True,
                              check=True, timeout=15).stdout.strip()
@@ -203,6 +207,8 @@ def parser():
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))
     command.add_argument('--startup-file-list', action='store_true',
                          help='Enable charged startup filenames only on the candidate task adapter')
+    command.add_argument('--initial-caller-trace', action='store_true',
+                         help='Offer supported task adapters a host-delivered first caller trace.')
     command.add_argument('--main-startup-file-list', action='store_true',
                          help='Enable charged startup filenames on the main task adapter')
     command.add_argument('--host-discovery', help='Retained native-client tool-refresh trace; required by task-mode launch preflight')
