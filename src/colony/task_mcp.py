@@ -21,7 +21,7 @@ from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidenceReference
 from colony.models import ContextBudget
-from colony.recall import followup_caller, suggested_path
+from colony.recall import SAME_SETUP, followup_caller, suggested_path
 from colony.task_reads import ReadAccess
 from colony.task_startup import StartupFiles, StartupWriter, load_file_manifest
 from colony.workflow import Workflow
@@ -363,8 +363,7 @@ class TaskMCP(FastMCP):
         if scalar_default and not remember:
             self._may_publish = False
         self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
-                          and re.match(r"(?:(?:for|with|given|using|under|in) the same|as before|"
-                                       r"as previously discussed)\b", prose, re.I) is not None)
+                          and SAME_SETUP.match(prose) is not None)
         independent_reader = ordinary_source and workflow.read_only and not self._followup
         count_task = independent_reader or (self._may_publish and ordinary_source)
         self._outer_count = (
@@ -396,9 +395,16 @@ class TaskMCP(FastMCP):
 
         count_guidance = None
         if self._outer_count:
-            count_guidance = ("The requested count ends at the caller's method call. Cite the "
-                              "configuration, caller and loop, then finish. Omit internal counts, "
-                              "hypothetical multipliers and adapter examples from this answer.")
+            scope = ("Save and answer at the caller interface only." if self._may_publish
+                     else "The requested count ends at the caller's method call.")
+            if re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
+                detail = ("Cite config, wiring and loop. Omit unbound adapter counts. State where the timeout applies. "
+                          "Claim a total deadline only if the traced code enforces it.")
+            elif self._may_publish:
+                detail = "Cite configuration, wiring and loop. Omit injected adapter internals from the finding and answer."
+            else:
+                detail = "Cite the configuration, caller and loop. Omit internal counts, hypothetical multipliers and adapter examples."
+            count_guidance = scope + " " + detail
         elif count_task and re.search(
             r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
             r"|\b(?:how many|maximum|at most)\s+(?:[\w-]+\s+){0,2}(?:requests|calls|sends)\b", prose, re.I,
@@ -415,12 +421,8 @@ class TaskMCP(FastMCP):
                               "multiplies S on this path. Name the method doing each repeat. "
                               "For a caught error or a return, follow the actual branch.")
 
-        if self._may_publish and count_guidance:
-            if self._outer_count:
-                count_guidance = ("Save and answer at the caller interface only: cite configuration, wiring and loop. "
-                                  "Omit injected adapter internals from both the finding and final answer.")
-            else:
-                count_guidance = "Apply to both the saved finding and final answer: " + count_guidance
+        if self._may_publish and count_guidance and not self._outer_count:
+            count_guidance = "Apply to both the saved finding and final answer: " + count_guidance
 
         # Writers need a unique root to avoid saving a finding from an unrelated adapter.
         writer_trace = self._may_publish and self._outer_count and self._startup_files and self._startup_files.caller_root

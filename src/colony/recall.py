@@ -1,12 +1,16 @@
 """Bounded source selection for saved findings and read-only follow-ups."""
 
 import ast
+import re
 
 from pydantic_core import to_json
 
 RECALL_PREFERENCE = "colony-recall-dependency"
 CALLER_PREFERENCE = "colony-followup-caller"
 MAX_RECALL_BYTES = 512
+SAME_SETUP = re.compile(
+    r"(?:(?:for|with|given|using|under|in) the same|as before|as previously discussed)\b", re.I,
+)
 
 
 def _called_import_paths(span):

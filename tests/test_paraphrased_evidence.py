@@ -134,6 +134,113 @@ def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, 
     assert not recall("useful_hit")["hit"]
 
 
+@pytest.mark.parametrize("scope,finding", [
+    ("This gateway's handler, settings, and client request/retry behavior.",
+     "A handler builds settings from the request's environment and overrides, then passes the configured "
+     "timeout and attempts to fetch. Settings merge defaults, environment values, then overrides, so "
+     "later mappings take precedence. The client issues up to `attempts` GETs; it returns early for any "
+     "non-503 response, and returns after the final attempt even when it is 503. With production and no "
+     "overrides, that is three requests, each using the production timeout of 1500 ms."),
+    ("Gateway request behavior at handler.py caller interface",
+     "At the handler interface, settings are merged in precedence order defaults, environment, then "
+     "explicit overrides; the handler passes resolved timeout and attempts into fetch. Fetch issues one "
+     "GET per loop iteration and stops early unless status is 503, with the final iteration always "
+     "terminating. With production and no overrides, defaults give 3 attempts and production sets "
+     "timeout_ms to 1500, so persistent 503 yields 3 requests, each using 1500 ms."),
+    ("Gateway request handling and 503 retry behavior",
+     "The production request handler builds config from defaults, then environment values, then caller "
+     "overrides, so later maps take precedence. It calls fetch with timeout_ms and attempts. fetch "
+     "issues at most attempts GETs, retrying only 503 and returning on a non-503 or the final attempt. "
+     "With production and no overrides, this means three GET requests, each timeout_ms=1500."),
+], ids=["campaign", "previous-pilot", "pilot"])
+def test_recorded_gateway_conclusions_recover_current_evidence(task_clients, scope, finding):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / "gateway" / "v1", repo, dirs_exist_ok=True)
+    catalog = json.loads((FIXTURES / "task-adapter-catalog.json").read_bytes())
+    tasks = next(w["tasks"] for w in catalog["workloads"] if w["id"] == "gateway")
+    questions = {t["id"]: t["question"] for t in tasks}
+    writer = connection("writer", questions["cold_learning"])
+    paths = ["handler.py", "client.py", "settings.py"]
+    pages = call(writer, "read", batch=[{"path": p} for p in paths])["results"]
+    receipt = call(writer, "publish", applicability=scope, content=finding,
+                   evidence_refs=[page["evidence_ref"] for page in pages])
+    assert receipt["stored"]
+
+    def lookup(question, namespace="team"):
+        return call(connection("reader", question, namespace), "research")
+
+    result = lookup(questions["useful_hit"])
+    assert (result["id"], result["status"], result["match_kind"]) == (receipt["id"], "validated", "evidence")
+    assert [span["ref"] for span in result["evidence"]] == ["client.py", "settings.py", "handler.py"]
+    for span in result["evidence"]:
+        assert span["complete_file"] and span["text"].splitlines() == (repo / span["ref"]).read_text().splitlines()
+        assert len(span["text"].encode("utf8")) <= MAX_RECALL_BYTES
+    assert "If these lines cover the question, answer now" in result["provenance"]
+    assert finding not in json.dumps(result) and "suggested_read" not in result
+    assert not lookup(questions["useful_hit"], "other-team")["hit"]
+    assert not lookup("For the same production setup, how long is the end-to-end deadline, including backoff?")["hit"]
+    partial = lookup("For the same production setup, summarize the maximum inventory request count "
+                     "and the database lock timeout.")
+    if partial["hit"]:
+        assert partial["match_kind"] == "evidence" and "specific missing fact" in partial["provenance"]
+        assert all("database" not in span["text"].lower() for span in partial["evidence"])
+    (repo / "client.py").write_text("# revised implementation\n")
+    assert not lookup(questions["useful_hit"])["hit"]
+
+
+@pytest.mark.parametrize("followup,question,full_score,second_pass", [
+    (True, "For the same production setup, what is the request limit?", -3, True),
+    (True, "For the same production setup, what is the request limit?", 1, False),
+    (True, "What is the production request limit?", -3, False),
+    (False, "For the same production setup, what is the request limit?", -3, False),
+])
+def test_conclusion_reranking_is_bounded(monkeypatch, followup, question, full_score, second_pass):
+    from colony import store
+
+    monkeypatch.setattr(store, "CANDIDATES", 3)
+    findings = ["Rule. First conclusion.", "Rule. Second conclusion.", "More. First conclusion.", "Rule. Extra."]
+    reader = SimpleNamespace(read_content=findings.__getitem__)
+    candidates = [([{"id": i, "question": question, "content_ref": i, "distance": 0.1}],
+                   "production request limit") for i in range(len(findings))]
+    calls = []
+
+    def rank(query, texts):
+        calls.append(list(texts))
+        return [full_score] * len(texts) if len(calls) == 1 else [-2, -3]
+
+    monkeypatch.setattr(store, "rank", rank)
+    chosen = store.Store._paraphrased_evidence(reader, question, candidates, [0] * 4, [1] * 4,
+                                                None, None, followup_caller=followup)
+    assert len(calls[0]) == 3
+    assert calls[1:] == ([["First conclusion.", "Second conclusion."]] if second_pass else [])
+    expected = [0, 2] if second_pass else ([0, 1, 2] if full_score >= -2 else [])
+    assert [linked[0]["id"] for linked, _ in chosen] == expected
+
+
+@pytest.mark.parametrize("enforced", [False, True], ids=["per-call", "overall-deadline"])
+def test_count_and_timeout_guidance_requires_enforcement(task_clients, enforced):
+    repo, connection = task_clients
+    shutil.copytree(FIXTURES / "gateway" / "v2", repo, dirs_exist_ok=True)
+    if enforced:
+        (repo / "handler.py").write_text(
+            "import asyncio\n\nasync def handle(transport, deadline):\n"
+            "    async with asyncio.timeout(deadline):\n"
+            "        for _ in range(3):\n            await transport.get(timeout_ms=2200)\n"
+        )
+        handler = runpy.run_path(str(repo / "handler.py"))["handle"]
+
+        async def pending(**kwargs):
+            await asyncio.Event().wait()
+
+        with pytest.raises(TimeoutError):
+            asyncio.run(handler(SimpleNamespace(get=pending), 0))
+    reader = connection("reader", "Trace the current maximum request count and effective timeout.")
+    result = call(reader, "read", batch=[{"path": p} for p in ("handler.py", "settings.py", "client.py")])
+    assert "State where the timeout applies" in result["count_guidance"]
+    assert "total deadline only if the traced code enforces it" in result["count_guidance"]
+    assert ("asyncio.timeout(deadline)" in result["results"][0]["content"]) == enforced
+
+
 def test_handoff_on_go_image_cache(task_clients):
     repo, connection = task_clients
     path = "thumbnail.go"

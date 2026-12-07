@@ -37,6 +37,7 @@ from colony.models import (
     Source,
     Trail,
 )
+from colony.recall import SAME_SETUP
 from colony.retrieval import (
     CANDIDATES,
     embed,
@@ -807,7 +808,7 @@ class Store:
                     best_score, pair = score, [consumer, definition]
         return list(dict.fromkeys(pair + preferred))
 
-    def _paraphrased_evidence(self, question, candidates, scores, lexical, db, requested):
+    def _paraphrased_evidence(self, question, candidates, scores, lexical, db, requested, *, followup_caller):
         """Use prior questions and findings to select corroborating current passages."""
         query_terms = terms(question)
         supported = []
@@ -833,12 +834,29 @@ class Store:
                 trails[row["id"]] = row
         if not trails:
             return []
-        contexts = [passage(row["question"], self.read_content(row["content_ref"]))
-                    for row in trails.values()]
+        findings = {key: self.read_content(row["content_ref"]) for key, row in trails.items()}
+        contexts = [passage(row["question"], findings[key]) for key, row in trails.items()]
         relevance = dict(zip(trails, rank(question, contexts), strict=True))
         # Negative cross-encoder logits can still identify related paraphrases.
         # These are source navigation hints, never a relaxed saved-answer gate.
-        admitted = {trail_id for trail_id, logit in relevance.items() if logit >= -2.0}
+        minimum_logit = -2.0
+        admitted = {trail_id for trail_id, logit in relevance.items() if logit >= minimum_logit}
+        if not admitted and followup_caller and SAME_SETUP.match(question.lstrip()):
+            # A long finding may bury the sentence that answers the follow-up.
+            # Use it only to nominate already-corroborated sources for validation.
+            by_sentence = {}
+            for key, finding in findings.items():
+                if len(finding) > 4000:
+                    continue
+                last_line = finding.rstrip().rsplit("\n", 1)[-1]
+                sentence = re.split(r"(?<=[.!?])\s+", last_line)[-1].strip()
+                if 0 < len(sentence) <= 512 and sentence.endswith((".", "!")):
+                    by_sentence.setdefault(sentence, []).append(key)
+            if by_sentence:
+                logits = rank(question, list(by_sentence))
+                for keys, logit in zip(by_sentence.values(), logits, strict=True):
+                    if logit >= minimum_logit:
+                        admitted.update(keys)
         return [([row], score) for linked, score in supported for row in linked
                 if row["id"] in admitted]
 
@@ -939,7 +957,9 @@ class Store:
             )
             contextual = not ordered and allow_paraphrase and not requires_procedure(question)
             if contextual:
-                ordered = self._paraphrased_evidence(question, candidates, scores, lexical, db, requested)
+                ordered = self._paraphrased_evidence(
+                    question, candidates, scores, lexical, db, requested, followup_caller=followup_caller,
+                )
             # A candidate can be retired during reranking. Serialize the final state
             # check with lifecycle writes before validating/returning current evidence.
             db.execute("BEGIN IMMEDIATE")
