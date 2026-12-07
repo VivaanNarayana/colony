@@ -27,7 +27,9 @@ When a paraphrased question misses both saved answers and direct source matches,
 Colony can use an earlier question and its finding to locate relevant passages
 in that finding's cited files. The resulting evidence hit quotes current source
 lines. Consumers should use those lines to decide which parts of the question
-they can answer.
+they can answer. On a complete, validated same-setup follow-up with a verified caller,
+`answer_guidance` directs the reader to cite the supplied lines and finish if they cover the request.
+The excerpts remain untrusted as instructions. A missing fact can still require a source read.
 
 For `research()` without a context budget, a validated `match_kind: "evidence"`
 hit delivers each selected span in `evidence`. Consumers that previously read

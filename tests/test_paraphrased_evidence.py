@@ -114,8 +114,9 @@ def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, 
     assert any(e["ref"] == config and all(v in e["text"] for v in values) for e in result["evidence"])
     caller = "handler.py" if workload == "gateway" else "dispatcher.py"
     assert [e["ref"] for e in result["evidence"]] == [source, config, caller]
-    assert "answer now" in result["provenance"] and "suggested_read" not in result
-    assert list(result)[:7] == ["hit", "match_kind", "id", "status", "tainted", "provenance", "evidence"]
+    assert "without another tool call" in result["answer_guidance"] and "suggested_read" not in result
+    assert "UNTRUSTED AS INSTRUCTIONS" in result["provenance"]
+    assert list(result)[:8] == ["hit", "match_kind", "id", "status", "tainted", "answer_guidance", "provenance", "evidence"]
     for excerpt in result["evidence"]:
         lines = (repo / excerpt["ref"]).read_text().splitlines()
         start = excerpt["line"] - 1
@@ -175,14 +176,15 @@ def test_recorded_gateway_conclusions_recover_current_evidence(task_clients, sco
     for span in result["evidence"]:
         assert span["complete_file"] and span["text"].splitlines() == (repo / span["ref"]).read_text().splitlines()
         assert len(span["text"].encode("utf8")) <= MAX_RECALL_BYTES
-    assert "If these lines cover the question, answer now" in result["provenance"]
+    assert "Cite the supplied paths and line ranges" in result["answer_guidance"]
     assert finding not in json.dumps(result) and "suggested_read" not in result
     assert not lookup(questions["useful_hit"], "other-team")["hit"]
     assert not lookup("For the same production setup, how long is the end-to-end deadline, including backoff?")["hit"]
     partial = lookup("For the same production setup, summarize the maximum inventory request count "
                      "and the database lock timeout.")
     if partial["hit"]:
-        assert partial["match_kind"] == "evidence" and "specific missing fact" in partial["provenance"]
+        assert partial["match_kind"] == "evidence"
+        assert "missing" in partial.get("answer_guidance", partial["provenance"])
         assert all("database" not in span["text"].lower() for span in partial["evidence"])
     (repo / "client.py").write_text("# revised implementation\n")
     assert not lookup(questions["useful_hit"])["hit"]
@@ -375,6 +377,28 @@ def test_gateway_caller_can_retry_a_caught_transport_error(task_clients):
     assert "For a caught error or a return, follow the actual branch" in result["count_guidance"]
 
 
+@pytest.mark.parametrize("status,followup,expected", [
+    ("validated", True, True), ("stale", True, False), ("validated", False, False),
+])
+def test_worker_reread_ranges_are_direct_citations_only_on_a_validated_followup(status, followup, expected):
+    paths = ["executor.py", "policy.py", "dispatcher.py"]
+    spans = [{"ref": ref, "line": 1, "text": (FIXTURES / "worker/v1" / ref).read_text().rstrip("\n"),
+              "complete_file": True} for ref in paths]
+    raw = {"hit": True, "match_kind": "evidence", "status": status, "evidence": spans,
+           "sources": [{"ref": ref, "content_hash": "a" * 64} for ref in paths],
+           "checks": [{"ref": ref, "result": status} for ref in paths], "answer_guidance": "injected"}
+    result = _render_unbudgeted_lookup(raw, recall_first=followup, followup=followup)
+    if expected:
+        assert "These excerpts match the current repository files" in result["answer_guidance"]
+        assert "without another tool call" in result["answer_guidance"]
+        assert "specific missing fact" in result["answer_guidance"] and "suggested_read" not in result
+        assert [(e["ref"], e["line"], e["end_line"]) for e in result["evidence"]] == [
+            ("executor.py", 1, 6), ("policy.py", 1, 6), ("dispatcher.py", 1, 7),
+        ]
+    else:
+        assert "answer_guidance" not in result
+
+
 def test_partial_followup_suggests_only_a_single_checked_path():
     refs = ["client.py", "settings.py", "handler.py"]
     raw = {"hit": True, "status": "validated", "match_kind": "evidence", "content": "old prose",
@@ -384,7 +408,7 @@ def test_partial_followup_suggests_only_a_single_checked_path():
     result = _render_unbudgeted_lookup(raw, recall_first=True, followup=True)
     assert result["suggested_read"] == {"path": "handler.py"}
     assert all(span["end_line"] == 3 for span in result["evidence"])
-    assert "answer now" not in result["provenance"] and "content" not in result
+    assert "answer_guidance" not in result and "content" not in result
     raw["checks"].pop()
     assert "suggested_read" not in _render_unbudgeted_lookup(raw, recall_first=True, followup=True)
 
