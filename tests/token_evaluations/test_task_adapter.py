@@ -921,7 +921,8 @@ def test_readonly_research_after_a_miss_and_later_peer_save(bench_team, tmp_path
             assert paths == sorted(files)
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             result = json.loads(batch.content[0].text)
-            assert set(result) == {'results'}
+            assert set(result) == {'results', 'count_guidance'}
+            assert 'Omit unbound adapter counts' in result['count_guidance']
             assert [p['path'] for p in result['results']] == paths
             assert all(p['evidence_ref'] and p['complete_file'] for p in result['results'])
             assert json.loads(batch.content[-1].text)['research_budget']['remaining'] == 0
