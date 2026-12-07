@@ -59,8 +59,8 @@ EMPTY_PUBLICATION_CUE = (
 
 
 BATCH_PUBLICATION_CUE = (
-    'Save the demonstrated rule and derived counts before final: '
-    'publish(content=rule, applicability=scope, evidence_refs=["batch:<exact path>", ...]).'
+    'Save demonstrated rule and derived counts: '
+    'publish(content=rule, applicability=scope, evidence_refs=selected). Copy supporting evidence_refs.'
 )
 
 
@@ -360,7 +360,8 @@ class TaskMCP(FastMCP):
             rf"what (?:is the default (?:[\w-]+ )?{scalar}|{scalar} applies by default)"
             r"(?: before (?:[\w-]+ ){0,6}overrides)?[?.!]?", prose, re.I,
         )
-        if scalar_default and not remember:
+        self._scalar_default = ordinary_source and bool(scalar_default) and not remember
+        if self._scalar_default:
             self._may_publish = False
         self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
                           and SAME_SETUP.match(prose) is not None)
@@ -463,7 +464,8 @@ class TaskMCP(FastMCP):
                                 and all(r.get("complete_file") and r.get("evidence_ref") for r in results)
                                 and len({r["path"] for r in results}) == len(results)):
                             batch_refs.update(("batch:" + r["path"], r["evidence_ref"]) for r in results)
-                            cue = BATCH_PUBLICATION_CUE
+                            return {"publication_guidance": BATCH_PUBLICATION_CUE,
+                                    "evidence_refs": list(batch_refs), **response}
                         return {"publication_guidance": cue, **response}
             return response
 
@@ -613,8 +615,9 @@ class TaskMCP(FastMCP):
         def publish(content: str, applicability: str, evidence_refs: list[str],
                     kind: Literal["behavior", "value"] = "behavior") -> dict:
             """Before final, save one new reusable finding.
-            Example: publish(content=finding, applicability=scope, evidence_refs=[read_result.evidence_ref]).
-            After one complete batch, "batch:<path>" selects its exact returned reference.
+            For a complete first batch, copy its supporting evidence_refs entries into this call.
+            Example: publish(content=finding, applicability=scope, evidence_refs=batch_result.evidence_refs).
+            For other reads use the supporting pages' exact evidence_ref values.
             Use actual refs covering each claim. Original question is bound.
             Applicability + newline + content: at most 4,000 characters. Use kind="value" only
             on an explicit remember request. Never reframe a value as behavior. Exclude secrets,
@@ -737,7 +740,7 @@ class TaskMCP(FastMCP):
         preview = startup.instructions(
             self.evidence,
             eligible=self._startup_source_route and not self._recall_first and eligible,
-            populated=populated, outer_count=self._outer_count,
+            populated=populated, outer_count=self._outer_count, scalar_default=self._scalar_default,
             caller_question=self.question if self._caller_read else None,
             may_publish=self._may_publish,
         )

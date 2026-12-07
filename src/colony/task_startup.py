@@ -155,7 +155,22 @@ class StartupFiles:
         argument = json.dumps(roots, separators=(",", ":")) if roots else "[outermost caller]"
         return f"First trace_read(paths={argument}). Follow its imports. Cite wiring; stop at the requested layer."
 
-    def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False, caller_question=None):
+    def _default_guidance(self, remaining):
+        definitions = [p for p in self.paths if re.search(
+            r"(?:^|[._-])(?:config(?:uration)?|defaults?|settings|policy|policies)(?:$|[._-])",
+            Path(p).stem, re.I,
+        )]
+        if remaining < 1:
+            return "No source-read units remain."
+        if len(definitions) == 1:
+            return f"First read(path={json.dumps(definitions[0])}). Cite the default at its definition."
+        if definitions and len(definitions) <= remaining:
+            entries = json.dumps([{"path": p} for p in definitions], separators=(",", ":"))
+            return f"First read(batch={entries}). Cite the default at its definition."
+        return "Find the default definition. Read its matching path if needed."
+
+    def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False,
+                     caller_question=None, scalar_default=False):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -187,7 +202,13 @@ class StartupFiles:
                             "Escapes stop retries. Tries=1+retries.")
 
             def preview(remaining):
-                return f"Task paths: {paths_json} End files. {remaining} left. {guidance}"
+                prefix = f"Task paths: {paths_json} End files. {remaining} left. "
+                if scalar_default:
+                    hint = self._default_guidance(remaining)
+                    if len(prefix + hint) > STARTUP_PREVIEW_CHARS:
+                        hint = "Read the default at its definition."
+                    return prefix + hint
+                return prefix + guidance
 
             try:
                 if len(preview(self.unit_limit - 1)) > STARTUP_PREVIEW_CHARS:

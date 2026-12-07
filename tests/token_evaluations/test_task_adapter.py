@@ -834,7 +834,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             value = json.loads(result.content[0].text)
             fields = {'results'}
             if learning:
-                fields.update(('publication_guidance', 'count_guidance'))
+                fields.update(('publication_guidance', 'evidence_refs', 'count_guidance'))
                 assert 'caller interface only' in value['count_guidance']
             if task_id == 'miss':
                 fields.add('coverage_guidance')
@@ -884,7 +884,7 @@ def test_real_client_post_read_lookup_and_send_scope(bench_team, tmp_path, workl
             assert after['research'].description == expected
             assert ('publish' in after) == learning
             if learning:
-                assert 'batch:<exact path>' in value['publication_guidance']
+                assert value['evidence_refs'] == ['batch:' + p for p in paths]
                 if workload == 'gateway' and len(paths) == 4:
                     refs = [p['evidence_ref'] for p in pages if p['path'] in ('client.py', 'handler.py')]
                     saved = await session.call_tool('publish', {
@@ -1081,10 +1081,10 @@ def test_learning_publishes_from_reads_and_reuse_can_stop_at_sources(
             batch = json.loads(result.content[0].text)
             cue = batch['publication_guidance']
             assert 'publish(content=rule, applicability=scope' in cue
-            assert 'evidence_refs=["batch:<exact path>", ...]' in cue
+            assert 'Copy supporting evidence_refs' in cue
             assert 'demonstrated rule and derived counts' in cue
             assert 'Values require an explicit' in instructions
-            expected_fields = {'publication_guidance', 'results'}
+            expected_fields = {'publication_guidance', 'evidence_refs', 'results'}
             if scope != 'Selected gateway transport':
                 expected_fields.add('count_guidance')
                 assert 'caller interface only' in batch['count_guidance']
@@ -1172,7 +1172,7 @@ def test_cold_gateway_publishes_existing_supporting_refs(bench_team, tmp_path, a
             assert set(paths) <= set(listing.content[0].text.splitlines())
             batch = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             payload = json.loads(batch.content[0].text)
-            assert 'evidence_refs=["batch:<exact path>", ...]' in payload['publication_guidance']
+            assert payload['evidence_refs'] == ['batch:' + p for p in paths]
             pages = {p['path']: p for p in payload['results']}
             assert set(pages) == set(paths)
             last = batch
@@ -1218,7 +1218,7 @@ def test_cold_save_cue_matches_publish_schema(bench_team, tmp_path, adaptive):
             read = await session.call_tool('read', {'batch': [{'path': p} for p in paths]})
             batch = json.loads(read.content[0].text)
             cue = batch['publication_guidance']
-            assert 'evidence_refs=["batch:<exact path>", ...]' in cue
+            assert 'Copy supporting evidence_refs' in cue
             assert 'derived counts' in cue
             schema = next(t.inputSchema for t in (await session.list_tools()).tools if t.name == 'publish')
             assert set(schema['required']) == {'content', 'applicability', 'evidence_refs'}
@@ -1285,9 +1285,9 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
             assert set(paths) <= set(listed.content[0].text.splitlines())
             result = await session.call_tool('read', {'batch': [{'path': path} for path in paths]})
             batch = json.loads(result.content[0].text)
-            assert set(batch) == {'publication_guidance', 'count_guidance', 'results'}
+            assert set(batch) == {'publication_guidance', 'evidence_refs', 'count_guidance', 'results'}
             assert 'caller interface only' in batch['count_guidance']
-            assert 'batch:<exact path>' in batch['publication_guidance']
+            assert batch['evidence_refs'] == ['batch:' + p['path'] for p in batch['results']]
             assert [p['path'] for p in batch['results']] == paths
             assert all(p['complete_file'] and p['evidence_ref'] for p in batch['results'])
             finding = {
@@ -1295,7 +1295,7 @@ def test_queue_default_uses_cold_behavior_evidence(bench_team, tmp_path, adaptiv
                            'execution submits once per configured attempt and sleeps the configured delay '
                            'only between retryable submissions, stopping at the final attempt.',
                 'applicability': 'Queue dispatcher retry policy',
-                'evidence_refs': [p['evidence_ref'] for p in batch['results']],
+                'evidence_refs': batch['evidence_refs'],
             }
             assert 'publish' in {t.name for t in (await session.list_tools()).tools}
             scalar = await session.call_tool('publish', {**finding, 'kind': 'value', 'content': '250 ms'})

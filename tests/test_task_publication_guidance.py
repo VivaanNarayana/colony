@@ -68,7 +68,7 @@ def test_policy_delivered_once_over_stdio(identity, direct, remember, readonly, 
                 assert "question" not in tool.inputSchema["properties"]
                 assert "4,000 characters" in tool.description
                 assert "Before final" in tool.description
-                assert "evidence_refs=[read_result.evidence_ref]" in tool.description
+                assert "evidence_refs=batch_result.evidence_refs" in tool.description
                 assert 'kind="value"' in tool.description and "No decision call or automatic retry." in tool.description
                 assert "evidence_refs=[" not in init.instructions
             # Policy delivery cannot trigger a publication or limit later research.

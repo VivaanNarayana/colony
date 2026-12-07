@@ -336,11 +336,14 @@ remaining count, or returns `None` without debiting when admission is denied.
 reserving. The opt-in `startup_file_receipt(receipt)` callback runs before the
 response is sent. Its host-only record carries a task-session ID, SHA-256 of the
 compact ordered path JSON, one charged unit, and the remaining count. It
-records a navigation attempt and cannot mint a read reference. Leave out
+records a navigation attempt and cannot mint a read reference. For a standalone
+default question, an eligible startup list suggests a read of a likely definition
+file, or a bounded batch when several names match. The reader cites the actual definition. Leave out
 `startup_files` to retain the ordinary startup policy.
 
 A writer that has made exactly one complete batch read can select supporting files
-with `evidence_refs=["batch:<exact returned path>", ...]`. The adapter resolves each
+by passing the supporting entries from the returned `evidence_refs` array to
+`publish`. The adapter resolves each
 selector to that batch's original opaque reference. Subsequent reads, duplicate paths,
 partial pages and unsuccessful entries disable the shortcut. Ordinary references
 retain their session, expiry, scope and file-identity checks. An unknown selection

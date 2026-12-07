@@ -92,7 +92,7 @@ def test_populated_memory_routes_before_charging(identity, monkeypatch, read_onl
     assert len(admissions) == len(receipts) == int(preview)
     if preview:
         assert instructions.startswith('Task paths: ["settings.py"] End files. 3 left.')
-        cue = "only config, caller and outer loop" if read_only else "Read defaults at their definition"
+        cue = "only config, caller and outer loop" if read_only else 'First read(path="settings.py")'
         assert cue in instructions[:STARTUP_PREVIEW_CHARS]
         assert receipts[0]["charged_units"] == 1
         assert check_startup(server)[0] == fallback and len(admissions) == 1
@@ -100,6 +100,30 @@ def test_populated_memory_routes_before_charging(identity, monkeypatch, read_onl
         assert instructions == fallback
         if server._followup or server._wants_saved_finding:
             assert instructions.startswith("Call research() first.")
+
+
+@pytest.mark.parametrize("memory", ["empty", "present"])
+@pytest.mark.parametrize("paths,remaining,expected", [
+    (["worker.py", "queue_policy.py"], 2, 'First read(path="queue_policy.py")'),
+    (["settings.py", "app_config.toml"], 2, 'First read(batch=[{"path":"settings.py"},{"path":"app_config.toml"}])'),
+    (["settings.py", "app_config.toml"], 1, "Read its matching path"),
+    (["rules.py", "worker.py"], 2, "Read its matching path"),
+    (["settings.py"], 0, "No source-read units remain"),
+])
+def test_scalar_default_routes_by_authorized_names_and_quota(identity, monkeypatch, memory, paths, remaining, expected):
+    client, repo, _ = identity
+    for path in paths:
+        (repo / path).write_text("DEFAULT_DELAY = 100")
+    monkeypatch.setattr(client, "memory_availability", lambda *_: memory)
+    receipts = []
+    server = TaskMCP(Workflow(client, "team", repo), "What delay applies by default before queue overrides?",
+                     startup_files=paths, startup_file_unit_limit=remaining + 1,
+                     startup_file_admission=lambda: remaining, startup_file_receipt=receipts.append,
+                     read_path_allowed=paths.__contains__)
+    instructions, _ = check_startup(server)
+    assert expected in instructions[:STARTUP_PREVIEW_CHARS]
+    assert len(receipts) == 1 and receipts[0]["remaining_units"] == remaining
+    assert not server._may_publish
 
 
 @pytest.mark.parametrize("decline", ["absent_policy", "deny_disclosure", "no_quota", "error"])

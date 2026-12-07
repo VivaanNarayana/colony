@@ -235,7 +235,7 @@ def test_outer_count_writer_traces_only_with_a_unique_caller(identity, tmp_path,
     if expected:
         result = call(server, "trace_read", paths=["handler.py"])
         assert [page["path"] for page in result["results"]] == ["handler.py", "rules.py"]
-        assert "batch:<exact path>" in result["publication_guidance"]
+        assert result["evidence_refs"] == ["batch:handler.py", "batch:rules.py"]
         assert "caller interface only" in result["count_guidance"]
 
 
