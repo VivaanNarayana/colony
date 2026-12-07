@@ -1518,6 +1518,38 @@ def test_containment_question_routes_over_stdio(bench_team, tmp_path):
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('workload,caller,detail', [
+    ('gateway', 'handler.py', 'State where the timeout applies'),
+    ('worker', 'dispatcher.py', 'Omit internal counts'),
+])
+@pytest.mark.parametrize('sorted_manifest', [True, False])
+def test_empty_followup_guides_first_source_batch(bench_team, tmp_path, workload, caller, detail, sorted_manifest):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    params, files = observed_source_server(bench_team, tmp_path, workload, 'useful_hit')
+    if sorted_manifest:
+        params.args[params.args.index('--files') + 1] = json.dumps(sorted(files))
+    params.args += ['--startup-journal', str(tmp_path / 'startup.jsonl')]
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            preview = (await session.initialize()).instructions[:247]
+            assert 'One batch: read only config, caller and outer loop.' in preview
+            assert 'Skip adapter internals.' in preview
+            async def read(path):
+                reply = await session.call_tool('read', {'batch': [{'path': path}]})
+                return json.loads(reply.content[0].text)
+
+            assert 'count_guidance' not in await read('unlisted.py')
+            page = await read(caller)
+            assert page['results'][0]['evidence_ref']
+            assert detail in page['count_guidance']
+            assert 'count_guidance' not in await read(caller)
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize('adaptive', [False, True])
 def test_empty_lookup_then_caller_batch(bench_team, tmp_path, adaptive):
     from mcp import ClientSession

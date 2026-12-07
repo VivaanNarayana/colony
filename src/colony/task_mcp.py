@@ -370,7 +370,7 @@ class TaskMCP(FastMCP):
         self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
                           and SAME_SETUP.match(prose) is not None)
         independent_reader = ordinary_source and workflow.read_only and not self._followup
-        self._followup_lookup_complete = False
+        self._followup_source_ready = False
         count_task = ordinary_source and (workflow.read_only or self._may_publish)
         outer_count = (
             count_task
@@ -379,7 +379,7 @@ class TaskMCP(FastMCP):
             and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
                               r"connection|both|each layer)\b", prose, re.I)
         )
-        self._outer_count = outer_count and not self._followup  # Source-first startup routing.
+        self._outer_count = outer_count
         self._startup_files = None
         self._prepared_startup = None
         self._startup_publish_visible = False
@@ -452,7 +452,7 @@ class TaskMCP(FastMCP):
             if not any(result["evidence_ref"] for result in results):
                 return response
             with self._publication_lock:
-                if count_guidance and (not self._followup or self._followup_lookup_complete):
+                if count_guidance and (not self._followup or self._followup_source_ready):
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
                 if self._containment:
@@ -790,6 +790,8 @@ class TaskMCP(FastMCP):
         )
         if preview is None:
             return fallback
+        if self._followup and self._availability_state == "empty":
+            self._followup_source_ready = True
         self._startup_publish_visible = self._may_publish and not populated
         return (preview + " The names cover the host's task scope. Use current reads as evidence. "
                 "Each requested file spends one unit. " + self._base_instructions)
@@ -799,6 +801,7 @@ class TaskMCP(FastMCP):
         await self._refresh_availability()
         # A live lookup clears availability. Keep the route actually advertised to this session.
         self._recall_first = self._availability_state == "present" and (self._wants_saved_finding or self._followup)
+        self._followup_source_ready = self._followup and self._availability_state == "empty"
         self._mcp_server.instructions = self._startup_instructions()
         # Advertise dynamic discovery; supported hosts refresh on the notification.
         async with stdio_server() as (reader, writer):
@@ -823,7 +826,7 @@ class TaskMCP(FastMCP):
             if name == "research" and self._followup:
                 # Surface the cue only if the reader subsequently needs source evidence.
                 with self._publication_lock:
-                    self._followup_lookup_complete = True
+                    self._followup_source_ready = True
         except ToolError:
             # FastMCP/Pydantic errors can echo arbitrary rejected input.
             if name == "read":

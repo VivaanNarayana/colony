@@ -102,6 +102,26 @@ def test_populated_memory_routes_before_charging(identity, monkeypatch, read_onl
             assert instructions.startswith("Call research() first.")
 
 
+@pytest.mark.parametrize("memory", ["empty", "present", "unknown"])
+def test_followup_internal_count_guidance_respects_advertised_route(identity, monkeypatch, memory):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: memory)
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True),
+                     "For the same setup, how many underlying sends can this adapter make?",
+                     startup_files=["settings.py"], startup_file_unit_limit=4,
+                     startup_file_admission=lambda: 3, read_path_allowed=lambda _: True)
+    instructions, _ = check_startup(server)
+    assert "Skip adapter internals." not in instructions
+    assert instructions.startswith("Call research() first.") == (memory == "present")
+    reply = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    page = json.loads(reply[0].text)
+    assert page["evidence_ref"]
+    if memory == "empty":
+        assert "question or cited caller selects the implementation" in page["count_guidance"]
+    else:
+        assert "count_guidance" not in page
+
+
 @pytest.mark.parametrize("memory", ["empty", "present"])
 @pytest.mark.parametrize("paths,remaining,expected", [
     (["worker.py", "queue_policy.py"], 2, 'First read(path="queue_policy.py")'),
