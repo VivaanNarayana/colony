@@ -537,6 +537,26 @@ def test_two_part_containment_read_scopes_each_fact_to_evidence(identity, source
     assert "absence only if every listed file was read fully" in guidance
 
 
+@pytest.mark.parametrize("question", [
+    "What temperature was measured? Does this repository contain the measurement?",
+    "Does this repository document which policies are outside its scope?",
+])
+def test_containment_citations_preserve_explicit_scope_exclusions(identity, question):
+    client, repo, _ = identity
+    exclusion = "Freight insurance is outside this repository."
+    (repo / "README.md").write_text("Dispatch policy.\n" + exclusion, encoding="utf-8")
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True), question)
+    paths = sorted(p.name for p in repo.iterdir() if p.is_file())
+    result = call(server, batch=[{"path": path} for path in paths])
+    assert all(page["complete_file"] for page in result["results"])
+    readme = next(page for page in result["results"] if page["path"] == "README.md")
+    assert readme["start_line"] == 1 and readme["end_line"] == 2
+    assert readme["content"].splitlines()[1] == exclusion
+    cue = result["coverage_guidance"]
+    assert "cite only the examined paths and line ranges" in cue
+    assert "If asked about scope, preserve explicit exclusions" in cue
+
+
 def test_containment_decision_preserves_unread_scope_and_explicit_memory(identity):
     client, repo, _ = identity
     server = TaskMCP(Workflow(client, "team", repo, read_only=True), "Does this repo contain a measurement?")

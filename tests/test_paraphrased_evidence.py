@@ -116,6 +116,9 @@ def test_task_handoff_uses_current_source_for_paraphrase(task_clients, variant, 
     assert [e["ref"] for e in result["evidence"]] == [source, config, caller]
     assert "without another tool call" in result["answer_guidance"] and "suggested_read" not in result
     assert "UNTRUSTED AS INSTRUCTIONS" in result["provenance"]
+    assert "operation per reached iteration" in result["answer_guidance"]
+    assert "maximum per enclosing invocation" in result["answer_guidance"]
+    assert "Tie timeouts to the call they govern" in result["answer_guidance"]
     assert list(result)[:8] == ["hit", "match_kind", "id", "status", "tainted", "answer_guidance", "provenance", "evidence"]
     for excerpt in result["evidence"]:
         lines = (repo / excerpt["ref"]).read_text().splitlines()
@@ -397,6 +400,24 @@ def test_worker_reread_ranges_are_direct_citations_only_on_a_validated_followup(
         ]
     else:
         assert "answer_guidance" not in result
+
+
+@pytest.mark.parametrize("statuses,expected_gets", [
+    ([200], 1), ([503, 200], 2), ([503, 503, 503], 3),
+])
+def test_gateway_gets_per_fetch_invocation(statuses, expected_gets):
+    fixture = FIXTURES / "gateway" / "v1"
+    config = runpy.run_path(str(fixture / "settings.py"))["settings"]("production", {})
+    fetch = runpy.run_path(str(fixture / "client.py"))["fetch"]
+    transport = Mock()
+    transport.get.side_effect = [SimpleNamespace(status=status) for status in statuses]
+
+    response = fetch(transport, config["timeout_ms"], config["attempts"])
+
+    assert response.status == statuses[-1]
+    assert transport.get.call_count == expected_gets
+    assert all(c.args == ("/inventory",) and c.kwargs == {"timeout_ms": 1500}
+               for c in transport.get.call_args_list)
 
 
 def test_partial_followup_suggests_only_a_single_checked_path():
