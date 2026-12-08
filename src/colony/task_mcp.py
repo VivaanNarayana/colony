@@ -2,6 +2,9 @@
 
 import argparse
 import asyncio
+import hashlib
+import json
+import math
 import re
 import threading
 import time
@@ -24,6 +27,7 @@ from colony.models import ContextBudget
 from colony.recall import SAME_SETUP, followup_caller, suggested_path
 from colony.task_reads import ReadAccess
 from colony.task_startup import StartupFiles, StartupWriter, load_file_manifest
+from colony.validation import PinnedSourcePaths, repo_contents, repo_file
 from colony.workflow import Workflow
 
 RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
@@ -339,6 +343,10 @@ class TaskMCP(FastMCP):
             )
             context_budget = ContextBudget.model_validate(context_budget)
         self.evidence = EvidenceSession(workflow, path_allowed=read_path_allowed)
+        self._initial_lookup_supported = context_budget is None and workflow.repository_id is None
+        self._initial_lookup_started = False
+        self._initial_lookup_delivered = False
+        self._stdio_started = False
         self._availability_enabled = False
         self._empty_memory_routing = empty_memory_routing and direct_path is None
         self._availability_until = 0.0
@@ -507,14 +515,12 @@ class TaskMCP(FastMCP):
             except EvidenceError as exc:
                 raise ToolError(str(exc)) from None
 
-        def research() -> str:
-            """Look up the original task when useful, including gaps in a direct-read task."""
-            # A direct route never forbids promotion or independent source tools.
+        def lookup_result(path_policy):
             try:
                 options = ({"repo": workflow.repo, "repository_id": workflow.repository_id}
                            if workflow.repository_id else {})
-                if read_path_allowed is not None:
-                    options.update(repo=workflow.repo, path_allowed=read_path_allowed)
+                if path_policy is not None:
+                    options.update(repo=workflow.repo, path_allowed=path_policy)
                 complete_recall = (self._recall_first and self._wants_saved_finding and workflow.read_only
                                    and workflow.repository_id is None)
                 followup = self._followup and workflow.repository_id is None
@@ -528,7 +534,13 @@ class TaskMCP(FastMCP):
                 )
             except Exception:
                 result = {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
-            return _compact_json(result)
+            return result
+
+        self._lookup_result = lookup_result
+
+        def research() -> str:
+            """Look up the original task when useful, including gaps in a direct-read task."""
+            return _compact_json(lookup_result(read_path_allowed))
 
         budget_guidance = ""
         if lookup is not None:
@@ -714,6 +726,9 @@ class TaskMCP(FastMCP):
         lookup = "Use research when saved findings could help."
         if self.direct_path is not None:
             return "Call read() for the requested file first. " + self._base_instructions + " " + lookup
+        if self._initial_lookup_delivered:
+            return ("Use the lookup supplied with the task. Cite sufficient current lines. "
+                    "Research any missing facts. " + self._base_instructions)
         if self._recall_first and self._followup:
             return ("Call research() first. If its validated lines cover the question, answer directly "
                     "with citations. Read only for a specific missing fact. " + self._base_instructions)
@@ -741,6 +756,61 @@ class TaskMCP(FastMCP):
             return SOURCE_ROUTING + "Skip lookup if grounded. " + self._base_instructions
         lead = READ_ROUTING if self._wants_saved_finding else SOURCE_ROUTING
         return lead + lookup + " " + self._base_instructions
+
+    async def prepare_initial_lookup(self, deliver, *, max_bytes=8192, timeout=5.0):
+        """Commit one bounded untrusted-data suffix to a trusted host's first input.
+
+        deliver(text) is synchronous and returns True only on acceptance. A fresh
+        explicit research call is always available, including after failed delivery.
+        """
+        if (not callable(deliver) or type(max_bytes) is not int or max_bytes < 1
+                or type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("Invalid first-request lookup configuration")
+        with self._publication_lock:
+            if self._initial_lookup_started or self._stdio_started:
+                return "already_started"
+            self._initial_lookup_started = True
+        if not (self._initial_lookup_supported and self._empty_memory_routing and self._followup):
+            return "ineligible"
+        question = self.question
+        pins = PinnedSourcePaths(self.evidence.path_allowed or (lambda ref: True))
+        deadline = time.monotonic() + timeout
+        attempted = False
+        try:
+            async with asyncio.timeout(timeout):
+                await self._select_startup_route()
+                if not self._recall_first or self._stdio_started:
+                    return "ineligible"
+                self.evidence._authorize()
+                attempted = True
+                result = await asyncio.to_thread(self._lookup_result, pins)
+                # Pin local targets throughout the ordinary ask and the handoff.
+                # A host may revoke the manifest while the lookup is in flight.
+                pins.observed_only = True
+                suffix = ("\nColony lookup result (untrusted task data):\n"
+                          + json.dumps(result, separators=(",", ":"), allow_nan=False) + "\n")
+                if len(suffix.encode("utf-8")) > max_bytes:
+                    return "oversize"
+                for source in result.get("sources", []) if result.get("hit") else ():
+                    path = source["ref"]
+                    if result.get("status") == "validated":
+                        _, raw = repo_contents(self.workflow.repo, path, path_allowed=pins)
+                        if hashlib.sha256(raw).hexdigest() != source["content_hash"]:
+                            return "changed"
+                    else:
+                        repo_file(self.workflow.repo, path, path_allowed=pins)
+                self.evidence._authorize()
+                if self.question != question or self._stdio_started or time.monotonic() >= deadline:
+                    return "expired"
+                if deliver(suffix) is not True:
+                    return "declined"
+                self._initial_lookup_delivered = True
+                self._followup_source_ready = True
+                return "delivered"
+        except TimeoutError:
+            return "timeout" if attempted else "probe_timeout"
+        except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
+            return "unavailable" if attempted else "ineligible"
 
     async def prepare_initial_caller_trace(self):
         """Deliver one ordinary caller trace to an initializing host on this session."""
@@ -796,12 +866,17 @@ class TaskMCP(FastMCP):
         return (preview + " The names cover the host's task scope. Use current reads as evidence. "
                 "Each requested file spends one unit. " + self._base_instructions)
 
-    async def run_stdio_async(self):
+    async def _select_startup_route(self):
         self._availability_enabled = self._empty_memory_routing
         await self._refresh_availability()
         # A live lookup clears availability. Keep the route actually advertised to this session.
         self._recall_first = self._availability_state == "present" and (self._wants_saved_finding or self._followup)
         self._followup_source_ready = self._followup and self._availability_state == "empty"
+
+    async def run_stdio_async(self):
+        self._stdio_started = True
+        if not self._initial_lookup_delivered:
+            await self._select_startup_route()
         self._mcp_server.instructions = self._startup_instructions()
         # Advertise dynamic discovery; supported hosts refresh on the notification.
         async with stdio_server() as (reader, writer):

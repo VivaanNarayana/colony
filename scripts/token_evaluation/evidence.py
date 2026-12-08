@@ -257,7 +257,7 @@ def evaluate_mechanisms(root, manifest, rows):
         research_attempts, unresolved_calls = {}, set()
         turn = 0
         lines = path.read_text(encoding='utf-8').splitlines()
-        events = [*initial_trace.events(row.get('initial_caller_trace')), *map(json.loads, lines)]
+        events = [*initial_trace.events(initial_trace.invocation_record(row)), *map(json.loads, lines)]
         for line_number, event in enumerate(events):
             item = event.get('item', {})
             event_type = event.get('type')

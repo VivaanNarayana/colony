@@ -81,10 +81,15 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                             "research_receipt_calls", "research_unresolved_units", "startup_research_units",
                             "physical_mcp_calls", "research_tool_calls"), 0)
     counts['first_mcp_action'] = None
+    lookup = initial_trace.lookup_record(host_trace)
+    counts['host_lookup_attempts'] = int(lookup and host_trace['outcome'] not in {'ineligible', 'probe_timeout'})
+    counts['host_lookup_delivered'] = int(lookup and host_trace['outcome'] == 'delivered')
+    counts['host_lookup_input_bytes'] = len(host_trace['suffix'].encode()) if lookup else 0
     reservations = []
     seen, completed, charged = {}, set(), {}
     lines = Path(events_path).read_text(encoding="utf-8").splitlines()
-    for number, event in enumerate([*initial_trace.events(host_trace), *map(json.loads, lines)]):
+    host_events = initial_trace.events(host_trace)
+    for number, event in enumerate([*host_events, *map(json.loads, lines)]):
         if event.get("type") == "turn.started":
             # Item IDs are scoped to a turn; a later turn still incurs new calls.
             seen, completed, charged = {}, set(), {}
@@ -107,7 +112,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         server, tool = str(item.get("server", "")).lower(), item.get("tool")
         colony = server == "colony"
         allowed = allowed_tool(server, tool, adapter)
-        if first and not (host_trace is not None and number == 0):
+        if first and number >= len(host_events):
             counts['physical_mcp_calls'] += 1
             counts['research_tool_calls'] += research_call(server, tool)
             if allowed and counts['first_mcp_action'] is None:
@@ -120,7 +125,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         increment = max(0, units - charged.get(identity, 0))
         charged[identity] = max(units, charged.get(identity, 0))
         counts['research_calls'] += increment
-        if host_trace is not None and number == 0:
+        if number < len(host_events) and not lookup:
             counts["host_initial_trace_units"] = increment
         if colony and tool in {'read', 'trace_read'}:
             counts['task_read_attempts'] += increment
@@ -275,10 +280,18 @@ def _load(run_dir):
             startup_sessions.add(session)
         _require(isinstance(task.get("question"), str), "Missing frozen review question")
         event_values = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        host_trace = invocation.get("initial_caller_trace")
-        _require(result.get("initial_caller_trace_sha256") == (digest(host_trace) if host_trace is not None else None),
+        host_trace = initial_trace.invocation_record(invocation)
+        journal_key = initial_trace.record_key(host_trace) + "_sha256"
+        other_key = "initial_lookup_sha256" if journal_key == "initial_caller_trace_sha256" else "initial_caller_trace_sha256"
+        _require(other_key not in result and result.get(journal_key) == (digest(host_trace) if host_trace is not None else None),
                  "Host trace journal changed")
-        if host_trace is not None:
+        expects_lookup = initial_trace.lookup_enabled(arm_protocol(manifest, key[0]), task, key[0])
+        _require(expects_lookup == initial_trace.lookup_record(host_trace), "Missing or unexpected initial lookup")
+        if expects_lookup:
+            from .receipt import _prompt
+            _prompt(root, invocation, arm_protocol(manifest, key[0]), task, key[0])
+            event_values[:0] = initial_trace.events(host_trace)
+        elif host_trace is not None:
             host_events = initial_trace.events(host_trace)
             _require(configured and initial_trace.enabled(arm_protocol(manifest, key[0]), task, key[0])
                      and current and host_trace['arguments']['paths'][0] in current['files']
@@ -303,7 +316,7 @@ def _load(run_dir):
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
         if host_trace is not None:
-            rows[-1]["initial_caller_trace"] = host_trace
+            rows[-1][initial_trace.record_key(host_trace)] = host_trace
         from .publication_diagnostics import observation
         rows[-1]['publication_diagnostics'] = observation(
             root, identity, result.get('publication_trace_sha256'))
@@ -344,10 +357,10 @@ def review_subject(run_dir, run, manifest, row, case):
                       if json.loads(line)["id"] == row["id"])
         events = [json.loads(line) for line in (Path(run_dir) / "logs" / record.get("result", record)["events"])
                   .read_text(encoding="utf-8").splitlines()]
-        if record.get("initial_caller_trace_sha256"):
+        if record.get("initial_caller_trace_sha256") or record.get("initial_lookup_sha256"):
             invocation = _read(Path(run_dir) / "control" / (row["id"] + "-invocation.json"))
-            trace = invocation["initial_caller_trace"]
-            _require(record["initial_caller_trace_sha256"] == digest(trace), "Host trace journal changed")
+            trace = initial_trace.invocation_record(invocation)
+            _require(record[initial_trace.record_key(trace) + "_sha256"] == digest(trace), "Host trace journal changed")
             events[:0] = initial_trace.events(trace)
         receipt_projection = collect_tool_receipts(events, current["files"])
         # Only evidence delivered before the selected final answer is available.
@@ -386,8 +399,8 @@ def review_subject(run_dir, run, manifest, row, case):
         receipt_projection = collect_tool_receipts(events, {})
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
-    if record.get("initial_caller_trace_sha256"):
-        evidence_limit += " The first trace receipt came from the host and was delivered with the question."
+    if record.get("initial_caller_trace_sha256") or record.get("initial_lookup_sha256"):
+        evidence_limit += " Host-prepared data is credited only when present in the retained task input."
     return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
             "observed_current_evidence": observed,
             "evidence_limit": evidence_limit,
@@ -514,7 +527,8 @@ def report(run_dir, quality_path, output_path):
                                                     for f in FIELDS} for phase in ("learn", "reuse")},
                      "session_seconds_sum": sum(r["seconds"] for r in selected)
                      if all(r["seconds"] is not None for r in selected) else None}
-    adoption = any(r["activity"]["colony_calls"] for r in rows if r["arm"] == "colony")
+    adoption = any(r["activity"]["colony_calls"] or r["activity"].get("host_lookup_delivered")
+                   for r in rows if r["arm"] == "colony")
     policy_compliant = all((r["arm"] != "no_colony" or r["activity"]["colony_calls"] == 0) and
                           r["activity"]["unapproved_calls"] == 0 and
                           r["activity"]["research_calls"] <= manifest.get("research", {}).get("max_calls", 6)
@@ -556,7 +570,8 @@ def report(run_dir, quality_path, output_path):
                               and r["activity"]["research_calls"] <= manifest["research"]["max_calls"]
                               and (r["arm"] != "no_colony" or r["activity"]["colony_calls"] == 0)
                               for r in selected)
-                      and any(r["activity"]["colony_calls"] for r in selected if r["arm"] == candidate))
+                      and any(r["activity"]["colony_calls"] or r["activity"].get("host_lookup_delivered")
+                              for r in selected if r["arm"] == candidate))
             base = arms[baseline]["known_usage"]["gross_tokens"]
             actual = arms[candidate]["known_usage"]["gross_tokens"]
             comparisons[name] = {"baseline": baseline, "candidate": candidate,
@@ -600,7 +615,11 @@ def report(run_dir, quality_path, output_path):
               "mechanism_complete": mechanism_complete, "workflow_success": quality_complete,
               "controlled_mechanism_pass": controlled_pass,
               "adoption": adoption, "adoption_context": manifest["track"],
-              "natural_adoption_observed": adoption if manifest["track"] == "natural" else None,
+              "natural_adoption_observed": (any(r["activity"]["colony_calls"] for r in rows if r["arm"] == "colony")
+                                            if manifest["track"] == "natural" else None),
+              "host_lookup": {arm: {k: sum(r["activity"].get(k, 0) for r in rows if r["arm"] == arm)
+                                    for k in ("host_lookup_attempts", "host_lookup_delivered", "host_lookup_input_bytes")}
+                              for arm in evaluation_arms(manifest)},
               "colony_attempts_using_mcp": sum(r["activity"]["colony_calls"] > 0 for r in rows if r["arm"] == "colony"),
               "useful_reuse": useful_reuse,
               "tool_policy_compliant": policy_compliant, "observed_token_reduction": reduction,

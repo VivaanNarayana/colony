@@ -79,11 +79,13 @@ def template(args):
     target['adapter'] = args.adapter
     if getattr(args, 'startup_file_list', False):
         target['startup_file_list'] = True
+    if getattr(args, 'initial_lookup', False):
+        target['initial_lookup'] = True
     if getattr(args, 'initial_caller_trace', False):
         target['initial_caller_trace'] = True
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
-        if any(main_flags) or getattr(args, 'main_startup_file_list', False):
+        if any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
             raise ValueError("Paired mode cannot also declare main")
         main_target = None
     else:
@@ -93,6 +95,8 @@ def template(args):
         if args.main_adapter is None:
             raise ValueError('Explicit --main-adapter required')
         main_target['adapter'] = args.main_adapter
+        if getattr(args, 'main_initial_lookup', False):
+            main_target['initial_lookup'] = True
         if getattr(args, 'main_startup_file_list', False):
             main_target['startup_file_list'] = True
         if getattr(args, 'initial_caller_trace', False):
@@ -205,6 +209,8 @@ def parser():
     command.add_argument("--paired", action="store_true", help="Explicit two-arm diagnostic; default is candidate/main/one No-Colony")
     command.add_argument('--adapter', choices=('ordinary', 'task'), required=True)
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))
+    command.add_argument('--initial-lookup', action='store_true', help='Prepare eligible read-only lookups on candidate')
+    command.add_argument('--main-initial-lookup', action='store_true', help='Prepare eligible read-only lookups on main')
     command.add_argument('--startup-file-list', action='store_true',
                          help='Enable charged startup filenames only on the candidate task adapter')
     command.add_argument('--initial-caller-trace', action='store_true',

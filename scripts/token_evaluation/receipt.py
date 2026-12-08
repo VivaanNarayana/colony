@@ -56,12 +56,17 @@ def _prompt(root, invocation, protocol, task, arm):
         text = raw.decode("utf-8")
     except (OSError, UnicodeError):
         raise ValueError("Native receipt retained prompt is missing or invalid") from None
-    record = invocation.get('initial_caller_trace')
+    record = initial_trace.invocation_record(invocation)
+    expects_lookup = initial_trace.lookup_enabled(protocol, task, arm)
+    _require(expects_lookup == initial_trace.lookup_record(record), "Missing or unexpected initial lookup")
     if record is not None:
+        if expects_lookup:
+            initial_trace.verify_lookup(record, invocation["id"], task["question"])
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
         suffix = initial_trace.suffix(record)
         _require(text.endswith(suffix), "initial caller trace delivery changed")
-        text = text[:-len(suffix)]
+        if suffix:
+            text = text[:-len(suffix)]
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
     if arm == "no_colony" or guidance_hash == empty_hash:

@@ -1,5 +1,26 @@
 # Memory-use token evaluations
 
+## First-request lookups (version /21)
+
+Freeze `--initial-lookup` for candidate and independently
+`--main-initial-lookup` for main with their respective task adapters. Both
+default off. No-Colony receives ordinary task input. The installed adapter
+decides eligibility from the bound task and memory availability. The cold
+writer trace remains a separate option.
+
+The native launcher keeps the prepared adapter alive for later MCP calls and
+binds the lookup record to the attempt ID, question digest, journal digest and
+actual retained launch-input bytes. An omitted result contributes no evidence.
+Delivered lookups pass through the same prior-publication and current-source
+proofs as explicit research. The report counts host attempts, delivered inputs
+and framed UTF-8 bytes separately from physical worker calls and source units.
+The first worker action may be absent. The retained native input establishes
+what the launcher supplied. Per-inference token usage and model visibility
+remain unknown unless the host measures them. Session time includes host
+preparation. Gross usage still sums every native worker turn. Replay previous
+protocols with their pinned collectors.
+
+
 ## Charged startup filenames in prospective collection (version /20)
 
 Enable charged startup filenames independently with `--startup-file-list` for

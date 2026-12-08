@@ -1,4 +1,5 @@
 """One-use stdio attachment for a task adapter prepared before the first inference."""
+import hashlib
 import hmac
 import json
 import os
@@ -14,7 +15,14 @@ from threading import Thread
 MAX_RECORD = 128 * 1024
 
 
+def lookup_enabled(protocol, task, arm):
+    return (arm != 'no_colony' and protocol['target'].get('initial_lookup') is True
+            and task['phase'] == 'reuse' and not task.get('host_intent', {}).get('direct_path'))
+
+
 def enabled(protocol, task, arm):
+    if lookup_enabled(protocol, task, arm):
+        return True
     return (arm != 'no_colony' and protocol['target'].get('initial_caller_trace') is True
             and task['phase'] == 'learn' and not task.get('host_intent', {}).get('direct_path'))
 
@@ -27,7 +35,42 @@ def command(python, path):
     return [python, '-I', str(Path(__file__).resolve()), str(path)]
 
 
+# This is the independent collector contract for the installed product's suffix.
+LOOKUP_FRAME = '\nColony lookup result (untrusted task data):\n'
+LOOKUP_OUTCOMES = {'delivered', 'ineligible', 'oversize', 'changed', 'expired', 'declined',
+                   'timeout', 'probe_timeout', 'unavailable'}
+
+
+def lookup_record(record):
+    return isinstance(record, dict) and record.get('kind') == 'lookup'
+
+
+def record_key(record):
+    return 'initial_lookup' if lookup_record(record) else 'initial_caller_trace'
+
+
+def invocation_record(invocation):
+    if 'initial_lookup' not in invocation:
+        record = invocation.get('initial_caller_trace')
+        if lookup_record(record):
+            raise ValueError('Initial lookup stored as caller trace')
+        return record
+    record = invocation['initial_lookup']
+    if 'initial_caller_trace' in invocation or not lookup_record(record):
+        raise ValueError('Conflicting initial task data')
+    return record
+
+
+def verify_lookup(record, identity, question):
+    if (not lookup_record(record) or record.get('task_id') != identity
+            or record.get('question_sha256') != hashlib.sha256(question.encode('utf-8')).hexdigest()):
+        raise ValueError('Initial lookup task binding changed')
+    events(record)
+
+
 def suffix(record):
+    if lookup_record(record):
+        return record['suffix']
     if record is None:
         return ''
     return ('If the supplied lines establish a new reusable rule, call publish before final. '
@@ -39,6 +82,26 @@ def suffix(record):
 def events(record):
     if record is None:
         return []
+    if lookup_record(record):
+        if (set(record) != {'kind', 'task_id', 'question_sha256', 'outcome', 'suffix'}
+                or record['outcome'] not in LOOKUP_OUTCOMES or not isinstance(record['suffix'], str)):
+            raise ValueError('Malformed initial lookup receipt')
+        text = record['suffix']
+        if record['outcome'] != 'delivered':
+            if text:
+                raise ValueError('Undelivered lookup contains task data')
+            return []
+        if not text.startswith(LOOKUP_FRAME) or not text.endswith('\n') or len(text.encode()) > 8192:
+            raise ValueError('Invalid initial lookup framing')
+        payload = text[len(LOOKUP_FRAME):-1]
+        value = json.loads(payload)
+        if (not isinstance(value, dict) or type(value.get('hit')) is not bool
+                or json.dumps(value, separators=(',', ':'), allow_nan=False) != payload):
+            raise ValueError('Invalid initial lookup payload')
+        return [{'type': 'item.completed', 'origin': 'host_initial_lookup', 'item': {
+            'id': 'host-initial-lookup', 'type': 'mcp_tool_call', 'server': 'colony',
+            'tool': 'research', 'status': 'completed', 'arguments': {},
+            'result': {'content': [{'type': 'text', 'text': payload}]}}}]
     if (not isinstance(record, dict) or set(record) != {'arguments', 'result'}
             or not isinstance(record['arguments'], dict) or set(record['arguments']) != {'paths'}
             or not isinstance(record['arguments']['paths'], list) or len(record['arguments']['paths']) != 1
@@ -85,7 +148,7 @@ def _bridge(listener, secret, process):
 
 
 @contextmanager
-def session(child, env, path, timeout=30):
+def session(child, env, path, timeout=30, *, lookup_task_id=None):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -98,7 +161,8 @@ def session(child, env, path, timeout=30):
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             with (
-                subprocess.Popen([*child, '--prepare-initial-trace'], stdin=subprocess.PIPE,
+                subprocess.Popen([*child, *(['--prepare-initial-lookup', lookup_task_id] if lookup_task_id
+                                           else ['--prepare-initial-trace'])], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, env=env,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
                 ThreadPoolExecutor(max_workers=1) as executor,
@@ -108,7 +172,10 @@ def session(child, env, path, timeout=30):
                     if len(raw) > MAX_RECORD or not raw.endswith(b'\n'):
                         raise ValueError('Incomplete or oversized initial trace record')
                     record = json.loads(raw)
-                    events(record)  # Validate before including adapter data in the task.
+                    if lookup_task_id:
+                        verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
+                    else:
+                        events(record)  # Validate before including adapter data in the task.
                     Thread(target=_bridge, args=(listener, secret.encode(), process),
                            daemon=True).start()
                     yield record

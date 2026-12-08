@@ -4,6 +4,7 @@ One process per task. No model invocation; no alternative product implementation
 """
 import argparse
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 
@@ -41,7 +42,7 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
 
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
-                  direct_path=None, remember=False, context_budget=None, startup_journal=None):
+                  direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -130,6 +131,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         return research.max_calls - research.calls if research.reserve(1) == 1 else None
 
     options = {} if context_budget is None else {'context_budget': context_budget}
+    if initial_lookup:
+        options['read_path_allowed'] = read_path_allowed
     if startup is not None:
         options.update(startup_files=files, startup_file_unit_limit=max_calls,
                        startup_file_admission=admit_startup, startup_file_receipt=startup.charge,
@@ -166,6 +169,7 @@ def main():
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
     parser.add_argument('--prepare-initial-trace', action='store_true')
+    parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
     args = parser.parse_args()
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
@@ -175,9 +179,23 @@ def main():
     server = create_server(args.home, args.repo, args.question, args.files, args.max_calls,
                            direct_path=args.direct_path, remember=args.remember,
                            read_only=args.read_only, context_budget=budget,
-                           startup_journal=args.startup_journal)
+                           startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup))
     try:
-        if args.prepare_initial_trace:
+        if args.prepare_initial_lookup:
+            async def serve_lookup():
+                packet = {'kind': 'lookup', 'task_id': args.prepare_initial_lookup,
+                          'question_sha256': hashlib.sha256(args.question.encode()).hexdigest(), 'suffix': ''}
+
+                def deliver(text):
+                    packet['suffix'] = text
+                    return True
+
+                packet['outcome'] = await server.prepare_initial_lookup(deliver)
+                print(json.dumps(packet, separators=(',', ':')), flush=True)
+                await server.run_stdio_async()
+
+            asyncio.run(serve_lookup())
+        elif args.prepare_initial_trace:
             async def serve():
                 prepare = getattr(server, 'prepare_initial_caller_trace', None)
                 record = await prepare() if prepare else None

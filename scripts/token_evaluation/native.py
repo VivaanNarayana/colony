@@ -397,12 +397,16 @@ def execute_live(run_dir, authorization, auth_home):
                         # The generated guidance is charged exactly once in the prompt.
                         client_workspace = root / "sessions" / ident
                         client_workspace.mkdir(parents=True, exist_ok=False)
+                        start = time.monotonic()
                         prepared = nullcontext()
                         if initial_trace.enabled(selected, task, arm):
                             child = [selected['target']['python'], *task_args(selected, repo, team, task,
-                                     snapshot['files'], startup_journal=startup.paths(root, ident)['adapter'])]
+                                     snapshot['files'], startup_journal=(startup.paths(root, ident)['adapter']
+                                     if startup.enabled(protocol, arm) else None))]
                             prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
-                                                            min(30, _wall_remaining(deadline)))
+                                                            min(30, _wall_remaining(deadline)),
+                                                            lookup_task_id=ident if initial_trace.lookup_enabled(
+                                                                selected, task, arm) else None)
                         with prepared as record:
                             prompt = (_prompt(selected, task, guidance) + initial_trace.suffix(record)).encode("utf-8")
                             (root / "prompts").mkdir(exist_ok=True)
@@ -417,10 +421,9 @@ def execute_live(run_dir, authorization, auth_home):
                                           "protocol_sha256": run["protocol_sha256"], "frozenclient_executable_sha256": protocol["client"]["sha256"],
                                           "configuration": config, "client_workspace": str(client_workspace)}
                             if record is not None:
-                                invocation["initial_caller_trace"] = record
+                                invocation[initial_trace.record_key(record)] = record
                             _save(control / (ident + "-invocation.json"), invocation)
                             log = root / "logs" / (ident + ".events.jsonl")
-                            start = time.monotonic()
                             state = "completed"
                             with log.open("xb") as stdout, (control / (ident + ".stderr.log")).open("xb") as stderr:
                                 _wall_remaining(deadline)
@@ -443,7 +446,7 @@ def execute_live(run_dir, authorization, auth_home):
                                "seconds": time.monotonic() - start, "events": log.name,
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
                         if record is not None:
-                            row['initial_caller_trace_sha256'] = digest(record)
+                            row[initial_trace.record_key(record) + '_sha256'] = digest(record)
                         if arm != 'no_colony' and task_mode(selected):
                             row['publication_trace_sha256'] = trace_hash(trace_path(root, ident))
                         if startup.enabled(protocol, arm):

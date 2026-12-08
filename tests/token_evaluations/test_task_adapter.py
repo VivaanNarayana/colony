@@ -2255,6 +2255,43 @@ def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowa
     assert not path.exists()
 
 
+def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.client import Client
+    from colony.models import Trail
+    from colony.validation import snapshot
+    from scripts.token_evaluation import initial_trace
+
+    homes, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, 'worker', 'useful_hit')
+    split = params.args.index('--') + 1
+    child = params.args[split:]
+    question = child[child.index('--question') + 1]
+    finding = Trail(id='b' * 32, namespace='bench', question=question,
+                    content='The priority job submits at most four times.',
+                    sources=[snapshot(repo, 'policy.py')])
+    assert Client(homes['a']).push(finding)['stored']
+    endpoint = tmp_path / 'attach'
+    params.args[split:] = initial_trace.command(sys.executable, endpoint)
+
+    async def check(packet):
+        got = json.loads(initial_trace.events(packet)[0]['item']['result']['content'][0]['text'])
+        assert got['hit'] and got['id'] == finding.id and got['status'] == 'validated'
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            initialized = await session.initialize()
+            assert 'lookup supplied' in initialized.instructions
+            assert finding.content not in initialized.instructions
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+            page = await session.call_tool('read', {'path': next(iter(files))})
+            assert json.loads(page.content[-1].text)['research_budget']['remaining'] == 5
+
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='warm') as packet:
+        asyncio.run(check(packet))
+    assert not endpoint.exists()
+
+
 @pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])
 def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, route):
     homes, repo = bench_team

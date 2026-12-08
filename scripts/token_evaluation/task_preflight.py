@@ -10,6 +10,11 @@ from .publication_diagnostics import observer_path
 
 
 async def check(team, protocol, repo, env):
+    if protocol['target'].get('initial_lookup'):
+        import subprocess
+        subprocess.run([protocol['target']['python'], '-I', '-c',
+                        'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'],
+                       env=env, check=True, timeout=15, capture_output=True)
     if startup.enabled(protocol):
         with TemporaryDirectory(prefix='startup-preflight-', dir=Path(repo).parent) as directory:
             return await _check(team, protocol, repo, env, startup_root=Path(directory))

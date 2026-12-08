@@ -1,5 +1,34 @@
 # Task-scoped MCP integration
 
+### First-request lookup for read-only task hosts
+
+A host that assembles the worker’s first user message can call
+`await task.prepare_initial_lookup(deliver, max_bytes=8192, timeout=5.0)` once,
+immediately before starting the same adapter. The synchronous `deliver(text)`
+callback appends the exact supplied suffix to the launch input and returns
+`True` on acceptance. Its UTF-8 limit includes the data label, JSON escaping
+and final newline. Keep this data at user/tool authority. Use a fresh task
+for every principal, namespace and question.
+
+Preparation runs the ordinary lookup only for a populated, unbudgeted, non-Git
+read-only same-setup follow-up. Explicit file-first tasks, independent questions
+and explicit saved-finding requests retain ordinary routing. Verified packets
+keep the finding ID, source text, current hashes, coordinates and warnings.
+A miss or stale finding still permits research. A subsequent explicit lookup
+is fresh. Checked local sources must remain authorized and validated files must
+still match when handed off. The method returns a fixed outcome such as
+`delivered`, `ineligible`, `oversize`, `timeout` or `declined`. A failed or
+ambiguous delivery never initiates an automatic retry. Use the ordinary task
+input on a confirmed omission. A host that queues the task should prepare
+immediately at dispatch. Standard MCP-only clients continue to call `research()`.
+
+The runnable [task host example](../examples/first_request_lookup.py) takes
+`--home`, `--repo`, `--ns` and `--question`. Its parent reads one UTF-8 JSON
+line as the first worker message, then attaches an MCP stdio client to the
+remaining streams of **that process**. This preamble requires a task-aware
+parent. Starting the example does not invoke a worker or require a model key.
+
+
 This opt-in adapter is launched once per task by a trusted host:
 
 ```sh
