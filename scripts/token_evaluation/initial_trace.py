@@ -16,7 +16,7 @@ MAX_RECORD = 128 * 1024
 
 
 def lookup_enabled(protocol, task, arm):
-    return (arm != 'no_colony' and protocol['target'].get('initial_lookup') is True
+    return (arm != 'no_colony' and protocol.get('target', {}).get('initial_lookup') is True
             and task['phase'] == 'reuse' and not task.get('host_intent', {}).get('direct_path'))
 
 
