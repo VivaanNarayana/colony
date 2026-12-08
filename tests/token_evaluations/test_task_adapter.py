@@ -534,8 +534,12 @@ def test_real_client_requested_recall_reuses_current_evidence(bench_team, varian
     asyncio.run(exercise())
 
 
-@pytest.mark.parametrize('related', [True, False], ids=['two-requested-sources', 'lookup-miss'])
-def test_real_client_recall_batch_for_independent_facts(bench_team, related):
+@pytest.mark.parametrize('related,locked', [(True, False), (False, False), (True, True)],
+                         ids=['two-requested-sources', 'lookup-miss', 'registered-reader-under-write-lock'])
+def test_real_client_recall_batch_for_independent_facts(bench_team, related, locked):
+    import sqlite3
+    from contextlib import closing
+
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
@@ -556,6 +560,8 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
                     question=question if related else 'When should warehouse stock be refreshed?',
                     content=saved_text, sources=[snapshot(repo, saved_path)])
     assert Client(homes['a']).push(finding)['stored']
+    # bench_team rotated the reader grant. Complete registration before the bounded startup probe.
+    Client(homes['b']).request('/join', {})
     params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
         str(Path(__file__).resolve().parents[2] / 'scripts/token_evaluation/task_adapter.py'),
         '--home', str(homes['b']), '--repo', str(repo), '--question', question, '--read-only',
@@ -563,7 +569,10 @@ def test_real_client_recall_batch_for_independent_facts(bench_team, related):
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            assert (await session.initialize()).instructions.startswith('Call research() first.')
+            with closing(sqlite3.connect(repo.parent / 'data' / 'colony.db')) as db:
+                if locked:
+                    db.execute('BEGIN IMMEDIATE')
+                assert (await session.initialize()).instructions.startswith('Call research() first.')
             first = await session.list_tools()
             desc = next(t.description for t in first.tools if t.name == 'read')
             assert 'Pass suggested_read directly to read.' in desc
