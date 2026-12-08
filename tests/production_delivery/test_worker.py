@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
+from unittest.mock import Mock
 
 import pytest
 
@@ -49,6 +51,73 @@ worker.peak_rss=lambda:None
 worker.check_budget=lambda *args:None
 worker.run(worker.read(sys.argv[2]),'mvp',sys.argv[3],sys.argv[4],sys.argv[5],sys.argv[6])
 """
+
+
+def wait_for_worker(process, journal, case_ids, *, idle_timeout=60, total_timeout=180):
+    started = last_progress = monotonic()
+    completed = 0
+    while True:
+        now = monotonic()
+        remaining = min(started + total_timeout, last_progress + idle_timeout) - now
+        if remaining <= 0:
+            process.kill()
+            _, stderr = process.communicate()
+            last = case_ids[completed - 1] if 0 < completed <= len(case_ids) else "none"
+            expected = case_ids[completed] if completed < len(case_ids) else "worker exit"
+            reason = "total deadline" if now >= started + total_timeout else "no progress"
+            pytest.fail(
+                f"Worker {reason}: last completed={last}, next expected={expected}\n{stderr}"
+            )
+        try:
+            _, stderr = process.communicate(timeout=min(1, remaining))
+            return stderr
+        except subprocess.TimeoutExpired:
+            # A complete, flushed JSONL row marks progress. A partial write does not.
+            try:
+                count = journal.read_bytes().count(b"\n")
+            except FileNotFoundError:
+                count = 0
+            if count > completed:
+                completed = count
+                last_progress = monotonic()
+
+
+@pytest.mark.parametrize("mode", ["progress", "stall", "total"])
+def test_worker_watchdog_tracks_completed_rows(tmp_path, monkeypatch, mode):
+    clock = 0
+    monkeypatch.setattr(sys.modules[__name__], "monotonic", lambda: clock)
+    journal = tmp_path / "observations.jsonl"
+    cases = ["first", "second", "third"]
+    process = Mock()
+
+    def communicate(timeout=None):
+        nonlocal clock
+        if timeout is None or (mode == "progress" and clock == 3):
+            return None, "worker stderr"
+        clock += timeout
+        with journal.open("ab") as stream:
+            stream.write(b"partial" if mode == "stall" and clock > 1 else b"{}\n")
+        raise subprocess.TimeoutExpired("worker", timeout)
+
+    process.communicate.side_effect = communicate
+    if mode == "progress":
+        assert (
+            wait_for_worker(process, journal, cases, idle_timeout=2, total_timeout=5)
+            == "worker stderr"
+        )
+        process.kill.assert_not_called()
+    else:
+        expected = (
+            "no progress: last completed=first, next expected=second"
+            if mode == "stall"
+            else "total deadline: last completed=third, next expected=worker exit"
+        )
+        with pytest.raises(pytest.fail.Exception, match=expected + "\nworker stderr"):
+            wait_for_worker(
+                process, journal, cases, idle_timeout=2, total_timeout=3 if mode == "total" else 5
+            )
+        process.kill.assert_called_once_with()
+        process.communicate.assert_called_with()
 
 
 @pytest.mark.parametrize("mutate_model", [False, True])
@@ -99,7 +168,7 @@ def test_worker_executes_real_store_lifecycle_with_fake_inference_and_clocks(
         "TEST_MUTATE_FAKE_MODEL": "1" if mutate_model else "0",
     }
     env.pop("PYTHONPATH", None)
-    result = subprocess.run(
+    with subprocess.Popen(
         [
             sys.executable,
             "-B",
@@ -114,17 +183,22 @@ def test_worker_executes_real_store_lifecycle_with_fake_inference_and_clocks(
         ],
         cwd=tmp_path,
         env=env,
-        capture_output=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=60,
-    )
+    ) as child:
+        try:
+            stderr = wait_for_worker(child, output / "observations.jsonl", plan["case_ids"])
+        finally:
+            if child.poll() is None:
+                child.kill()
     if mutate_model:
-        assert result.returncode != 0
-        assert "Pinned local model changed during collection" in result.stderr
+        assert child.returncode != 0
+        assert "Pinned local model changed during collection" in stderr
         assert (output / "observations.jsonl").is_file()
         assert not (output / "loaded-implementation.json").exists()
         return
-    assert result.returncode == 0, result.stderr
+    assert child.returncode == 0, stderr
     rows = [core.decode(line) for line in (output / "observations.jsonl").read_text().splitlines()]
     assert [r["case_id"] for r in rows] == plan["case_ids"]
     assert all(r["error"] is None and all(r["checks"].values()) for r in rows), [

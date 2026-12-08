@@ -206,10 +206,10 @@ def json_answer_control(run, answer):
 
 
 @pytest.mark.parametrize("answer,structure", [
-    ('{"facts":{},"sources":[]}', True),
+    ('{"facts":[],"sources":[]}', True),
     ('{"facts":{"sources":[]}}', False),
-    ('```json\n{"facts":{},"sources":[]}\n```', False),
-    ('{"facts":{"claim":"unsupported"},"sources":[]}', True),
+    ('```json\n{"facts":[],"sources":[]}\n```', False),
+    ('{"facts":["unsupported"],"sources":[]}', True),
 ])
 def test_structural_checks_do_not_resolve_semantics(run, answer, structure):
     root = json_answer_control(run, answer)
@@ -472,7 +472,7 @@ def test_answer_and_mechanism_diagnostics_preserve_strict_native_gate(
     frozen["protocol"]["track"] = "controlled"
     frozen["protocol"]["workloads"][0]["tasks"][0]["expected_use"] = "required_miss"
     put(root / "run.json", frozen)
-    answer = '{"facts":{},"sources":[]}' if structure_pass else '{"facts":{}}'
+    answer = '{"facts":[],"sources":[]}' if structure_pass else '{"facts":{}}'
     json_answer_control(run, answer)
     native_receipt_control(root, quality)
 
@@ -671,7 +671,7 @@ def test_mask_exposes_only_selected_current_sources(run):
 def test_structural_failure_and_unresolved_semantics_block_either_arm_without_dropping_cost(run, identity):
     """Neither a mechanical failure nor unresolved semantics establishes success."""
     root, quality, _ = run
-    json_answer_control(run, '{"facts":{},"sources":[]}')
+    json_answer_control(run, '{"facts":[],"sources":[]}')
     invalid = '{"facts":{}}'
     def invalidate(events):
         events[-2]["item"]["text"] = invalid

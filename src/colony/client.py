@@ -24,7 +24,7 @@ from colony.models import (
     Source,
     Trail,
 )
-from colony.recall import RECALL_PREFERENCE
+from colony.recall import CALLER_PREFERENCE, RECALL_PREFERENCE
 from colony.security import fingerprint, private_write, scrub, token, verify
 from colony.usage import UsageJournal
 from colony.validation import PinnedSourcePaths, repo_file
@@ -334,6 +334,7 @@ class Client:
         response_profile: str | None = None,
         path_allowed=None,
         complete_recall: bool = False,
+        followup_caller: bool = False,
     ):
         budget = None
         negotiated_profile = False
@@ -404,6 +405,8 @@ class Client:
                     return finish({"hit": False, "reason": "git_context_unsupported"})
                 payload["git_context"] = context.model_dump()
             preference = {"prefer": RECALL_PREFERENCE} if complete_recall else {}
+            if followup_caller and not complete_recall:
+                preference = {"prefer": CALLER_PREFERENCE}
             result = self.request("/ask", payload, **preference)
             expected_profile = response_profile if negotiated_profile else None
             if (

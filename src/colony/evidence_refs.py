@@ -16,6 +16,10 @@ class EvidenceError(ValueError):
     """Fixed public error; never includes rejected paths or source content."""
 
 
+class UnknownEvidenceReference(EvidenceError):
+    """An observation could not be selected before publication."""
+
+
 @dataclass(frozen=True)
 class _Observation:
     ref: str
@@ -224,7 +228,7 @@ class EvidenceSession:
             for handle in references:
                 observation = self._observations.get(handle) if isinstance(handle, str) else None
                 if observation is None or observation.expires <= now:
-                    raise EvidenceError("Evidence reference unavailable or expired")
+                    raise UnknownEvidenceReference("Evidence reference unavailable or expired")
                 try:
                     _, data = repo_contents(self.workflow.repo, observation.ref,
                                             path_allowed=path_allowed, expected_target=observation.target)

@@ -196,6 +196,7 @@ def test_usage_and_attempt_stops_before_launch(tmp_path, monkeypatch, kind):
 
 def test_client_args_isolate_roles_and_repository(tmp_path):
     protocol = {'client': {'executable': 'codex', 'model': 'frozen', 'effort': 'low'}, 'target': {'python': 'python', 'mcp_args': ['--context-budget', '100']}, 'research': {'max_calls': 2}}
+    protocol['output'] = {'contract': OUTPUT_CONTRACT, 'format': 'json', 'answer_policy': 'last_agent_message'}
     team = {'homes': {'a': 'write-home', 'b': 'read-home'}}
     for phase, role in [('learn', 'write-home'), ('reuse', 'read-home')]:
         args = native._client_args(protocol, tmp_path, team, {'phase': phase}, tmp_path, 'colony', {'CODEX_HOME': 'private'}, ['source.py'])

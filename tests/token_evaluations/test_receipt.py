@@ -95,6 +95,41 @@ def test_native_argument_and_context_drift_rejected(native_run, change):
     assert not (root / "refused.json").exists()
 
 
+def test_prepared_writer_receipt_binds_host_cue_outside_source(tmp_path):
+    from test_protocol import manifest
+
+    from scripts.token_evaluation import initial_trace, native, receipt
+
+    protocol = manifest(tmp_path)
+    protocol.update(track='natural')
+    protocol['target'].update(adapter='task', startup_file_list=True, initial_caller_trace=True)
+    task = protocol['workloads'][0]['tasks'][0]
+    record = {'arguments': {'paths': ['entry.py']}, 'result': {'content': [
+        {'type': 'text', 'text': 'Source says "call publish before final."\nMore source.'}]}}
+    guidance = 'Use the configured task tools.'
+    body = native._prompt(protocol, task, guidance)
+    suffix = initial_trace.suffix(record)
+    path = tmp_path / 'prompts' / 'writer.txt'
+    path.parent.mkdir()
+    invocation = {'id': 'writer', 'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest(),
+                  'initial_caller_trace': record}
+
+    def retain(prompt):
+        raw = prompt.encode()
+        path.write_bytes(raw)
+        invocation['prompt_sha256'] = hashlib.sha256(raw).hexdigest()
+
+    retain(body + suffix)
+    receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+    with pytest.raises(ValueError, match='unexpected initial caller trace'):
+        receipt._prompt(tmp_path, invocation, protocol, {**task, 'phase': 'reuse'}, 'colony')
+
+    # The retained bytes and their hash still agree, but the host cue is missing.
+    retain(body + suffix.split('\n', 1)[1])
+    with pytest.raises(ValueError, match='initial caller trace delivery changed'):
+        receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+
+
 @pytest.mark.parametrize("change", ["missing", "bytes", "question_rebound", "guidance_rebound"])
 def test_native_prompt_file_and_captured_guidance_binding(native_run, change):
     root = native_run
@@ -191,7 +226,7 @@ def test_mocked_native_writer_round_trips_learn_and_read_only_receipts(tmp_path,
         def communicate(self, prompt, timeout):
             assert prompt and timeout > 0
             events = [{"type": "turn.started"}, {"type": "item.completed", "item": {
-                "type": "agent_message", "text": '{"facts":{},"sources":[]}'}},
+                "type": "agent_message", "text": '{"facts":[],"sources":[]}'}},
                 {"type": "turn.completed", "usage": {"input_tokens": 10,
                  "cached_input_tokens": 4, "output_tokens": 2}}]
             self.stdout.write(("\n".join(map(json.dumps, events)) + "\n").encode())

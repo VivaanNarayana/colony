@@ -11,7 +11,7 @@ import re
 import secrets
 from pathlib import Path
 
-from . import startup
+from . import initial_trace, startup
 from .adapters import allowed_tool, research_call, research_units
 from .evidence import _objects, _research, evaluate_mechanisms, verify_current_reads
 from .output import instruction
@@ -25,7 +25,7 @@ from .protocol import (
 )
 from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
 from .quality import CONTRACT as QUALITY_CONTRACT
-from .read_contract import split_reads
+from .read_contract import split_reads, trace_batch
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
@@ -72,7 +72,7 @@ def extract_answer(events_path, policy):
             "phase_guaranteed": bool(phases) and all(p is not None for p in phases)}
 
 
-def activity(events_path, adapter='ordinary', *, startup_observation=None, maximum=None):
+def activity(events_path, adapter='ordinary', *, startup_observation=None, maximum=None, host_trace=None):
     """Observe exact completed MCP calls and every JSON content block; never infer reuse."""
     counts = dict.fromkeys(("colony_calls", "research_calls", "hits", "misses", "stored",
                             "claimed_current_reads", "stale", "miss_or_research_advice", "claimed_validated_hits", "safe_refusals", "claimed_evidence_hits", "cache_misses", "unapproved_calls",
@@ -83,8 +83,8 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     counts['first_mcp_action'] = None
     reservations = []
     seen, completed, charged = {}, set(), {}
-    for number, line in enumerate(Path(events_path).read_text(encoding="utf-8").splitlines()):
-        event = json.loads(line)
+    lines = Path(events_path).read_text(encoding="utf-8").splitlines()
+    for number, event in enumerate([*initial_trace.events(host_trace), *map(json.loads, lines)]):
         if event.get("type") == "turn.started":
             # Item IDs are scoped to a turn; a later turn still incurs new calls.
             seen, completed, charged = {}, set(), {}
@@ -107,20 +107,22 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         server, tool = str(item.get("server", "")).lower(), item.get("tool")
         colony = server == "colony"
         allowed = allowed_tool(server, tool, adapter)
-        if first:
+        if first and not (host_trace is not None and number == 0):
             counts['physical_mcp_calls'] += 1
             counts['research_tool_calls'] += research_call(server, tool)
             if allowed and counts['first_mcp_action'] is None:
                 counts['first_mcp_action'] = server + '.' + tool
             counts["unapproved_calls"] += not allowed
             counts["colony_calls"] += colony
-            counts['task_adapter_calls'] += colony and tool in {'read', 'research', 'publish'}
+            counts['task_adapter_calls'] += colony and tool in {'read', 'trace_read', 'research', 'publish'}
             counts['task_publish_attempts'] += colony and tool == 'publish'
-        units = research_units(server, tool, item.get('arguments'))
+        units = research_units(server, tool, item.get('arguments'), item.get('result'))
         increment = max(0, units - charged.get(identity, 0))
         charged[identity] = max(units, charged.get(identity, 0))
         counts['research_calls'] += increment
-        if colony and tool == 'read':
+        if host_trace is not None and number == 0:
+            counts["host_initial_trace_units"] = increment
+        if colony and tool in {'read', 'trace_read'}:
             counts['task_read_attempts'] += increment
         if identity in completed:
             if event.get("type") == "item.completed":
@@ -154,6 +156,11 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                 continue
             if not isinstance(value, dict):
                 continue
+            if tool == 'trace_read':
+                bound = trace_batch(item, value)
+                if bound is not None:
+                    counts['task_reference_results'] += sum(isinstance(p.get('evidence_ref'), str)
+                                                            for p in bound[1]['results'])
             if tool == 'read':
                 counts['task_reference_results'] += sum(isinstance(v.get('evidence_ref'), str)
                     and 'error' not in v for _, v in split_reads(item, value))
@@ -256,7 +263,7 @@ def _load(run_dir):
         answer = extract_answer(path, manifest["output"]["answer_policy"])
         workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
         current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
-        configured = key[0] == 'colony' and startup.enabled(manifest)
+        configured = startup.enabled(manifest, key[0])
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
             completed=state == 'completed')
@@ -268,6 +275,16 @@ def _load(run_dir):
             startup_sessions.add(session)
         _require(isinstance(task.get("question"), str), "Missing frozen review question")
         event_values = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        host_trace = invocation.get("initial_caller_trace")
+        _require(result.get("initial_caller_trace_sha256") == (digest(host_trace) if host_trace is not None else None),
+                 "Host trace journal changed")
+        if host_trace is not None:
+            host_events = initial_trace.events(host_trace)
+            _require(configured and initial_trace.enabled(arm_protocol(manifest, key[0]), task, key[0])
+                     and current and host_trace['arguments']['paths'][0] in current['files']
+                     and startup_observation['transport_forwarded'] == 1,
+                     "Host caller trace outside admitted task scope")
+            event_values[:0] = host_events
         receipt_projection = collect_tool_receipts(event_values, current["files"] if current else {})
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
                      "state": state, "seconds": seconds, "phase": task["phase"],
@@ -280,11 +297,13 @@ def _load(run_dir):
                      'startup_file_list': startup_observation,
                      "activity": activity(path, 'ordinary' if invocation['arm'] == 'no_colony' else
                                           arm_protocol(manifest, invocation['arm']).get('target', {}).get('adapter', 'ordinary'),
-                                          startup_observation=startup_observation,
+                                          startup_observation=startup_observation, host_trace=host_trace,
                                           maximum=maximum if state == 'completed' else None),
                      **native_usage(path)})
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
+        if host_trace is not None:
+            rows[-1]["initial_caller_trace"] = host_trace
         from .publication_diagnostics import observation
         rows[-1]['publication_diagnostics'] = observation(
             root, identity, result.get('publication_trace_sha256'))
@@ -325,6 +344,11 @@ def review_subject(run_dir, run, manifest, row, case):
                       if json.loads(line)["id"] == row["id"])
         events = [json.loads(line) for line in (Path(run_dir) / "logs" / record.get("result", record)["events"])
                   .read_text(encoding="utf-8").splitlines()]
+        if record.get("initial_caller_trace_sha256"):
+            invocation = _read(Path(run_dir) / "control" / (row["id"] + "-invocation.json"))
+            trace = invocation["initial_caller_trace"]
+            _require(record["initial_caller_trace_sha256"] == digest(trace), "Host trace journal changed")
+            events[:0] = initial_trace.events(trace)
         receipt_projection = collect_tool_receipts(events, current["files"])
         # Only evidence delivered before the selected final answer is available.
         final = max((n for n, event in enumerate(events) if event.get("type") == "item.completed"
@@ -336,7 +360,7 @@ def review_subject(run_dir, run, manifest, row, case):
             if event.get("type") != "item.completed" or item.get("type") != "mcp_tool_call":
                 continue
             server = str(item.get("server", "")).lower()
-            if server == 'colony' and item.get('tool') == 'read':
+            if server == 'colony' and item.get('tool') in {'read', 'trace_read'}:
                 for value in _objects(item):
                     for got, _, _ in verified_reads(item, value, source_root, current['files'], task, pages=task_pages):
                         spans += got
@@ -361,9 +385,12 @@ def review_subject(run_dir, run, manifest, row, case):
         events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         receipt_projection = collect_tool_receipts(events, {})
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
+    evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
+    if record.get("initial_caller_trace_sha256"):
+        evidence_limit += " The first trace receipt came from the host and was delivered with the question."
     return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
             "observed_current_evidence": observed,
-            "evidence_limit": "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology.",
+            "evidence_limit": evidence_limit,
             "question": task["question"], "oracle": task["oracle"], "rubric": task["rubric"],
             "snapshot": task.get("snapshot"), "output": manifest["output"],
             "output_instruction": instruction(manifest["output"]),

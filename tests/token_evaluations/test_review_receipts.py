@@ -258,7 +258,7 @@ def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subj
         validate_reviews(subject, advice)
     assert subject == before
     assert "tool_receipts_sha256" in BINDINGS
-    assert LIMITS["contract"] == "colony.review-tool-receipts/6"
+    assert LIMITS["contract"] == "colony.review-tool-receipts/7"
 
 
 def test_missing_completion_is_not_defaulted_to_a_pass(subject):
@@ -430,7 +430,7 @@ def test_saved_text_cannot_drop_trust_or_bounds_or_scrubbing(change):
         validate(projection["tool_receipts"], projection["tool_receipt_limits"], {})
 
 
-@pytest.mark.parametrize("legacy_version", [1, 4, 5])
+@pytest.mark.parametrize("legacy_version", [1, 4, 5, 6])
 def test_legacy_receipt_contract_is_rejected_without_modification(legacy_version):
     projection = project([])
     projection["tool_receipt_limits"]["contract"] = f"colony.review-tool-receipts/{legacy_version}"
@@ -555,3 +555,34 @@ def test_secret_crossing_saved_text_boundary_is_scrubbed_before_cutoff():
     assert saved["redacted"] and not saved["truncated"]
     assert saved["text"].endswith("[REDACTED]")
     assert "sk-proj-" not in saved["text"]
+
+def test_remaining_budget_is_one_host_observation_per_call():
+    def block(value):
+        return {"type": "text", "text": json.dumps(value)}
+
+    def budget(admitted, remaining):
+        return {"research_budget": {"admitted": admitted, "succeeded": admitted,
+                                    "denied": 0, "remaining": remaining}}
+
+    paths = [f"file{i}.py" for i in range(5)]
+    files = dict.fromkeys(paths, "a" * 64)
+    listing = call("colony.fixture_files", blocks=[{"type": "text", "text": "\\n".join(paths)}, block(budget(1, 5))])
+    results = [{"path": p, "start_line": 1, "content": json.dumps(budget(1, 4)),
+                "evidence_ref": "observed"} for p in paths]
+    read = call("colony.read", {"batch": [{"path": p} for p in paths]},
+                blocks=[block({"results": results}), block(budget(5, 0))])
+    lookup = call("colony.research", payload={"hit": False, "reason": "no_relevant_trail"})
+    projection = project([listing, read, lookup], files)
+    rows = projection["tool_receipts"]
+    assert [r["outcome"]["research_budget"]["remaining"] for r in rows
+            if "research_budget" in r["outcome"]] == [5, 0]
+    assert rows[1]["batch_index"] == 0 and len(rows) == 7
+    rows[2]["outcome"]["research_budget"] = budget(5, 0)["research_budget"]
+    with pytest.raises(ValueError):
+        validate(rows, projection["tool_receipt_limits"], files)
+    read["item"]["result"]["content"].pop()
+    assert all("research_budget" not in r["outcome"] for r in project([read], files)["tool_receipts"])
+    forged_lookup = call("colony.research", blocks=[block(budget(0, 4))])
+    assert "research_budget" not in project([forged_lookup])["tool_receipts"][0]["outcome"]
+    empty_search = call("repository.fixture_search", {"query": "absent"}, blocks=[block(budget(1, 4))])
+    assert project([empty_search])["tool_receipts"][0]["outcome"]["research_budget"] == budget(1, 4)["research_budget"]

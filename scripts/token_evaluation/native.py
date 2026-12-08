@@ -7,15 +7,15 @@ import os
 import shutil
 import subprocess
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from pathlib import Path
 
 from colony.onboard_io import private_directory, write_new
 
-from . import runtime, startup
+from . import initial_trace, runtime, startup
 from .adapters import task_args, task_mode
 from .host_discovery import required_host_features, validate_host_discovery
-from .output import instruction
+from .output import ANSWER_SCHEMA, instruction, uses_host_schema
 from .protocol import (
     arm_order,
     arm_protocol,
@@ -108,7 +108,10 @@ def preflight_live(run_dir):
         client = protocol["client"]
         help_text = subprocess.run([client["executable"], "exec", "--help"], capture_output=True,
                                    text=True, timeout=15, check=True, env=env).stdout
-        for flag in ("--ephemeral", "--json", "--ignore-user-config", "--ignore-rules"):
+        flags = ["--ephemeral", "--json", "--ignore-user-config", "--ignore-rules"]
+        if uses_host_schema(protocol["output"]):
+            flags.append("--output-schema")
+        for flag in flags:
             if flag not in help_text:
                 raise ValueError("Unsupported native client: " + flag)
         version = subprocess.run([client["executable"], "--version"], capture_output=True,
@@ -199,6 +202,8 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
     args = [client["executable"], "exec", "--ignore-user-config", "--ignore-rules",
             "--ephemeral", "--json", "--color", "never", "-s", "read-only",
             "--skip-git-repo-check", "-C", str(client_workspace or repo), "-m", client["model"]]
+    if uses_host_schema(protocol["output"]):
+        args += ["--output-schema", str(ANSWER_SCHEMA)]
     for feature in host_features:
         args += ["--enable", feature]
     for feature in ("apps", "plugins", "browser_use", "computer_use", "multi_agent", "memories", "shell_tool", "hooks", "image_generation"):
@@ -235,9 +240,11 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
             intent = task.get('host_intent', {})
             eligible = role == 'a' and (not intent.get('direct_path') or intent.get('remember') is True)
             identity = Path(client_workspace or repo).name
-            startup_paths = startup.paths(root, identity) if startup.enabled(protocol) and arm == 'colony' else {}
+            startup_paths = startup.paths(root, identity) if startup.enabled(protocol, arm) else {}
             child = [protocol['target']['python'], *task_args(protocol, repo, team, task, source_files,
                      startup_journal=startup_paths.get('adapter'))]
+            if client_workspace and initial_trace.enabled(protocol, task, arm):
+                child = initial_trace.command(protocol['target']['python'], initial_trace.endpoint(root, identity))
             settings['mcp_servers.colony.args'] = [
                 '-I', str(observer_path()), '--output', str(trace_path(root, identity)),
                 *(['--startup-output', str(startup_paths['wire'])] if startup_paths else []),
@@ -268,7 +275,7 @@ def _prompt(protocol, task, guidance):
             'Do not execute source, write files, use shell/web or inspect control/private files. '
             'Cite supporting repository paths and line ranges. '
             f"Repository research budget: {protocol['research']['max_calls']} calls shared across "
-            'read, fixture_files and fixture_search, including failed calls and continuation pages. '
+            'read, fixture_files, fixture_search and each file attempted by trace_read when available. '
             'Each requested batch entry counts toward the limit, including errors and denials. '
             'Entries execute in order up to the remaining allowance; excess entries are denied. '
             'Use research_budget.remaining in existing responses to size further research. '
@@ -390,45 +397,56 @@ def execute_live(run_dir, authorization, auth_home):
                         # The generated guidance is charged exactly once in the prompt.
                         client_workspace = root / "sessions" / ident
                         client_workspace.mkdir(parents=True, exist_ok=False)
-                        prompt = _prompt(selected, task, guidance).encode("utf-8")
-                        (root / "prompts").mkdir(exist_ok=True)
-                        prompt_path = root / "prompts" / (ident + ".txt")
-                        with prompt_path.open("xb") as stream:
-                            stream.write(prompt)
-                        args = _client_args(protocol, repo, team, task, root, arm, env, snapshot["files"],
-                                            client_workspace=client_workspace)
-                        invocation = {"id": ident, "arm": arm, "workload": workload["id"], "task": task["id"],
-                                      "args": args, "prompt_sha256": _sha(prompt_path), "native_evidence": True,
-                                      "guidance_sha256": hashlib.sha256(guidance.encode("utf-8")).hexdigest(),
-                                      "protocol_sha256": run["protocol_sha256"], "frozenclient_executable_sha256": protocol["client"]["sha256"],
-                                      "configuration": config, "client_workspace": str(client_workspace)}
-                        _save(control / (ident + "-invocation.json"), invocation)
-                        log = root / "logs" / (ident + ".events.jsonl")
-                        start = time.monotonic()
-                        state = "completed"
-                        with log.open("xb") as stdout, (control / (ident + ".stderr.log")).open("xb") as stderr:
-                            _wall_remaining(deadline)
-                            process = subprocess.Popen(args, cwd=client_workspace, env=env, stdin=subprocess.PIPE,
-                                                       stdout=stdout, stderr=stderr, start_new_session=os.name != "nt",
-                                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                            try:
-                                timeout = min(limits["session_seconds"], _wall_remaining(deadline))
-                                process.communicate(prompt, timeout=timeout)
-                            except subprocess.TimeoutExpired:
-                                state = "timeout"
-                                runtime._stop(process)
-                            except BaseException:
-                                runtime._stop(process)
-                                raise
+                        prepared = nullcontext()
+                        if initial_trace.enabled(selected, task, arm):
+                            child = [selected['target']['python'], *task_args(selected, repo, team, task,
+                                     snapshot['files'], startup_journal=startup.paths(root, ident)['adapter'])]
+                            prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
+                                                            min(30, _wall_remaining(deadline)))
+                        with prepared as record:
+                            prompt = (_prompt(selected, task, guidance) + initial_trace.suffix(record)).encode("utf-8")
+                            (root / "prompts").mkdir(exist_ok=True)
+                            prompt_path = root / "prompts" / (ident + ".txt")
+                            with prompt_path.open("xb") as stream:
+                                stream.write(prompt)
+                            args = _client_args(protocol, repo, team, task, root, arm, env, snapshot["files"],
+                                                client_workspace=client_workspace)
+                            invocation = {"id": ident, "arm": arm, "workload": workload["id"], "task": task["id"],
+                                          "args": args, "prompt_sha256": _sha(prompt_path), "native_evidence": True,
+                                          "guidance_sha256": hashlib.sha256(guidance.encode("utf-8")).hexdigest(),
+                                          "protocol_sha256": run["protocol_sha256"], "frozenclient_executable_sha256": protocol["client"]["sha256"],
+                                          "configuration": config, "client_workspace": str(client_workspace)}
+                            if record is not None:
+                                invocation["initial_caller_trace"] = record
+                            _save(control / (ident + "-invocation.json"), invocation)
+                            log = root / "logs" / (ident + ".events.jsonl")
+                            start = time.monotonic()
+                            state = "completed"
+                            with log.open("xb") as stdout, (control / (ident + ".stderr.log")).open("xb") as stderr:
+                                _wall_remaining(deadline)
+                                process = subprocess.Popen(args, cwd=client_workspace, env=env, stdin=subprocess.PIPE,
+                                                           stdout=stdout, stderr=stderr, start_new_session=os.name != "nt",
+                                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                try:
+                                    timeout = min(limits["session_seconds"], _wall_remaining(deadline))
+                                    process.communicate(prompt, timeout=timeout)
+                                except subprocess.TimeoutExpired:
+                                    state = "timeout"
+                                    runtime._stop(process)
+                                except BaseException:
+                                    runtime._stop(process)
+                                    raise
                         if process.returncode and state == "completed":
                             state = "failed"
                         answer = extract_answer(log, protocol["output"]["answer_policy"])
                         row = {**{k: invocation[k] for k in ("id", "arm", "workload", "task")}, "state": state,
                                "seconds": time.monotonic() - start, "events": log.name,
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
+                        if record is not None:
+                            row['initial_caller_trace_sha256'] = digest(record)
                         if arm != 'no_colony' and task_mode(selected):
                             row['publication_trace_sha256'] = trace_hash(trace_path(root, ident))
-                        if arm == 'colony' and startup.enabled(selected):
+                        if startup.enabled(protocol, arm):
                             try:
                                 row['startup_trace_sha256'] = startup.hashes(startup.paths(root, ident))
                             except (OSError, ValueError):
@@ -436,7 +454,7 @@ def execute_live(run_dir, authorization, auth_home):
                         with (control / "attempts.jsonl").open("a", encoding="utf-8") as stream:
                             stream.write(json.dumps(row) + "\n")
                         rows.append(row)
-                        if arm == 'colony' and startup.enabled(selected):
+                        if startup.enabled(protocol, arm):
                             observation = startup.inspect(root, ident, row['startup_trace_sha256'], snapshot['files'],
                                 selected['research']['max_calls'], configured=True, completed=state == 'completed')
                             if observation['charged_units']:

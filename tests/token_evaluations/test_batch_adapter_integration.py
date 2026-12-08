@@ -165,3 +165,87 @@ def test_real_stdio_batch_and_shared_limit(batch_server, identity):
             assert denied.isError and 'Research call limit' in denied.content[0].text
             assert json.loads(denied.content[0].text)['research_budget']['denied'] == 1
     asyncio.run(asyncio.wait_for(check(), 30))
+
+
+@pytest.mark.parametrize("limit", [1, 3])
+def test_caller_read_charges_expansion_and_binds_only_observed_files(identity, tmp_path, limit):
+    from scripts.token_evaluation.adapters import research_units
+    from scripts.token_evaluation.read_contract import trace_batch
+    from scripts.token_evaluation.report import activity
+    from scripts.token_evaluation.tool_receipts import collect, validate
+
+    client, repo, _ = identity
+    files = {"entry.py": "from rules import LIMIT\nfrom loop import run\n",
+             "rules.py": "LIMIT = 3\n", "loop.py": "def run(): pass\n"}
+    for path, content in files.items():
+        (repo / path).write_bytes(content.encode())
+    server = create_server(client.home, repo, "What is the maximum request count?", list(files), limit,
+                           read_only=True, startup_journal=tmp_path / "startup.jsonl")
+    assert "trace_read" in {t.name for t in asyncio.run(server.list_tools())}
+    args = {"paths": ["entry.py"]}
+    blocks = [b.model_dump() for b in asyncio.run(server.call_tool("trace_read", args))]
+    result = {"content": blocks}
+    assert research_units("colony", "trace_read", args, result) == 3
+    value = json.loads(blocks[0]["text"])
+    budget = json.loads(blocks[-1]["text"])["research_budget"]
+    assert budget == {"admitted": limit, "denied": 3-limit, "succeeded": limit, "remaining": 0}
+    item = {"tool": "trace_read", "arguments": args, "result": result}
+    hashes = {p: hashlib.sha256(s.encode()).hexdigest() for p, s in files.items()}
+    seen = verified_reads(item, value, repo, hashes, {})
+    assert len(seen) == limit and all(lines and source for lines, source, _ in seen)
+    assert trace_batch(item, {**value, "observed_trace_paths": []}) is None
+    item.update(type="mcp_tool_call", server="colony", id="t1", status="completed")
+    events = [{"type": "item.completed", "item": item},
+              {"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}]
+    log = tmp_path / "events.jsonl"
+    log.write_text("\n".join(json.dumps(e) for e in events))
+    counts = activity(log, "task")
+    assert counts["research_calls"] == 3 and counts["research_unresolved_units"] == 0
+    projected = collect(events, hashes)
+    validate(projected["tool_receipts"], projected["tool_receipt_limits"], hashes)
+    receipt, = projected["tool_receipts"]
+    assert receipt["tool"] == "colony.trace_read" and len(receipt["outcome"]["returned_paths"]) == limit
+
+
+@pytest.mark.parametrize(("names", "question", "expected"), [
+    (["app/controller.py", "queue.py"], "What is the maximum call count?", 'paths=["app/controller.py"]'),
+    (["app/controller.py", "remote.py"], "How many wire attempts using remote.py?",
+     'paths=["app/controller.py","remote.py"]'),
+    (["a/controller.py", "b/handler.py"], "What is the maximum call count?", "[outermost caller]"),
+])
+def test_caller_navigation_suggests_only_unambiguous_scoped_paths(names, question, expected):
+    from colony.task_startup import StartupFiles
+
+    files = StartupFiles(names, 6, None, None)
+    assert expected in files._caller_guidance(question, "wire" not in question)
+
+
+@pytest.mark.parametrize("names,expected", [
+    (["handler.py", "rules.py"], True),
+    (["handler.py", "router.py"], False),
+    (["rules.py"], False),
+])
+def test_outer_count_writer_traces_only_with_a_unique_caller(identity, tmp_path, names, expected):
+    client, repo, _ = identity
+    for name in names:
+        (repo / name).write_bytes(b"from rules import LIMIT" if name == "handler.py" else b"LIMIT = 2")
+    server = create_server(client.home, repo, "How many requests occur?", names, 6,
+                           startup_journal=tmp_path / "startup.jsonl")
+    assert ("trace_read" in {t.name for t in asyncio.run(server.list_tools())}) == expected
+    if expected:
+        result = call(server, "trace_read", paths=["handler.py"])
+        assert [page["path"] for page in result["results"]] == ["handler.py", "rules.py"]
+        assert result["evidence_refs"] == ["batch:handler.py", "batch:rules.py"]
+        assert "caller interface only" in result["count_guidance"]
+
+
+def test_malformed_single_read_can_recover_within_remaining_budget(batch_server):
+    server = batch_server(max_calls=2)
+    with pytest.raises(ToolError) as error:
+        asyncio.run(server.call_tool("read", {"files": ["settings.py"]}))
+    failure = json.loads(str(error.value))
+    assert 'read(path="...")' in failure["error"] and "settings.py" not in failure["error"]
+    assert failure["research_budget"] == {"admitted": 1, "denied": 0, "succeeded": 0, "remaining": 1}
+    blocks = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(blocks[0].text)["content"] == "TIMEOUT = 30"
+    assert json.loads(blocks[-1].text)["research_budget"]["remaining"] == 0

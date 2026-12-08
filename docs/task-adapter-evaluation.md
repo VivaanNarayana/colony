@@ -6,12 +6,11 @@ revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
 historical runs with this implementation.
 
-Use `template --startup-file-list` with `--adapter task` to opt in on the
-candidate. The installed candidate runtime decides whether the frozen task scope
-qualifies at initialization. The fixture adapter shares the existing quota across
-startup, discovery and reads. Preflight checks the initialized transport and
-reconciles the first real read against the charge. Completed candidate receipts
-include a matched initialization record for both listing and fallback routes.
+Enable charged startup filenames independently with `--startup-file-list` for
+the candidate and `--main-startup-file-list` for main. Each enabled arm requires
+the task adapter and a runtime supporting startup lists. Preflight and reporting
+verify its initialization receipt and discovery charge. No-Colony uses ordinary
+discovery. Omitting either flag preserves that arm's original configuration.
 
 Version `/17` shares the exact source-listing and literal-search descriptions and
 argument schemas between the task boundary and No-Colony research server. Search
@@ -116,7 +115,7 @@ earlier verified reads in the same attempt. Lookup-provided saved answers remain
 explicitly untrusted, separate from verified current source excerpts. Completion,
 correctness and grounding remain separate, with the original strict checks.
 
-Both current main and PR15 contain PR25–27. Task versus task compares their
+Both current main and PR15 contain PR25â€“27. Task versus task compares their
 combined configurations; it does not isolate the package's incremental effect.
 An adapter-on/off experiment must be declared separately and must use the same
 public questions and limits. The new explicit-path catalog is a prospective

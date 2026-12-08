@@ -137,7 +137,40 @@ class StartupFiles:
             self.observe(self.receipt.copy())
         return remaining
 
-    def instructions(self, evidence, *, eligible, may_publish):
+    @property
+    def caller_root(self):
+        # A name is a navigation hint. Charged reads establish the actual call path.
+        entry_points = [p for p in self.paths if _disclosable_name(p) and re.search(
+            r"(?:^|[/_-])(?:main|entrypoint|controller|handler|dispatcher|router)\.py$", p, re.I)]
+        return entry_points[0] if len(entry_points) == 1 else None
+
+    def _caller_guidance(self, question, outer_count):
+        root = self.caller_root
+        roots = [root] if root else []
+        if not outer_count:
+            named = [p for p in self.paths if re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", question)]
+            if not roots or not named:
+                return "First trace_read(paths=[outermost caller, named adapter]). Include caller wiring and config."
+            roots = list(dict.fromkeys([*roots, *named])) if roots else []
+        argument = json.dumps(roots, separators=(",", ":")) if roots else "[outermost caller]"
+        return f"First trace_read(paths={argument}). Follow its imports. Cite wiring; stop at the requested layer."
+
+    def _default_guidance(self, remaining):
+        definitions = [p for p in self.paths if re.search(
+            r"(?:^|[._-])(?:config(?:uration)?|defaults?|settings|policy|policies)(?:$|[._-])",
+            Path(p).stem, re.I,
+        )]
+        if remaining < 1:
+            return "No source-read units remain."
+        if len(definitions) == 1:
+            return f"First read(path={json.dumps(definitions[0])}). Cite the default at its definition."
+        if definitions and len(definitions) <= remaining:
+            entries = json.dumps([{"path": p} for p in definitions], separators=(",", ":"))
+            return f"First read(batch={entries}). Cite the default at its definition."
+        return "Find the default definition. Read its matching path if needed."
+
+    def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False,
+                     caller_question=None, scalar_default=False):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -150,13 +183,32 @@ class StartupFiles:
                     or len({path.lower() for path in self.paths}) != len(self.paths)):
                 return None
             paths_json = json.dumps(self.paths, separators=(",", ":"))
-            guidance = "Cite reads. Gaps unknown. Lookup on request/change. "
-            if may_publish:
-                guidance += "Publish new behavior. "
-            guidance += "Count requested/bound sends. Escapes stop retries. Tries=1+retries."
+            if caller_question is not None:
+                guidance = self._caller_guidance(caller_question, outer_count)
+                if may_publish:
+                    guidance += " Publish from those lines before final."
+            elif may_publish and outer_count:
+                guidance = ("Read config, caller and outer loop only. Skip unselected adapters. "
+                            "Publish that caller rule and answer at the same layer.")
+            elif outer_count:
+                guidance = ("One batch: read only config, caller and outer loop. "
+                            "Stop at the requested interface. Skip adapter internals.")
+            elif populated:
+                guidance = ("Read defaults at their definition. For changed behavior batch config, "
+                            "caller and loop. Cite reads.")
+            else:
+                action = "Publish new rules before final (0 read units)." if may_publish else "Lookup on request/change."
+                guidance = (f"Cite reads. Gaps unknown. {action} Count requested/bound sends. "
+                            "Escapes stop retries. Tries=1+retries.")
 
             def preview(remaining):
-                return f"read(batch): {paths_json} End files. {remaining} left. {guidance}"
+                prefix = f"Task paths: {paths_json} End files. {remaining} left. "
+                if scalar_default:
+                    hint = self._default_guidance(remaining)
+                    if len(prefix + hint) > STARTUP_PREVIEW_CHARS:
+                        hint = "Read the default at its definition."
+                    return prefix + hint
+                return prefix + guidance
 
             try:
                 if len(preview(self.unit_limit - 1)) > STARTUP_PREVIEW_CHARS:

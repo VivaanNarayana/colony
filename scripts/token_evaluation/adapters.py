@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from .read_contract import read_units
+from .research_budget import receipt
 
 
 def task_mode(protocol):
@@ -29,10 +30,15 @@ def task_args(protocol, repo, team, task, files, *, startup_journal=None):
 
 
 def research_call(server, tool):
-    return server == 'repository' or (server == 'colony' and tool in {'read', 'fixture_files', 'fixture_search'})
+    return server == 'repository' or (server == 'colony' and tool in {'read', 'trace_read', 'fixture_files', 'fixture_search'})
 
 
-def research_units(server, tool, arguments):
+def research_units(server, tool, arguments, result=None):
+    if server == 'colony' and tool == 'trace_read':
+        budgets = [v for b in (result or {}).get('content', []) if (v := receipt(b)) is not None]
+        if len(budgets) == 1:
+            return max(1, budgets[0]['admitted'] + budgets[0]['denied'])
+        return 1
     if server == 'colony' and tool == 'read':
         return read_units(arguments)
     return int(research_call(server, tool))
@@ -40,6 +46,6 @@ def research_units(server, tool, arguments):
 
 def allowed_tool(server, tool, adapter='ordinary'):
     if adapter == 'task':
-        return server == 'colony' and tool in {'read', 'research', 'publish', 'fixture_files', 'fixture_search'}
+        return server == 'colony' and tool in {'read', 'trace_read', 'research', 'publish', 'fixture_files', 'fixture_search'}
     return ((server == 'repository' and tool in {'fixture_files', 'fixture_read', 'fixture_search'})
             or (server == 'colony' and tool in {'ask', 'push'}))

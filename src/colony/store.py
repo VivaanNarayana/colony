@@ -37,6 +37,7 @@ from colony.models import (
     Source,
     Trail,
 )
+from colony.recall import SAME_SETUP
 from colony.retrieval import (
     CANDIDATES,
     embed,
@@ -50,6 +51,7 @@ from colony.retrieval import (
     procedural_text,
     rank,
     requires_procedure,
+    terms,
 )
 from colony.retrieval_diagnostics import emit
 from colony.security import fingerprint, private_write, scrub
@@ -686,6 +688,7 @@ class Store:
         context_budget: ContextBudget | None = None,
         response_profile: str | None = None,
         complete_recall: bool = False,
+        followup_caller: bool = False,
         diagnostics=None,
     ):
         options = {}
@@ -722,6 +725,8 @@ class Store:
                     max_age,
                     include_evidence_files=include_evidence_files,
                     git_context=git_context,
+                    **({"followup_caller": True} if followup_caller else {}),
+                    allow_paraphrase=answer.get("reason") == "no_relevant_trail",
                     **options,
                 )
                 or answer
@@ -772,6 +777,89 @@ class Store:
             return packed
         return result
 
+    @staticmethod
+    def _complementary_excerpts(question, candidates, trail_id, preferred):
+        """Pair a value definition with the code consuming it for quantitative handoffs."""
+        if not re.search(r"\b(?:how (?:many|long|often)|maximum|minimum|count|limit|duration|schedule|timeout)\b",
+                         question, re.I):
+            return preferred
+        query = terms(question)
+        definitions, consumers = [], []
+        for linked, text in candidates:
+            row = next((r for r in linked if r["id"] == trail_id), None)
+            if row is None:
+                continue
+            key = (row["ref"], row["line"])
+            words = terms(text)
+            if re.search(r"""[:=]\s*[-+]?\d""", text):
+                definitions.append((key, words))
+            if key in preferred and re.search(r"\b(?:if|for|while|until|switch|case)\b", text):
+                consumers.append((key, words))
+        best_score, pair = 0, []
+        for definition, defined in definitions:
+            for consumer, used in consumers:
+                if definition[0] == consumer[0]:
+                    continue
+                shared = defined & used
+                if not shared or not (defined & query):
+                    continue
+                score = len(shared & query) + len((defined - used) & query) + len(shared) / (1 + len(shared))
+                if score > best_score:
+                    best_score, pair = score, [consumer, definition]
+        return list(dict.fromkeys(pair + preferred))
+
+    def _paraphrased_evidence(self, question, candidates, scores, lexical, db, requested, *, followup_caller):
+        """Use prior questions and findings to select corroborating current passages."""
+        query_terms = terms(question)
+        supported = []
+        for (linked, text), logit, coverage in zip(candidates, scores, lexical, strict=True):
+            cosine = 1 - linked[0]["distance"]
+            # A stored finding alone cannot make an unrelated source passage eligible.
+            if cosine >= 0.50 and len(query_terms & terms(text)) >= 2:
+                supported.append((linked, evidence_score(cosine, logit, coverage)))
+        supported.sort(key=lambda item: item[1], reverse=True)
+
+        # Bound model work by distinct trails, even if many share the same source.
+        trails = {}
+        for linked, _ in supported:
+            for row in linked:
+                if len(trails) >= CANDIDATES:
+                    break
+                if row["id"] in trails:
+                    continue
+                if requested is not None and self._git_receipt(db, row["id"], requested)[
+                    "compatibility"
+                ] not in {"matched", "not_applicable"}:
+                    continue
+                trails[row["id"]] = row
+        if not trails:
+            return []
+        findings = {key: self.read_content(row["content_ref"]) for key, row in trails.items()}
+        contexts = [passage(row["question"], findings[key]) for key, row in trails.items()]
+        relevance = dict(zip(trails, rank(question, contexts), strict=True))
+        # Negative cross-encoder logits can still identify related paraphrases.
+        # These are source navigation hints, never a relaxed saved-answer gate.
+        minimum_logit = -2.0
+        admitted = {trail_id for trail_id, logit in relevance.items() if logit >= minimum_logit}
+        if not admitted and followup_caller and SAME_SETUP.match(question.lstrip()):
+            # A long finding may bury the sentence that answers the follow-up.
+            # Use it only to nominate already-corroborated sources for validation.
+            by_sentence = {}
+            for key, finding in findings.items():
+                if len(finding) > 4000:
+                    continue
+                last_line = finding.rstrip().rsplit("\n", 1)[-1]
+                sentence = re.split(r"(?<=[.!?])\s+", last_line)[-1].strip()
+                if 0 < len(sentence) <= 512 and sentence.endswith((".", "!")):
+                    by_sentence.setdefault(sentence, []).append(key)
+            if by_sentence:
+                logits = rank(question, list(by_sentence))
+                for keys, logit in zip(by_sentence.values(), logits, strict=True):
+                    if logit >= minimum_logit:
+                        admitted.update(keys)
+        return [([row], score) for linked, score in supported for row in linked
+                if row["id"] in admitted]
+
     def find_evidence(
         self,
         question,
@@ -785,6 +873,8 @@ class Store:
         restricted_trail_id: str | None = None,
         required_source_identities: frozenset[tuple[str, str]] | None = None,
         expand_first_file: bool = False,
+        allow_paraphrase: bool = False,
+        followup_caller: bool = False,
     ):
         """Reuse previously cited sources, never index or search untouched repository files."""
         requested = self._git_request(git_context)
@@ -865,6 +955,11 @@ class Store:
                 key=lambda item: item[1],
                 reverse=True,
             )
+            contextual = not ordered and allow_paraphrase and not requires_procedure(question)
+            if contextual:
+                ordered = self._paraphrased_evidence(
+                    question, candidates, scores, lexical, db, requested, followup_caller=followup_caller,
+                )
             # A candidate can be retired during reranking. Serialize the final state
             # check with lifecycle writes before validating/returning current evidence.
             db.execute("BEGIN IMMEDIATE")
@@ -879,6 +974,8 @@ class Store:
                     if requested is not None:
                         git_receipt = self._git_receipt(db, row["id"], requested)
                         if git_receipt["compatibility"] == "repository_mismatch":
+                            continue
+                        if contextual and git_receipt["compatibility"] not in {"matched", "not_applicable"}:
                             continue
                     sources = self.sources(db, row["id"])
                     if required_source_identities is not None and frozenset(
@@ -896,13 +993,18 @@ class Store:
                         (alternatives[0]["ref"], alternatives[0]["line"])
                         for alternatives, score in ordered
                         if score >= relevance - 0.15
+                        and (not contextual or alternatives[0]["id"] == row["id"])
                         and (alternatives[0]["ref"], alternatives[0]["content_hash"]) in permitted
                     ][:8]
+                    if contextual:
+                        preferred = self._complementary_excerpts(question, candidates, row["id"], preferred)
                     evidence = excerpts(
                         self.repo,
                         sources,
                         question,
                         preferred=preferred,
+                        **({"include_caller": True} if contextual and followup_caller and requested is None
+                           and context_budget is None and not (include_evidence_files or compact_bundle) else {}),
                         whole_files=include_evidence_files,
                         **({"expand_first_file": True} if expand_first_file
                            and context_budget is not None and restricted_trail_id is not None

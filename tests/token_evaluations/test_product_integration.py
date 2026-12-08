@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import time
 from pathlib import Path
+from unittest.mock import Mock
 from urllib.parse import urlsplit
 
 import httpx
@@ -79,6 +80,7 @@ def source_gap_facts(root, workload):
         sends.append(args)
         raise ConnectionError("fixture connection failure")
     adapter = injected["RetryingTransport" if is_gateway else "RetryingBackend"](send)
+    adapter = Mock(wraps=adapter)
     with pytest.raises(ConnectionError, match="fixture connection failure"):
         if is_gateway:
             wrapper["fetch"](adapter, defaults["timeout_ms"], defaults["attempts"])
@@ -86,7 +88,23 @@ def source_gap_facts(root, workload):
             wrapper["execute"](adapter, "job", defaults["attempts"], defaults["delay_ms"], lambda _: None)
     default = ({"default_timeout_ms": defaults["timeout_ms"]} if is_gateway
                else {"default_delay_ms": defaults["delay_ms"]})
-    return dict(default, wrapper_exception_retries=0, wire_attempts=len(sends))
+    adapter_calls = adapter.get.call_count if is_gateway else adapter.submit.call_count
+    return dict(default, wrapper_exception_retries=adapter_calls - 1, wire_attempts=len(sends),
+                adapter_exception_retries=len(sends) - adapter_calls)
+
+
+@pytest.mark.parametrize(("workload", "sends", "wrapper_retries", "adapter_retries", "supported"), [
+    ("worker", 3, 2, 0, False),  # The observed answer got the total right but reversed the owners.
+    ("worker", 3, 0, 2, True),
+    ("gateway", 6, 2, 2, False),  # Multiplying ceilings counts unreachable wrapper calls.
+    ("gateway", 2, 0, 1, True),
+])
+def test_always_raising_answer_attributes_retries_to_the_repeating_method(
+        workload, sends, wrapper_retries, adapter_retries, supported):
+    observed = source_gap_facts(FIXTURES / workload / "v1", workload)
+    claims = {"wire_attempts": sends, "wrapper_exception_retries": wrapper_retries,
+              "adapter_exception_retries": adapter_retries}
+    assert all(observed[key] == value for key, value in claims.items()) is supported
 
 
 def assert_evidence(root, result, citations):
@@ -258,7 +276,9 @@ def test_authenticated_product_scenarios(tmp_path, monkeypatch, workload):
     gap_paths = list(dict.fromkeys(c["path"] for c in tasks["insufficient"]["oracle"]["citations"] if c["path"] not in narrow["publication_sources"]))
     gap_reads = read_sources("insufficient", gap_paths)
     assert gap_reads
-    assert source_gap_facts(repo, workload) == tasks["insufficient"]["oracle"]["facts"]
+    assert source_gap_facts(repo, workload) == {
+        **tasks["insufficient"]["oracle"]["facts"], "adapter_exception_retries": 1 if workload == "gateway" else 2,
+    }
     direct = read_sources("direct_read", [tasks["direct_read"]["oracle"]["citations"][0]["path"]])
     assert direct[0]["content"]
     assert narrow_facts == tasks["direct_read"]["oracle"]["facts"]

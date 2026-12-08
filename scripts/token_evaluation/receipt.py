@@ -42,6 +42,7 @@ def _settings(args):
 
 
 def _prompt(root, invocation, protocol, task, arm):
+    from . import initial_trace
     from .native import _prompt as build_prompt
 
     path = root / "prompts" / (invocation["id"] + ".txt")
@@ -55,6 +56,12 @@ def _prompt(root, invocation, protocol, task, arm):
         text = raw.decode("utf-8")
     except (OSError, UnicodeError):
         raise ValueError("Native receipt retained prompt is missing or invalid") from None
+    record = invocation.get('initial_caller_trace')
+    if record is not None:
+        _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
+        suffix = initial_trace.suffix(record)
+        _require(text.endswith(suffix), "initial caller trace delivery changed")
+        text = text[:-len(suffix)]
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
     if arm == "no_colony" or guidance_hash == empty_hash:

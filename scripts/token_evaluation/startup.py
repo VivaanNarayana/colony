@@ -6,10 +6,13 @@ from pathlib import Path
 
 RECORD_SUFFIXES = {'adapter': '.startup.adapter.jsonl', 'wire': '.startup.wire.json'}
 STARTUP_RECEIPT = 'colony.startup-file-evaluation/1'
+# The older label remains in use on previously released targets.
+HINT_PREFIXES = ('Task paths: ', 'read(batch): ')
 
 
-def enabled(protocol):
-    return protocol.get('target', {}).get('startup_file_list') is True
+def enabled(protocol, arm='colony'):
+    target = {'colony': 'target', 'main': 'main_target'}.get(arm)
+    return target is not None and protocol.get(target, {}).get('startup_file_list') is True
 
 
 def paths(root, identity):
@@ -46,12 +49,12 @@ class StartupJournal:
 
     def initialize(self, instructions):
         if not self.initialized:
-            hint_present = instructions.startswith('read(batch): ')
+            hint_present = instructions.startswith(HINT_PREFIXES)
             if hint_present:
                 if not self.charged:
                     raise ValueError('Startup instructions have no charge')
-                listing = f'read(batch): {self.scope} End files. {self.remaining} left.'
-                if not instructions.startswith(listing):
+                listing = f'{self.scope} End files. {self.remaining} left.'
+                if not instructions.startswith(tuple(prefix + listing for prefix in HINT_PREFIXES)):
                     raise ValueError('Startup instructions do not match the charged scope and budget')
             self._record({'event': 'initialize', 'instructions_sha256': sha256(instructions),
                           'hint_present': hint_present})

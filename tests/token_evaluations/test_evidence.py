@@ -44,6 +44,27 @@ def trace(tmp_path):
     return tmp_path, manifest, events, answer, read, evaluate
 
 
+@pytest.mark.parametrize('variant', ['verified', 'unobserved', 'denied', 'second_read', 'edited'])
+def test_trace_publication_selectors_require_one_complete_observed_batch(trace, variant):
+    _, manifest, events, _, read, evaluate = trace
+    manifest['workloads'][0]['tasks'][0]['question'] = 'alpha beta'
+    page = {'path': 'a.py', 'start_line': 1, 'end_line': 2, 'content': read['content'],
+            'complete_file': True, 'evidence_ref': 'a' * 24}
+    value = {'observed_trace_paths': ['a.py'], 'results': [page]}
+    if variant == 'unobserved':
+        value['observed_trace_paths'] = []
+    elif variant == 'denied':
+        value['results'].append({'error': 'denied', 'evidence_ref': None})
+    elif variant == 'edited':
+        page['content'] = 'unobserved content'
+    reads = [call('colony', 'trace_read', {'paths': ['a.py']}, value)]
+    if variant == 'second_read':
+        reads.append(call('colony', 'read', {'path': 'a.py'}, page))
+    args = {'applicability': 'settings', 'content': 'alpha is 1', 'evidence_refs': ['batch:a.py']}
+    events['learn'] = reads + [call('colony', 'publish', args, {'stored': True, 'id': 'memory'})]
+    assert evaluate()['learn']['publication'] == (variant == 'verified')
+
+
 def test_chronological_publication_and_hit(trace):
     *_, evaluate = trace
     proof = evaluate()

@@ -244,14 +244,15 @@ def test_real_client_completed_recall_keeps_disjoint_ranked_passages(transport, 
     caller = f"{header}\n\n{filler}\n\n# final policy note"
     (repo / "caller.py").write_text(caller, encoding="utf-8")
     (repo / "policy.py").write_text("def select(): return 1", encoding="utf-8")
-    finding = Trail(id="b" * 32, namespace="team", question="Recall the saved policy note.",
+    finding = Trail(id="b" * 32, namespace="team", question="Recall the saved finding about policy selection.",
                     content="The caller delegates selection.",
                     sources=[snapshot(repo, ref) for ref in ("caller.py", "policy.py")])
     assert client.push(finding)["stored"]
     monkeypatch.setattr(context, "keyword_coverage", lambda q, passages: [
         float("def caller" in text or "final policy note" in text) for text in passages])
     task = TaskMCP(Workflow(client, "team", repo, read_only=True), finding.question)
-    task._recall_first = True
+    assert task._wants_saved_finding
+    task._recall_first = task._wants_saved_finding
     wire = json.loads(asyncio.run(task.call_tool("research", {}))[0].text)
     assert len(responses) == 1 and wire["content"] == finding.content
     first, last, dependency = wire["evidence"]

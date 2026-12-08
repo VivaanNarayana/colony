@@ -89,6 +89,25 @@ def test_main_uses_own_python_flags_and_homes_without_changing_shared_policy(tmp
     assert arm_protocol(value, 'colony') is value
 
 
+@pytest.mark.parametrize("arm", ["no_colony", "main", "colony"])
+@pytest.mark.parametrize(("version", "fmt", "expected"), [
+    ("2", "json", True), ("2", "free_text", False), ("1", "json", False),
+])
+def test_native_final_answer_schema_is_frozen_across_arms(tmp_path, arm, version, fmt, expected):
+    from scripts.token_evaluation.output import ANSWER_SCHEMA
+
+    value = manifest(tmp_path)
+    value["main_target"] = value["target"].copy()
+    value["output"].update(contract="colony.token-evaluation-output/" + version, format=fmt)
+    args = native._client_args(value, tmp_path, {"homes": {"b": "reader"}}, {"phase": "reuse"},
+                               tmp_path, arm, {"CODEX_HOME": str(tmp_path)}, ["source.py"])
+    assert "--json" in args
+    assert ("--output-schema" in args) == expected
+    if expected:
+        assert args[args.index("--output-schema") + 1] == str(ANSWER_SCHEMA)
+        assert collector_hashes()[str(ANSWER_SCHEMA)] == hashlib.sha256(ANSWER_SCHEMA.read_bytes()).hexdigest()
+
+
 def test_template_defaults_to_three_groups_and_requires_explicit_main(tmp_path, monkeypatch):
     catalog = Path(__file__).parent / 'fixtures/catalog.json'
     client = tmp_path / 'client.exe'

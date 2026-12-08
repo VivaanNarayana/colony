@@ -2,9 +2,17 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-OUTPUT_CONTRACT = "colony.token-evaluation-output/1"
+OUTPUT_CONTRACT = "colony.token-evaluation-output/2"
+LEGACY_CONTRACT = "colony.token-evaluation-output/1"
+ANSWER_SCHEMA = Path(__file__).resolve().with_name("answer.schema.json")
 JSON_INSTRUCTION = (
+    'Return one JSON object with "facts" and "sources", both arrays of strings. '
+    'State each requested finding and qualification in facts. Cite paths and line ranges '
+    'or observed tool outcomes in sources.'
+)
+LEGACY_INSTRUCTION = (
     "Final answer must be exactly one JSON object with top-level keys \"facts\" and "
     "\"sources\". Both keys are required at the top level; sources nested inside facts "
     "does not satisfy this requirement. Do not wrap the object in Markdown fences or "
@@ -14,7 +22,7 @@ JSON_INSTRUCTION = (
 
 
 def validate_output(output):
-    if not isinstance(output, dict) or output.get("contract") != OUTPUT_CONTRACT:
+    if not isinstance(output, dict) or output.get("contract") not in (OUTPUT_CONTRACT, LEGACY_CONTRACT):
         raise ValueError("Missing or unsupported frozen output contract")
     if output.get("format") not in {"json", "free_text"}:
         raise ValueError("Freeze output contract format")
@@ -25,7 +33,13 @@ def validate_output(output):
 
 def instruction(output):
     validate_output(output)
-    return JSON_INSTRUCTION if output["format"] == "json" else ""
+    if output["format"] != "json":
+        return ""
+    return JSON_INSTRUCTION if output["contract"] == OUTPUT_CONTRACT else LEGACY_INSTRUCTION
+
+
+def uses_host_schema(output):
+    return validate_output(output)["format"] == "json" and output["contract"] == OUTPUT_CONTRACT
 
 
 def _invalid_constant(value):
@@ -42,7 +56,14 @@ def structurally_compliant(text, output):
     try:
         # Only structure matters: do not impose Python's integer-size/float limits
         # on otherwise valid JSON values that remain for independent quality review.
-        value = json.loads(text, parse_constant=_invalid_constant, parse_int=str, parse_float=str)
+        value = json.loads(text, parse_constant=_invalid_constant, parse_int=lambda _: 0, parse_float=lambda _: 0)
     except (TypeError, ValueError, RecursionError):
         return False
-    return isinstance(value, dict) and {"facts", "sources"} <= value.keys()
+    if not isinstance(value, dict) or not {"facts", "sources"} <= value.keys():
+        return False
+    if not uses_host_schema(output):
+        return True
+    return len(value) == 2 and all(
+        isinstance(items, list) and all(isinstance(item, str) for item in items)
+        for items in value.values()
+    )

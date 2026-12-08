@@ -46,7 +46,38 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
 
+    # Trace expansion is data-dependent. Reserve each actual read at the same
+    # admission boundary used by the product, including failed/denied reads.
+    trace_paths = None
+    trace_denied = 0
+
+    def admit_read():
+        nonlocal trace_denied
+        if trace_paths is None:
+            return True  # Ordinary requests are reserved as a batch before dispatch.
+        if research.reserve(1):
+            return True
+        trace_denied += 1
+        return False
+
     class BoundedTaskMCP(TaskMCP):
+        async def _trace(self, arguments):
+            nonlocal trace_paths, trace_denied
+            before = research.calls
+            trace_paths, trace_denied = [], 0
+            try:
+                result = await super().call_tool('trace_read', arguments)
+                value = json.loads(result[0].text)
+                value['observed_trace_paths'] = trace_paths
+                result[0].text = json.dumps(value, separators=(',', ':'))
+                return research.annotate(result, research.calls - before, trace_denied)
+            except Exception as exc:
+                if research.calls == before and not trace_denied:
+                    admit_read()  # Malformed calls also cost one attempt.
+                research.failure(research.calls - before, trace_denied, tool_error=isinstance(exc, ToolError))
+            finally:
+                trace_paths = None
+
         async def _initialization_instructions(self, fallback):
             instructions = await super()._initialization_instructions(fallback)
             if startup is not None:
@@ -54,6 +85,9 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             return instructions
 
         async def call_tool(self, name, arguments):
+            if name == 'trace_read':
+                async with lock:
+                    return await self._trace(arguments)
             if name not in {'read', 'fixture_files', 'fixture_search'}:
                 return await super().call_tool(name, arguments)
             async with lock:
@@ -78,7 +112,9 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                                                  'evidence_ref': None} for _ in range(denied))
                         result[0].text = json.dumps(value)
                 except Exception as exc:
-                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError))
+                    # Preserve the installed target's static usage hint, never rejected argument text.
+                    hint = getattr(self, 'read_error_hint', None) if name == 'read' else None
+                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError), hint=hint)
                 finally:
                     research.external_charge.reset(token)
                 return research.annotate(result, admitted, denied)
@@ -97,7 +133,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     if startup is not None:
         options.update(startup_files=files, startup_file_unit_limit=max_calls,
                        startup_file_admission=admit_startup, startup_file_receipt=startup.charge,
-                       read_path_allowed=read_path_allowed)
+                       read_path_allowed=read_path_allowed, read_admission=admit_read)
     server = BoundedTaskMCP(Workflow(Client(home), 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
     original_read = server.evidence.read
@@ -105,6 +141,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     def read(path, start=1, end=None, *, offset=0, **private_options):
         if not read_path_allowed(path):
             raise EvidenceError('Path is outside fixture files')
+        if trace_paths is not None:
+            trace_paths.append(path)
         return original_read(path, start, end, offset=offset, **private_options)
 
     server.evidence.read = read
@@ -127,6 +165,7 @@ def main():
     parser.add_argument('--context-budget', type=int)
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
+    parser.add_argument('--prepare-initial-trace', action='store_true')
     args = parser.parse_args()
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
@@ -138,7 +177,15 @@ def main():
                            read_only=args.read_only, context_budget=budget,
                            startup_journal=args.startup_journal)
     try:
-        server.run(transport='stdio')
+        if args.prepare_initial_trace:
+            async def serve():
+                prepare = getattr(server, 'prepare_initial_caller_trace', None)
+                record = await prepare() if prepare else None
+                print(json.dumps(record, separators=(',', ':')), flush=True)
+                await server.run_stdio_async()
+            asyncio.run(serve())
+        else:
+            server.run(transport='stdio')
     finally:
         server.evidence.close()
 

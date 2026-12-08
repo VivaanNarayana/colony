@@ -26,7 +26,7 @@ def check_startup(server):
     async def initialize():
         server._availability_enabled = server._empty_memory_routing
         await server._refresh_availability()
-        server._recall_first = server._availability_state == "present" and server._wants_saved_finding
+        server._recall_first = server._availability_state == "present" and (server._wants_saved_finding or server._followup)
         fallback = server._startup_instructions()
         return await server._initialization_instructions(fallback), fallback
 
@@ -34,7 +34,7 @@ def check_startup(server):
 
 
 @pytest.mark.parametrize("question,options,memory,paths", [
-    ("Explain behavior", {}, "present", ["settings.py"]),
+    ("Explain behavior", {"direct_path": "settings.py"}, "present", ["settings.py"]),
     ("Explain behavior", {}, "unknown", ["settings.py"]),
     ("Explain behavior", {"empty_memory_routing": False}, "empty", ["settings.py"]),
     ("Describe settings", {"direct_path": "settings.py"}, "empty", ["settings.py"]),
@@ -71,6 +71,79 @@ def test_ineligible_path_or_route_uses_ordinary_instructions(identity, monkeypat
     )
     instructions, fallback = check_startup(server)
     assert instructions == fallback and "End files." not in instructions and not admitted
+
+
+@pytest.mark.parametrize("read_only,question,preview", [
+    (False, "What is the default timeout before overrides?", True),
+    (True, "The policy changed. What is the current submission bound?", True),
+    (True, "For the same production setup, how many requests can be made?", False),
+    (True, "Summarize the previously saved finding.", False),
+    (True, "Does this repository contain a measured latency?", False),
+])
+def test_populated_memory_routes_before_charging(identity, monkeypatch, read_only, question, preview):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    admissions, receipts = [], []
+    server = TaskMCP(Workflow(client, "team", repo, read_only=read_only), question,
+                     startup_files=["settings.py"], startup_file_unit_limit=4,
+                     startup_file_admission=lambda: admissions.append(True) or 3,
+                     startup_file_receipt=receipts.append, read_path_allowed=lambda _: True)
+    instructions, fallback = check_startup(server)
+    assert len(admissions) == len(receipts) == int(preview)
+    if preview:
+        assert instructions.startswith('Task paths: ["settings.py"] End files. 3 left.')
+        cue = "only config, caller and outer loop" if read_only else 'First read(path="settings.py")'
+        assert cue in instructions[:STARTUP_PREVIEW_CHARS]
+        assert receipts[0]["charged_units"] == 1
+        assert check_startup(server)[0] == fallback and len(admissions) == 1
+    else:
+        assert instructions == fallback
+        if server._followup or server._wants_saved_finding:
+            assert instructions.startswith("Call research() first.")
+
+
+@pytest.mark.parametrize("memory", ["empty", "present", "unknown"])
+def test_followup_internal_count_guidance_respects_advertised_route(identity, monkeypatch, memory):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: memory)
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True),
+                     "For the same setup, how many underlying sends can this adapter make?",
+                     startup_files=["settings.py"], startup_file_unit_limit=4,
+                     startup_file_admission=lambda: 3, read_path_allowed=lambda _: True)
+    instructions, _ = check_startup(server)
+    assert "Skip adapter internals." not in instructions
+    assert instructions.startswith("Call research() first.") == (memory == "present")
+    reply = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    page = json.loads(reply[0].text)
+    assert page["evidence_ref"]
+    if memory == "empty":
+        assert "question or cited caller selects the implementation" in page["count_guidance"]
+    else:
+        assert "count_guidance" not in page
+
+
+@pytest.mark.parametrize("memory", ["empty", "present"])
+@pytest.mark.parametrize("paths,remaining,expected", [
+    (["worker.py", "queue_policy.py"], 2, 'First read(path="queue_policy.py")'),
+    (["settings.py", "app_config.toml"], 2, 'First read(batch=[{"path":"settings.py"},{"path":"app_config.toml"}])'),
+    (["settings.py", "app_config.toml"], 1, "Read its matching path"),
+    (["rules.py", "worker.py"], 2, "Read its matching path"),
+    (["settings.py"], 0, "No source-read units remain"),
+])
+def test_scalar_default_routes_by_authorized_names_and_quota(identity, monkeypatch, memory, paths, remaining, expected):
+    client, repo, _ = identity
+    for path in paths:
+        (repo / path).write_text("DEFAULT_DELAY = 100")
+    monkeypatch.setattr(client, "memory_availability", lambda *_: memory)
+    receipts = []
+    server = TaskMCP(Workflow(client, "team", repo), "What delay applies by default before queue overrides?",
+                     startup_files=paths, startup_file_unit_limit=remaining + 1,
+                     startup_file_admission=lambda: remaining, startup_file_receipt=receipts.append,
+                     read_path_allowed=paths.__contains__)
+    instructions, _ = check_startup(server)
+    assert expected in instructions[:STARTUP_PREVIEW_CHARS]
+    assert len(receipts) == 1 and receipts[0]["remaining_units"] == remaining
+    assert not server._may_publish
 
 
 @pytest.mark.parametrize("decline", ["absent_policy", "deny_disclosure", "no_quota", "error"])
@@ -121,7 +194,7 @@ def test_read_revalidates_current_authority_after_startup(identity, tmp_path, mo
                      startup_file_admission=lambda: 5, startup_file_receipt=receipts.append,
                      read_path_allowed=allowed.__contains__)
     instructions, fallback = check_startup(server)
-    assert instructions.startswith('read(batch): ["settings.py"] End files. 5 left.')
+    assert instructions.startswith('Task paths: ["settings.py"] End files. 5 left.')
     if revoke == "path":
         allowed.clear()
     elif revoke == "principal":
@@ -228,13 +301,16 @@ def test_actual_cli_init_preview_and_live_reads(running_team, tmp_path, workload
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
             preview = instructions[:STARTUP_PREVIEW_CHARS]
-            assert preview.startswith("read(batch): " + json.dumps(paths, separators=(",", ":")))
+            assert preview.startswith("Task paths: " + json.dumps(paths, separators=(",", ":")))
             for cue in ("End files. 5 left.", "Cite reads.", "Gaps unknown.",
-                        "Lookup on request/change.", "Publish new behavior.",
+                        "Publish new rules before final (0 read units).",
                         "Count requested/bound sends.", "Escapes stop retries.", "Tries=1+retries."):
                 assert cue in preview
             assert "sample text" not in instructions and "evidence_ref" not in preview
-            await session.list_tools()
+            assert "publish" in {tool.name for tool in (await session.list_tools()).tools}
+            early = await session.call_tool("publish", {"content": "unsupported", "applicability": "now",
+                                                        "evidence_refs": []})
+            assert json.loads(early.content[0].text)["reason"] == "publication_not_eligible"
             assert "End files." not in (await session.initialize()).instructions
             (repo / paths[0]).write_text("edited after initialize")
             read = await session.call_tool("read", {"batch": [
@@ -270,18 +346,43 @@ def test_manifest_change_revokes_live_cli_access(running_team, tmp_path):
     params = StdioServerParameters(command=sys.executable, env=dict(os.environ), args=[
         "-m", "colony.task_mcp", "--home", str(homes["b"]), "--repo", str(repo),
         "--ns", "team", "--question", "Trace the current behavior", "--read-only",
-        "--read-unit-limit", "3", "--task-files-from", str(manifest),
+        "--read-unit-limit", "5", "--task-files-from", str(manifest),
     ])
 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             instructions = (await session.initialize()).instructions
-            assert instructions.startswith('read(batch): ["settings.py"] End files. 2 left.')
-            assert "Publish new behavior." not in instructions
+            assert "Publish new rules" not in instructions
+            allowed = await session.call_tool("read", {"path": "settings.py"})
+            assert not allowed.isError and "TIMEOUT = 30" in json.loads(allowed.content[0].text)["content"]
             manifest.write_text("[]")
             result = await session.call_tool("read", {"path": "settings.py"})
             assert result.isError
             manifest.write_text('["settings.py"]')
-            assert (await session.call_tool("read", {"path": "settings.py"})).isError
+            restored = await session.call_tool("read", {"path": "settings.py"})
+            assert restored.isError
+            remaining = 5 - int(instructions.startswith("Task paths: ")) - 3
+            assert restored.content[0].text.endswith(f"Remaining source-read units: {remaining}.")
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("availability", ["empty", "unknown"])
+def test_manifest_preview_depends_on_availability_but_read_does_not(identity, monkeypatch, availability):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: availability)
+    admissions = []
+    server = TaskMCP(
+        Workflow(client, "team", repo, read_only=True), "Trace the current behavior",
+        startup_files=["settings.py"], startup_file_unit_limit=3,
+        startup_file_admission=lambda: admissions.append(True) or 2,
+        read_path_allowed=lambda name: name == "settings.py",
+    )
+    instructions, fallback = check_startup(server)
+    if availability == "empty":
+        assert instructions.startswith('Task paths: ["settings.py"] End files. 2 left.')
+        assert admissions == [True]
+    else:
+        assert instructions == fallback and not admissions
+    result = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(result[0].text)["content"] == (repo / "settings.py").read_text().rstrip("\n")

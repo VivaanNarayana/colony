@@ -77,6 +77,34 @@ def ask(store, origin=None):
     return store.ask("Build timeout configuration", ["team"], 604800, 0.6, git_context=origin)
 
 
+def test_contextual_evidence_keeps_shared_passages_bound_to_their_trail(setup_store, monkeypatch):
+    create, repo, grant, _ = setup_store
+    database = create()
+    relevant = finding(repo, context())
+    decoy = finding(repo, context(), question="Another subject", content="UNRELATED")
+    wrong_branch = finding(repo, context(branch="old"), content="WRONG-BRANCH")
+    for trail in (relevant, decoy, wrong_branch):
+        database.push(trail, grant)
+
+    def rank(question, texts):
+        assert not any("WRONG-BRANCH" in text for text in texts)
+        return [1.0 if text.startswith("Question:") and "SAVED-ANSWER-SENTINEL" in text
+                else -10.0 for text in texts]
+
+    monkeypatch.setattr(colony.store, "rank", rank)
+    def lookup(question):
+        return database.find_evidence(question, ["team"], 604800, allow_paraphrase=True,
+                                      git_context=context())
+
+    hit = lookup("Which build stage sets the timeout?")
+    assert hit["id"] == relevant.id and hit["match_kind"] == "evidence"
+    assert "30 seconds" in hit["content"] and "SAVED-ANSWER-SENTINEL" not in str(hit)
+    assert lookup("How long before network sockets disconnect?") is None
+    database.change_memory(MemoryChange(trail_id=relevant.id, namespace="team",
+                           operation_id=uuid.uuid4().hex, expected_revision=0, action="retract"), grant)
+    assert lookup("Which build stage sets the timeout?") is None
+
+
 def test_producer_origin_encrypted_and_server_observation_independent(setup_store):
     create, repo, grant, captured = setup_store
     store = create()

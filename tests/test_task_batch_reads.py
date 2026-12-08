@@ -254,7 +254,7 @@ def test_invalid_batch_rejected_before_reading_without_echo(identity, batch):
     server = make(identity)
     with pytest.raises(ToolError) as exc:
         call(server, batch=batch)
-    assert str(exc.value) == "Task tool failed; adjust the request or use other research tools"
+    assert str(exc.value) == TaskMCP.read_error_hint
     assert not server.evidence._observations and "publish" not in tools(server)
     assert call(server, path="settings.py")["content"] == "TIMEOUT = 30"
 
@@ -463,3 +463,120 @@ def test_real_transport_publishes_batch_references_once(running_team):
             more = await session.call_tool("read", {"batch": [{"path": "caller.py"}]})
             assert not more.isError and json.loads(more.content[0].text)["results"][0]["content"]
     asyncio.run(asyncio.wait_for(exercise(), timeout=45))
+
+
+def test_writer_selects_only_supporting_paths_from_sole_batch(identity, monkeypatch):
+    client, _, _ = identity
+    captured = []
+    def store(trail, **kwargs):
+        captured.extend(s.ref for s in trail.sources)
+        return {"stored": True}
+    monkeypatch.setattr(client, "push", store)
+    server = make(identity)
+    batch = call(server, batch=[{"path": "README.md"}, {"path": "settings.py"}])
+    assert batch["evidence_refs"] == ["batch:README.md", "batch:settings.py"]
+    assert len(batch["publication_guidance"].encode()) <= 150
+    assert call(server, "publish", applicability="settings", content="A default",
+                evidence_refs=batch["evidence_refs"][1:])["stored"]
+    assert captured == ["settings.py"]
+
+
+@pytest.mark.parametrize("mode", ["unread", "second_read", "duplicate", "partial", "truncated", "mixed", "spliced"])
+def test_writer_rejects_ambiguous_or_fabricated_selections(identity, monkeypatch, mode):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "push", lambda *a, **k: pytest.fail("unexpected write"))
+    (repo / "lines.py").write_text("A = 1\nB = 2\n")
+    server = make(identity)
+    entry = {"path": "lines.py", **({"end": 1} if mode == "partial" else {})}
+    entries = [entry, {"path": "settings.py"}] if mode == "spliced" else [entry]
+    batch = call(server, batch=[entry, entry] if mode == "duplicate" else entries)
+    assert ("evidence_refs" in batch) == (mode not in {"partial", "duplicate"})
+    handle = batch["results"][0]["evidence_ref"]
+    if mode == "second_read":
+        call(server, path="settings.py")
+    refs = {"unread": ["batch:settings.py"], "truncated": [handle[:-1]],
+            "mixed": ["batch:lines.py", handle]}.get(mode, ["batch:lines.py"])
+    if mode == "spliced":
+        refs = [handle[:12] + batch["results"][1]["evidence_ref"][12:]]
+    result = call(server, "publish", applicability="settings", content="A default", evidence_refs=refs)
+    assert result == {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
+    assert "publish" not in tools(server)
+
+@pytest.mark.parametrize("question,expected", [
+    ("How many requests occur before the final response?", "caller interface only"),
+    ("Count the internal retries when using an explicitly selected adapter.", "Retries exclude the first"),
+])
+def test_writer_scopes_saved_and_final_counts_without_enabling_reader_trace(identity, question, expected):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, "team", repo), question)
+    page = call(server, batch=[{"path": "settings.py"}])
+    assert expected in page["count_guidance"]
+    assert "finding" in page["count_guidance"] and "answer" in page["count_guidance"]
+    assert "publication_guidance" in page and "trace_read" not in tools(server)
+
+
+@pytest.mark.parametrize("source_text, has_match", [
+    ("Storage temperature is 8 C.", True),
+    ("Storage location is room A.", False),
+])
+def test_two_part_containment_read_scopes_each_fact_to_evidence(identity, source_text, has_match):
+    client, repo, _ = identity
+    (repo / "README.md").write_text(source_text, encoding="utf-8")
+    workflow = Workflow(client, "team", repo, read_only=True)
+    question = "At what temperature is the sample stored? Does this repository document the temperature?"
+    server = TaskMCP(workflow, question)
+    paths = sorted(p.name for p in repo.iterdir() if p.is_file())
+    result = call(server, batch=[{"path": path} for path in paths])
+    pages = result["results"]
+    assert [page["path"] for page in pages] == paths
+    assert all(page["complete_file"] and page["evidence_ref"] for page in pages)
+    assert any("8 C" in page["content"] for page in pages) == has_match
+    guidance = result["coverage_guidance"]
+    assert "Cite a matching passage for each fact" in guidance
+    assert "cannot be determined from these files" in guidance
+    assert "absence only if every listed file was read fully" in guidance
+
+
+@pytest.mark.parametrize("question", [
+    "What temperature was measured? Does this repository contain the measurement?",
+    "Does this repository document which policies are outside its scope?",
+])
+def test_containment_citations_preserve_explicit_scope_exclusions(identity, question):
+    client, repo, _ = identity
+    exclusion = "Freight insurance is outside this repository."
+    (repo / "README.md").write_text("Dispatch policy.\n" + exclusion, encoding="utf-8")
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True), question)
+    paths = sorted(p.name for p in repo.iterdir() if p.is_file())
+    result = call(server, batch=[{"path": path} for path in paths])
+    assert all(page["complete_file"] for page in result["results"])
+    readme = next(page for page in result["results"] if page["path"] == "README.md")
+    assert readme["start_line"] == 1 and readme["end_line"] == 2
+    assert readme["content"].splitlines()[1] == exclusion
+    cue = result["coverage_guidance"]
+    assert "cite only the examined paths and line ranges" in cue
+    assert "If asked about scope, preserve explicit exclusions" in cue
+
+
+def test_containment_decision_preserves_unread_scope_and_explicit_memory(identity):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True), "Does this repo contain a measurement?")
+    result = call(server, batch=[{"path": "settings.py"}, {"path": "missing.py"}])
+    observed, missing = result["results"]
+    assert observed["complete_file"] and observed["evidence_ref"]
+    assert missing["error"] and missing["evidence_ref"] is None
+    assert "If coverage is incomplete, identify the gap" in result["coverage_guidance"]
+    assert "cannot be determined from these files" in result["coverage_guidance"]
+    assert "only if requested" in result["coverage_guidance"]
+    assert "research" in tools(server)
+
+@pytest.mark.parametrize("question,can_publish", [
+    ("What is the default request timeout?", False),
+    ("What is the default retry policy?", True),
+    ("What is the default timeout, and how are overrides applied?", True),
+])
+def test_only_standalone_scalar_suppresses_publication(identity, question, can_publish):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, "team", repo), question)
+    page = call(server, path="settings.py")
+    assert ("publication_guidance" in page) == can_publish
+    assert ("publish" in tools(server)) == can_publish
