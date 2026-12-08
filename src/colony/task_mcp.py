@@ -608,7 +608,7 @@ class TaskMCP(FastMCP):
             from colony.task_reads import trace_read as read_bundle
 
             def trace_read(paths: Annotated[list[str], Field(min_length=1, max_length=8)],
-                           max_files: Annotated[int, Field(strict=True, ge=1, le=8)] = 8) -> dict:
+                           max_files: Annotated[int, Field(strict=True, ge=1, le=8)] = 8) -> str:
                 """Opt-in trace: read requested files plus bounded static Python module hints.
                 Every attempted file costs a read unit. No code executes. Scope documents
                 and injected implementations must be requested explicitly when relevant.
@@ -616,7 +616,7 @@ class TaskMCP(FastMCP):
                 """
                 begin_read()
                 result = read_bundle(self.evidence, self._read_access, paths, max_files)
-                return observe(result["results"], result)
+                return _compact_json(observe(result["results"], result))
 
             if self._caller_read:
                 trace_read.__doc__ = ("Start at the outermost caller. Omit max_files to follow its imports. "

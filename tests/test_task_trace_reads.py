@@ -25,6 +25,17 @@ def call(server, name="trace_read", **kwargs):
     return json.loads(asyncio.run(server.call_tool(name, kwargs))[0].text)
 
 
+def test_trace_serializes_as_one_compact_text_block(identity):
+    _, repo, _ = identity
+    fixture_sources(repo)
+    blocks = asyncio.run(make(identity).call_tool("trace_read", {"paths": ["handler.py"]}))
+    assert len(blocks) == 1
+    text = blocks[0].text
+    value = json.loads(text)
+    assert len(value["results"]) == 3
+    assert text == json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def fixture_sources(repo):
     for name, content in {
         "handler.py": "from policy import value\nfrom executor import run\ndef handle(backend):\n    return run(backend,value)\n",
