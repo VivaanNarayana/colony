@@ -2256,7 +2256,8 @@ def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowa
 
 
 @pytest.mark.parametrize(('workload', 'caller', 'finding'), [
-    ('gateway', 'handler.py', 'With production settings fetch makes up to three requests at 1500 ms each.'),
+    ('gateway', 'handler.py', 'If every production response is 503 and there are no overrides, the maximum '
+     'is 3 inventory requests with a 1500 ms per-request timeout.'),
     ('worker', 'dispatcher.py', 'A priority job submits up to four times and waits 250 ms between attempts.'),
 ])
 def test_cold_writer_handoff_supplies_its_finding_to_first_reader_input(bench_team, tmp_path,
