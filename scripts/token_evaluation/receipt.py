@@ -59,6 +59,8 @@ def _prompt(root, invocation, protocol, task, arm):
     record = initial_trace.invocation_record(invocation)
     expects_lookup = initial_trace.lookup_enabled(protocol, task, arm)
     _require(expects_lookup == initial_trace.lookup_record(record), "Missing or unexpected initial lookup")
+    if arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
+        _require(record is None, "handoff writer received a preloaded trace")
     if record is not None:
         if expects_lookup:
             initial_trace.verify_lookup(record, invocation["id"], task["question"])

@@ -1,12 +1,16 @@
 # Memory-use token evaluations
 
-## First-request lookups (version /21)
+## First-request lookups (version /22)
 
 Freeze `--initial-lookup` for candidate and independently
 `--main-initial-lookup` for main with their respective task adapters. Both
 default off. No-Colony receives ordinary task input. The installed adapter
 decides eligibility from the bound task and memory availability. The cold
-writer trace remains a separate option.
+writer trace remains a separate option. Enabling both options on an arm selects
+the writer handoff route. A cold writer receives startup path hints and calls
+`trace_read` itself before deciding whether to publish. Its follow-up can then
+receive the stored finding on the first request. An arm with only the caller
+trace option continues to receive its prepared source lines inline.
 
 The native launcher keeps the prepared adapter alive for later MCP calls and
 binds the lookup record to the attempt ID, question digest, journal digest and

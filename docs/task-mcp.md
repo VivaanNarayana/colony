@@ -2,6 +2,14 @@
 
 ### First-request lookup for read-only task hosts
 
+For a cold writer whose result should be available to a later reader, call
+`await task.prepare_initial_caller_trace(for_handoff=True)` before starting stdio.
+The adapter retains its startup path list and lets the writer call `trace_read`
+and publish a supported rule using the returned references. The host receives
+`None` and adds no source data to the first prompt. A writer can still abstain
+when evidence is insufficient. Hosts that need the inline trace can call the
+method without the keyword.
+
 A host that assembles the worker’s first user message can call
 `await task.prepare_initial_lookup(deliver, max_bytes=8192, timeout=5.0)` once,
 immediately before starting the same adapter. The synchronous `deliver(text)`

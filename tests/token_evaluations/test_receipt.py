@@ -121,6 +121,9 @@ def test_prepared_writer_receipt_binds_host_cue_outside_source(tmp_path):
 
     retain(body + suffix)
     receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+    with pytest.raises(ValueError, match='handoff writer received a preloaded trace'):
+        receipt._prompt(tmp_path, invocation, {**protocol, 'target': {**protocol['target'], 'initial_lookup': True}},
+                        task, 'colony')
     with pytest.raises(ValueError, match='unexpected initial caller trace'):
         receipt._prompt(tmp_path, invocation, protocol, {**task, 'phase': 'reuse'}, 'colony')
 

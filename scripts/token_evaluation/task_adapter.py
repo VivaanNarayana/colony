@@ -169,6 +169,7 @@ def main():
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
     parser.add_argument('--prepare-initial-trace', action='store_true')
+    parser.add_argument('--writer-handoff', action='store_true')
     parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
     args = parser.parse_args()
     budget = None
@@ -198,7 +199,10 @@ def main():
         elif args.prepare_initial_trace:
             async def serve():
                 prepare = getattr(server, 'prepare_initial_caller_trace', None)
-                record = await prepare() if prepare else None
+                if args.writer_handoff:
+                    record = await server.prepare_initial_caller_trace(for_handoff=True)
+                else:
+                    record = await prepare() if prepare else None
                 print(json.dumps(record, separators=(',', ':')), flush=True)
                 await server.run_stdio_async()
             asyncio.run(serve())

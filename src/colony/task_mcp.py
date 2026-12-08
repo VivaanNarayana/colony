@@ -812,8 +812,8 @@ class TaskMCP(FastMCP):
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
 
-    async def prepare_initial_caller_trace(self):
-        """Deliver one ordinary caller trace to an initializing host on this session."""
+    async def prepare_initial_caller_trace(self, *, for_handoff=False):
+        """Prepare the caller route. Handoff writers obtain the trace in a tool turn."""
         startup = self._startup_files
         if (startup is None or startup.decided or not self._startup_source_route
                 or not self._may_publish or not self._caller_read or not self._outer_count
@@ -829,6 +829,15 @@ class TaskMCP(FastMCP):
         prefix, route, _ = preview.partition("First trace_read(")
         self._prepared_startup = preview
         if not route or startup.receipt["remaining_units"] < 1:
+            return None
+        if for_handoff:
+            # With the full trace in the initial prompt a writer can answer without
+            # taking a tool turn. Keep the paid path list and the normal read →
+            # publish route together. Only the writer's actual reads earn refs.
+            self._prepared_startup = (
+                preview + " This task has a downstream reader. After trace_read establishes a new "
+                "reusable rule, call publish with the rule, its scope and supporting evidence_refs "
+                "before returning your answer.")
             return None
         arguments = {"paths": [startup.caller_root]}
         blocks = await self.call_tool("trace_read", arguments)

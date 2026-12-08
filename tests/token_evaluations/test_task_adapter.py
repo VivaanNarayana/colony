@@ -2255,6 +2255,58 @@ def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowa
     assert not path.exists()
 
 
+@pytest.mark.parametrize(('workload', 'caller', 'finding'), [
+    ('gateway', 'handler.py', 'With production settings fetch makes up to three requests at 1500 ms each.'),
+    ('worker', 'dispatcher.py', 'A priority job submits up to four times and waits 250 ms between attempts.'),
+])
+def test_cold_writer_handoff_supplies_its_finding_to_first_reader_input(bench_team, tmp_path,
+                                                                        workload, caller, finding):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace
+    from scripts.token_evaluation.adapters import task_args
+
+    homes, repo = bench_team
+    team = {'homes': {key: str(home) for key, home in homes.items()}}
+    protocol = {'target': {'initial_lookup': True, 'initial_caller_trace': True}, 'research': {'max_calls': 6}}
+
+    def launch(task, phase):
+        params, files = observed_source_server(bench_team, tmp_path, workload, task)
+        question = params.args[params.args.index('--question') + 1]
+        child = [sys.executable, *task_args(protocol, repo, team, {'phase': phase, 'question': question},
+                                             files, startup_journal=tmp_path / (task + '.journal'))]
+        endpoint = tmp_path / (task + '.attach')
+        params.args[params.args.index('--') + 1:] = initial_trace.command(sys.executable, endpoint)
+        return params, child, endpoint
+
+    writer, child, endpoint = launch('cold_learning', 'learn')
+
+    async def write():
+        async with stdio_client(writer) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            assert 'First trace_read' in instructions and 'downstream reader' in instructions
+            trace = await session.call_tool('trace_read', {'paths': [caller]})
+            source, budget = [json.loads(block.text) for block in trace.content]
+            assert budget['research_budget']['remaining'] == 2
+            result = await session.call_tool('publish', {
+                'content': finding, 'applicability': workload, 'evidence_refs': source['evidence_refs']})
+            saved = json.loads(result.content[0].text)
+            assert saved['stored']
+            return saved['id']
+
+    with initial_trace.session(child, writer.env, endpoint) as record:
+        assert record is None
+        saved_id = asyncio.run(write())
+
+    reader, child, endpoint = launch('useful_hit', 'reuse')
+    with initial_trace.session(child, reader.env, endpoint, lookup_task_id='reader') as packet:
+        assert packet['outcome'] == 'delivered'
+        lookup = json.loads(initial_trace.suffix(packet).removeprefix(initial_trace.LOOKUP_FRAME))
+        assert lookup['hit'] and lookup['id'] == saved_id and lookup['status'] == 'validated'
+        assert any(page['ref'] == caller for page in lookup['evidence'])
+
+
 def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client

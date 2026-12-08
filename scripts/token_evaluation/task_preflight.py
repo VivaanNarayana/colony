@@ -12,8 +12,11 @@ from .publication_diagnostics import observer_path
 async def check(team, protocol, repo, env):
     if protocol['target'].get('initial_lookup'):
         import subprocess
+        probe = 'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'
+        if protocol['target'].get('initial_caller_trace'):
+            probe += '; import inspect; inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, for_handoff=True)'
         subprocess.run([protocol['target']['python'], '-I', '-c',
-                        'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'],
+                        probe],
                        env=env, check=True, timeout=15, capture_output=True)
     if startup.enabled(protocol):
         with TemporaryDirectory(prefix='startup-preflight-', dir=Path(repo).parent) as directory:
