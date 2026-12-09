@@ -1,5 +1,9 @@
 # Colony
 
+Copyright © 2026 VivaanNarayana. All rights reserved. Use or redistribution
+of this version requires separate written permission, subject to applicable
+law and the third-party notices described in the [license](LICENSE).
+
 Shared memory for one team's coding agents. Push a learned answer, ask before repeating
 research, and check the cited files before reusing a finding. Colony provides a CLI,
 a FastAPI server and MCP integrations. Retrieval runs locally without a model API key.
