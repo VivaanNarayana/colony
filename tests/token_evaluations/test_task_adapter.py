@@ -2391,8 +2391,13 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
         assert packet['outcome'] == 'delivered'
         value = json.loads(packet['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
         assert value['hit'] and value['status'] == 'validated' and value['id'] == receipt['id']
-        assert finding in value['content']
-        assert any(page['ref'] == caller for page in value['evidence'])
+        expected = ({caller, 'executor.py', 'policy.py'} if workload == 'worker'
+                    else {caller, 'client.py', 'settings.py'})
+        pages = {page['ref']: page for page in value['evidence']}
+        for name in expected:
+            page = pages[name]
+            assert page['complete_file'] and page['line'] == 1
+            assert page['text'].splitlines() == (bench_team[1] / name).read_text().splitlines()
 
 
 @pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])
