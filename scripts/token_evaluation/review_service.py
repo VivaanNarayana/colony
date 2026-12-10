@@ -10,7 +10,7 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from colony.onboard_io import safe_path, write_new
 
@@ -23,7 +23,7 @@ class Finding(ReviewField):
     kind: Literal["support", "concern", "omission", "counterexample"]
     claim_type: Literal["task", "source", "tool"]
     quote: str
-    references: str
+    references: str = Field(description="Space-separated path:N-M or tool-N from this case. Use an empty string for a task omission.")
     rationale: str
 
 
@@ -35,9 +35,9 @@ class Judgment(ReviewField):
 
 class Grade(ReviewField):
     uncertainty: str
-    complete: Judgment
-    correct: Judgment
-    grounded: Judgment
+    complete: Judgment = Field(description="Use task claims for requested deliverables. For an omission use an empty quote.")
+    correct: Judgment = Field(description="Use source or tool claims. Check each material assertion against current truth.")
+    grounded: Judgment = Field(description="Use source or tool claims. Cite observed lines or the relevant receipt.")
 
 
 class MaskedReviewServer(FastMCP):
@@ -53,9 +53,12 @@ class MaskedReviewServer(FastMCP):
 
 
 class CaseReview:
-    def __init__(self, rows, packet_hash, results, quality):
+    def __init__(self, rows, packet_hash, results, quality, *, presentation="full"):
         if quality.packet_digest(rows) != packet_hash:
             raise ValueError("Masked packet changed")
+        if presentation not in {"full", "ranges"}:
+            raise ValueError("Unknown evidence presentation")
+        self.presentation = presentation
         self.rows = rows
         self.handles = {row["case"]: secrets.token_hex(12) for row in rows}
         self.results = safe_path(results)
@@ -100,11 +103,23 @@ class CaseReview:
             "tool_receipts",
             "tool_receipt_limits",
         )
+        evidence = {k: s[k] for k in fields}
+        if self.presentation == "ranges":
+            # Packet validation already checked each excerpt against its frozen source.
+            ranges = {}
+            for span in sorted(s["observed_current_evidence"], key=lambda x: (x["path"], x["start"], x["end"])):
+                intervals = ranges.setdefault(span["path"], [])
+                if intervals and span["start"] <= intervals[-1][1] + 1:
+                    intervals[-1][1] = max(intervals[-1][1], span["end"])
+                else:
+                    intervals.append([span["start"], span["end"]])
+            del evidence["observed_current_evidence"]
+            evidence["observed_line_ranges"] = ranges
         return {
             "handle": self.handles[s["case"]],
             "sections": list(s),
             "current_sources": sources,
-            **{k: s[k] for k in fields},
+            **evidence,
         }
 
     def page(self, handle, section, start=0, characters=9000):
@@ -212,13 +227,14 @@ def main():
     parser = argparse.ArgumentParser()
     for arg in ("packet", "packet_sha256", "results", "scripts"):
         parser.add_argument(arg)
+    parser.add_argument("--presentation", choices=("full", "ranges"), default="full")
     args = parser.parse_args()
     sys.path.insert(0, str(safe_path(Path(args.scripts))))
     from token_evaluation import quality
 
     rows = json.loads(safe_path(Path(args.packet)).read_bytes())
     quality.validate_packet(rows)
-    review = CaseReview(rows, args.packet_sha256, Path(args.results), quality)
+    review = CaseReview(rows, args.packet_sha256, Path(args.results), quality, presentation=args.presentation)
     server = MaskedReviewServer("masked-review")
 
     @server.tool()

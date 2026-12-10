@@ -337,9 +337,11 @@ def _load(run_dir):
             rows[-1]['activity']['host_terminal_save_decisions'] = int(answer['terminal_publication']['decision'] is not None)
         if host_trace is not None:
             rows[-1][initial_trace.record_key(host_trace)] = host_trace
-        from .publication_diagnostics import observation
+        from .publication_diagnostics import host_publication, observation
         rows[-1]['publication_diagnostics'] = observation(
             root, identity, result.get('publication_trace_sha256'))
+        if 'terminal_publication' in answer:
+            rows[-1]['publication_diagnostics']['host_terminal'] = host_publication(answer['terminal_publication'])
         rows[-1]['task_scenario'] = task.get('scenario')
         _require(_sha(path) == result["events_sha256"], "Events changed while reading")
     _require(seen == expected, "Missing scheduled tasks")
@@ -439,7 +441,8 @@ def _finding_subject(subject, finding):
     subject['answer'] = scrub(finding['content'])
     subject['question'] = 'Assess the saved behavior and its applicability for this task. ' + subject['question']
     subject['rubric'] = {**subject['rubric'],
-                         'complete': 'Does the saved finding include the requested behavior and its scope?'}
+                         'complete': ('Does the saved finding state its scope, the requested result and mechanism, '
+                                      'and cite paths and lines in its text when citations are requested?')}
     files = {f['path']: f for f in subject['current_sources']}
     subject['observed_current_evidence'] = [
         {'path': name, 'sha256': files[name]['sha256'], 'start': start, 'end': end,

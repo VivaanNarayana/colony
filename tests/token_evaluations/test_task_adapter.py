@@ -2375,7 +2375,11 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             if trace is None:
                 result = await session.call_tool('trace_read', {'paths': [caller]})
                 return json.loads(result.content[0].text)['evidence_refs']
-            return json.loads(trace['result']['content'][0]['text'])['evidence_refs']
+            prompt = initial_trace.suffix(trace, terminal=True)
+            issued = json.loads(trace['result']['content'][0]['text'])
+            assert all(page['evidence_ref'] not in prompt for page in issued['results'])
+            delivered = json.loads(prompt.removeprefix(terminal.INSTRUCTION))
+            return json.loads(delivered['result']['content'][0]['text'])['evidence_refs']
 
     with initial_trace.session(child, params.env, path, writer=writer) as record:
         assert (record is None) == (mode == 'tool')

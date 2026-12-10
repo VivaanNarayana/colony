@@ -419,6 +419,9 @@ class TaskMCP(FastMCP):
                           "Claim a total deadline only if the traced code enforces it.")
             elif self._may_publish:
                 detail = "Cite configuration, wiring and loop. Omit injected adapter internals from the finding and answer."
+            elif self._followup:
+                detail = ("Omit internal counts. A concrete class in a read file does not establish which dependency "
+                          "the caller receives. Cite configuration, wiring and loop.")
             else:
                 detail = "Cite the configuration, caller and loop. Omit internal counts, hypothetical multipliers and adapter examples."
             count_guidance = scope + " " + detail
@@ -449,6 +452,8 @@ class TaskMCP(FastMCP):
         source_calls = 0
         self._batch_refs = {}
         self._terminal_writer = False
+        self._inline_terminal_trace = False
+        self._prior_refs = {}
         self._terminal_finished = False
 
         def begin_read():
@@ -456,13 +461,21 @@ class TaskMCP(FastMCP):
             if self._may_publish:
                 with self._publication_lock:
                     source_calls += 1
+                    if self._inline_terminal_trace and self._batch_refs:
+                        # A subsequent read expires batch aliases. Return the exact original
+                        # refs so a writer can combine its first input with the new evidence.
+                        self._prior_refs.update((alias.removeprefix("batch:"), ref)
+                                          for alias, ref in self._batch_refs.items())
                     self._batch_refs.clear()
 
         def observe(results, response):
             nonlocal count_guidance
-            if not any(result["evidence_ref"] for result in results):
-                return response
             with self._publication_lock:
+                if self._prior_refs:
+                    response = {"prior_evidence_refs": self._prior_refs, **response}
+                    self._prior_refs = {}
+                if not any(result["evidence_ref"] for result in results):
+                    return response
                 if count_guidance and (not self._followup or self._followup_source_ready):
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
@@ -488,8 +501,11 @@ class TaskMCP(FastMCP):
                             cue = BATCH_PUBLICATION_CUE
                             response = {"evidence_refs": list(self._batch_refs), **response}
                         if self._terminal_writer:
-                            cue = "Use the final publication field for a scoped behavior. Select its supporting evidence references."
-                        if outer_count:
+                            select = ("Select supporting entries from the top-level evidence_refs list."
+                                      if self._batch_refs else "Copy the supporting pages' exact evidence_ref values.")
+                            cue = ("Save the scoped result with path:line citations. Explain precedence, wiring "
+                                   "and termination where requested. " + select)
+                        elif outer_count:
                             cue += (" End the saved finding with one sentence naming the demonstrated setup, "
                                     "counted operation, numeric limit and any requested timing with its unit and scope.")
                         return {"publication_guidance": cue, **response}
@@ -870,6 +886,7 @@ class TaskMCP(FastMCP):
         if not route or startup.receipt["remaining_units"] < 1:
             return None
         self._terminal_writer = terminal
+        self._inline_terminal_trace = terminal and not for_handoff
         if for_handoff:
             # Tool-mode writers receive evidence references from their actual reads.
             if terminal:
@@ -961,8 +978,17 @@ class TaskMCP(FastMCP):
                 hint = self.read_error_hint
                 if self._read_remaining is not None:
                     hint += f" Remaining source-read units: {self._read_remaining()}."
-                raise ToolError(hint) from None
-            raise ToolError("Task tool failed; adjust the request or use other research tools") from None
+            else:
+                hint = "Task tool failed; adjust the request or use other research tools"
+            if name in {"read", "trace_read"}:
+                with self._publication_lock:
+                    if self._prior_refs:
+                        error = ToolError(_compact_json({"error": hint, "prior_evidence_refs": self._prior_refs}))
+                        # Quota wrappers can attach these issued refs to their own sanitized error.
+                        error.prior_evidence_refs = self._prior_refs
+                        self._prior_refs = {}
+                        raise error from None
+            raise ToolError(hint) from None
         finally:
             if name == "publish":
                 # Invalidate even after failed/unknown writes; never reuse an empty hint.

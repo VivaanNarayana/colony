@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -28,3 +29,21 @@ def test_one_handle_binds_paging_and_validated_submission(tmp_path):
         service.page(first, 'answer')
     assert service.submit(second, Grade.model_validate(data))['finished']
     assert len(list(tmp_path.glob('*.grade.json'))) == 2
+
+
+def test_ranges_presentation_preserves_gaps_receipts_and_lossless_paging(tmp_path):
+    text = 'first\nsecond\nnot observed\nfourth\n'
+    source = {'path': 'a.py', 'content': text, 'sha256': hashlib.sha256(text.encode()).hexdigest()}
+    spans = [{'path': 'a.py', 'sha256': source['sha256'], 'start': n, 'end': n,
+              'content': text.splitlines()[n-1]} for n in (2, 4, 1)]
+    row = dict(case='a'*32, current_sources=[source], observed_current_evidence=spans,
+               tool_receipts=[{'id': 'tool-1'}], question='Question', answer='Answer', oracle={},
+               rubric={}, evidence_limit='', tool_receipt_limits={}, output_instruction='')
+    packet = [row]
+    service = CaseReview(packet, quality.packet_digest(packet), tmp_path, quality, presentation='ranges')
+    delivered = service.next_case()
+    assert delivered['observed_line_ranges'] == {'a.py': [[1, 2], [4, 4]]}
+    assert 'observed_current_evidence' not in delivered and delivered['tool_receipts'] == row['tool_receipts']
+    assert json.loads(service.page(delivered['handle'], 'observed_current_evidence')['json_fragment']) == spans
+    assert json.loads(service.page(delivered['handle'], 'current_sources')['json_fragment']) == [source]
+    assert 'task claims' in Grade.model_json_schema()['properties']['complete']['description']

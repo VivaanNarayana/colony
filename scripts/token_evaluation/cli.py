@@ -145,6 +145,8 @@ def template(args):
         value['host_discovery'] = _read(args.host_discovery)
         from .host_discovery import validate_host_discovery
         validate_host_discovery(value)
+    if getattr(args, "arm_order_offset", 0):
+        value["arm_order_offset"] = args.arm_order_offset
     validate_manifest(value)
     return {"manifest": _write(args.output, value), "protocol_sha256": digest(value),
             "native_sessions_started": 0}
@@ -214,6 +216,7 @@ def parser():
     command.add_argument("--catalog", help='Custom frozen catalog; task mode defaults to the prospective explicit-path catalog')
     for flag in ("target-python", "target-repo", "revision", "client", "model", "output"):
         command.add_argument("--" + flag, required=True)
+    command.add_argument("--arm-order-offset", type=int, default=0, help="Rotate the first arm on independent repeats")
     command.add_argument("--paired", action="store_true", help="Explicit two-arm diagnostic; default is candidate/main/one No-Colony")
     command.add_argument('--adapter', choices=('ordinary', 'task'), required=True)
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))

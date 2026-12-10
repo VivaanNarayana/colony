@@ -1,6 +1,6 @@
 # Memory-use token evaluations
 
-## First-request lookups (version /23)
+## First-request lookups (version /24)
 
 Freeze `--initial-lookup` for candidate and independently
 `--main-initial-lookup` for main with their respective task adapters. Both

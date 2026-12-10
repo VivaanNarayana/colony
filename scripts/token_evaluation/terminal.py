@@ -9,8 +9,9 @@ from contextlib import contextmanager
 
 LIMIT = 128 * 1024
 INSTRUCTION = (
-    "Return facts and sources for the user. In publication, supply content, applicability "
-    "and the exact supporting evidence_refs for a new reusable behavior established here. "
+    "Cite paths and lines in the user answer. For a new reusable behavior, include the requested "
+    "mechanism and citations in publication.content, its scope in applicability, and its selectors "
+    "in evidence_refs. After a later read use exact page refs, including returned prior_evidence_refs. "
     "Use null for unchanged rules, unrequested values, insufficient evidence, or after an explicit publish. "
     "Exclude secrets and raw transcripts. The host commits once after "
     "completion. Do not claim a storage outcome. Read further for a specific gap only.\n"

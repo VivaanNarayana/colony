@@ -80,7 +80,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             except Exception as exc:
                 if research.calls == before and not trace_denied:
                     admit_read()  # Malformed calls also cost one attempt.
-                research.failure(research.calls - before, trace_denied, tool_error=isinstance(exc, ToolError))
+                research.failure(research.calls - before, trace_denied, tool_error=isinstance(exc, ToolError),
+                                 prior_refs=getattr(exc, "prior_evidence_refs", None))
             finally:
                 trace_paths = None
 
@@ -120,7 +121,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                 except Exception as exc:
                     # Preserve the installed target's static usage hint, never rejected argument text.
                     hint = getattr(self, 'read_error_hint', None) if name == 'read' else None
-                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError), hint=hint)
+                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError), hint=hint,
+                                     prior_refs=getattr(exc, "prior_evidence_refs", None))
                 finally:
                     research.external_charge.reset(token)
                 return research.annotate(result, admitted, denied)

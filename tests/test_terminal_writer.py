@@ -57,3 +57,63 @@ def test_independent_readonly_trace_cue_requires_complete_pages(identity, questi
     trace = call(server, 'trace_read', paths=pages, max_files=cap)
     assert ('answer_guidance' in trace) is expected
     assert 'research' in {tool.name for tool in asyncio.run(server.list_tools())}
+
+
+@pytest.mark.parametrize('selection', ['subset', 'expired', 'replacements', 'altered'])
+def test_inline_terminal_selectors_bind_only_selected_sources(identity, monkeypatch, selection):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, 'team', repo), 'Explain this behavior.')
+    server._terminal_writer = server._inline_terminal_trace = True
+    paths = ['settings.py', 'other.py']
+    (repo / 'other.py').write_text('LIMIT = 5')
+    first = call(server, 'read', batch=[{'path': path} for path in paths])
+    chosen = [first['evidence_refs'][0]]
+    assert chosen == ['batch:settings.py']
+    if selection == 'altered':
+        # Reproduce the observed extra prefix, including an otherwise valid selected ref.
+        chosen = [first['results'][0]['evidence_ref'], 'e-' + first['results'][1]['evidence_ref']]
+    if selection in ('expired', 'replacements'):
+        next_page = call(server, 'read', path='other.py')
+        assert next_page['prior_evidence_refs'] == {p['path']: p['evidence_ref'] for p in first['results']}
+        if selection == 'replacements':
+            chosen = [next_page['prior_evidence_refs']['settings.py'], next_page['evidence_ref']]
+    writes = []
+
+    def push(trail, **kwargs):
+        writes.append([s.ref for s in trail.sources])
+        return {'stored': True, 'id': trail.id}
+
+    monkeypatch.setattr(client, 'push', push)
+    decision = {'content': 'One scoped result.', 'applicability': 'Defaults', 'evidence_refs': chosen}
+    result = server.finish_terminal_writer(decision)
+    if selection in ('altered', 'expired'):
+        assert result['reason'] == 'invalid_evidence_selection' and writes == []
+    else:
+        assert result['stored'] and writes == [sorted(paths) if selection == 'replacements' else paths[:1]]
+    assert not server.finish_terminal_writer(decision)['stored']
+
+
+@pytest.mark.parametrize('question,outer', [
+    ('For the same priority job setup, summarize the maximum backend submissions and intervening wait schedule.', True),
+    ('For the same priority job setup, how many wire attempts occur using RetryingBackend when send raises?', False),
+])
+def test_empty_followup_read_scopes_only_the_requested_interface(identity, question, outer):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, 'team', repo, read_only=True), question)
+    server._followup_source_ready = True
+    first = call(server, 'read', batch=[{'path': 'settings.py'}])
+    assert ('which dependency the caller receives' in first['count_guidance']) is outer
+    assert 'count_guidance' not in call(server, 'read', path='settings.py')
+
+
+def test_failed_inline_followup_read_returns_prior_refs(identity):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, 'team', repo), 'Explain the settings.')
+    server._terminal_writer = server._inline_terminal_trace = True
+    first = call(server, 'read', batch=[{'path': 'settings.py'}])
+    with pytest.raises(ToolError) as exc:
+        call(server, 'read', path='missing.py')
+    assert 'prior_evidence_refs' in str(exc.value) and first['results'][0]['evidence_ref'] in str(exc.value)
+    assert 'prior_evidence_refs' not in call(server, 'read', path='settings.py')

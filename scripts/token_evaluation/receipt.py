@@ -91,6 +91,7 @@ def _prompt(root, invocation, protocol, task, arm):
         _require(bool(guidance) and hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
                  "captured guidance hash changed")
     _require(text == build_prompt(protocol, task, guidance), "frozen prompt body changed")
+    return len(raw)
 
 
 def validate_native_receipts(root, run, manifest, rows):
@@ -152,6 +153,6 @@ def validate_native_receipts(root, run, manifest, rows):
                                          snapshot["files"], client_workspace=workspace,
                                          terminal_writer=invocation.get("terminal_writer", False))
             _require(args == expected_args, "arguments differ from the frozen configuration")
-            _prompt(root, invocation, arm_protocol(manifest, row["arm"]), task, row["arm"])
+            row["first_prompt_bytes"] = _prompt(root, invocation, arm_protocol(manifest, row["arm"]), task, row["arm"])
         except (OSError, KeyError, TypeError, StopIteration):
             raise ValueError("Native receipt is incomplete or malformed") from None

@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/23` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/24` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -191,3 +191,31 @@ matched, order-balanced writer–reader pairs on each fixture. Track gross and
 uncached input plus output separately for workers and reviewers. Verify
 positive handoffs, negative skips and independent judgments on both answers
 and saved findings before running the full three-arm comparison.
+
+## First-batch selection and reviewer presentation
+
+In an eligible complete inline trace, the first prompt gives the writer one
+selector per file (`batch:<path>`). The invocation journal retains the raw
+references. Replay reconstructs the delivered prompt and verifies its bytes.
+A subsequent source read expires the batch aliases and exposes the earlier
+exact references under `prior_evidence_refs`. Partial reads retain their
+per-page references. The saved finding should explain the requested mechanism,
+state its scope and include requested path/line citations in its text.
+
+Native attempt rows report `first_prompt_bytes` for the retained task input.
+Use this alongside native cache counts, model tool calls and host delivery
+when comparing matched tasks. In publication diagnostics,
+`tool_publication_activity` describes model tool telemetry; `host_terminal`
+records the separate terminal decision, outcome and receipt reason when present.
+
+The review service accepts `--presentation ranges` to show current source
+text once with inclusive observed line intervals by path. Original excerpts,
+exact sources and receipts remain accessible through `inspect_case`. The
+default `full` presentation preserves the original excerpts in each case.
+Compare both modes on the same frozen packet before adopting the compact view.
+
+For an order-balanced pilot, freeze a catalog containing each fixture's cold
+writer followed by its same-setup reader, give each run fresh stores, and hold
+reader guidance fixed. Repeat with template option `--arm-order-offset` set to
+0, 1 and 2 for three-arm collections (0 and 1 for paired collections).
+Replay uses the frozen offset when checking the actual invocation order.

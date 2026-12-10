@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/23"
+CONTRACT = "colony.token-evaluation/24"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -25,7 +25,7 @@ def arm_protocol(manifest, arm):
 
 def arm_order(manifest, workload_index, task_index):
     arms = evaluation_arms(manifest)
-    offset = workload_index + task_index
+    offset = workload_index + task_index + manifest.get("arm_order_offset", 0)
     if len(arms) == 2:
         return arms if offset % 2 == 0 else tuple(reversed(arms))
     offset %= len(arms)
@@ -159,6 +159,8 @@ def validate_evidence_policy(oracle, files):
 
 def _validate_manifest(manifest):
     verify_active_collector(manifest)
+    offset = manifest.get("arm_order_offset", 0)
+    require(type(offset) is int and 0 <= offset < len(evaluation_arms(manifest)), "Invalid arm order offset")
     require(manifest.get("track") in {"natural", "controlled"}, "Unknown evaluation track")
     for key in ("target", "client", "limits", "research", "output"):
         require(isinstance(manifest.get(key), dict), "Missing " + key)

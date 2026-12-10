@@ -66,14 +66,15 @@ def _partial_observation(lines):
                 raise ValueError('Missing attempt')
     return {
         'status': 'partial_metadata', 'summary_present': False,
-        'publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
+        'tool_publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
         'observed': {'referenced_read': referenced, 'refreshed_with_publish': refreshed,
                      'publication_attempts': attempts, 'publication_outcomes': outcomes},
     }
 
 
 def observation(root, identity, expected):
-    unavailable = {'status': 'unavailable', 'model_visible_catalog': 'unobserved',
+    unavailable = {'status': 'unavailable', 'tool_publication_activity': 'unobserved',
+                   'model_visible_catalog': 'unobserved',
                    'abstention_reason': 'unobserved'}
     path = trace_path(root, identity)
     raw = _read(path)
@@ -103,7 +104,17 @@ def observation(root, identity, expected):
         # Never forward arbitrary diagnostic text into reports or reviewer packets.
         return {**unavailable, 'status': ('incomplete_metadata' if value['metadata_dropped']
                                          else value['status']),
+                'tool_publication_activity': 'attempt_observed' if value['attempts'] else 'no_attempt_observed',
                 'attempts': value['attempts'], 'eligible': value['eligible'],
                 'pending_requests': value['pending_requests'], 'sha256': expected}
     except (OSError, ValueError, TypeError, RecursionError):
         return unavailable
+
+
+def host_publication(record):
+    """Report the bound terminal decision independently of model tool telemetry."""
+    if record['outcome'] == 'rejected' and record['receipt'].get('reason') == 'invalid_envelope':
+        decision = 'invalid'
+    else:
+        decision = 'skip' if record['decision'] is None else 'save'
+    return {'decision': decision, 'outcome': record['outcome'], 'reason': record['receipt'].get('reason')}

@@ -68,10 +68,33 @@ def verify_lookup(record, identity, question):
     events(record)
 
 
+def terminal_trace_input(record):
+    """Project a complete first batch for the prompt. The journal retains the issued refs."""
+    blocks = []
+    for block in record['result']['content']:
+        try:
+            payload = json.loads(block['text'])
+        except json.JSONDecodeError:
+            blocks.append(block)
+            continue
+        if isinstance(payload, dict) and 'evidence_refs' in payload:
+            pages = payload['results']
+            aliases = ['batch:' + page['path'] for page in pages]
+            if (not pages or aliases != payload['evidence_refs'] or len(set(aliases)) != len(aliases)
+                    or not all(page.get('complete_file') and page.get('evidence_ref') for page in pages)):
+                raise ValueError('Invalid terminal batch selectors')
+            for page in pages:
+                del page['evidence_ref']
+            block = {**block, 'text': json.dumps(payload, separators=(',', ':'))}
+        blocks.append(block)
+    return {**record, 'result': {'content': blocks}}
+
+
 def suffix(record, *, terminal=False):
     if terminal:
         from .terminal import INSTRUCTION
-        return INSTRUCTION + (json.dumps(record, separators=(',', ':')) + '\n' if record is not None else '')
+        return INSTRUCTION + (json.dumps(terminal_trace_input(record), separators=(',', ':')) + '\n'
+                              if record is not None else '')
     if lookup_record(record):
         return record['suffix']
     if record is None:
