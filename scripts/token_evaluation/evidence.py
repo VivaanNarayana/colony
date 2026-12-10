@@ -212,7 +212,7 @@ def required_source_spans(task, snapshot, source_root):
     return required
 
 
-def evaluate_mechanisms(root, manifest, rows):
+def evaluate_mechanisms(root, manifest, rows, *, findings=None):
     """Evaluate retained events in task order, binding published identities to source reads.
 
     Optional row.events_path supports provider-free product integration traces. The normal
@@ -246,6 +246,7 @@ def evaluate_mechanisms(root, manifest, rows):
         research, current_partial, stale_seen = [], [], False
         references = {}
         batch_selectors = {}
+        handle_spans = {}
         source_calls = 0
         task_pages = {}
         scope_reads = []
@@ -257,7 +258,9 @@ def evaluate_mechanisms(root, manifest, rows):
         research_attempts, unresolved_calls = {}, set()
         turn = 0
         lines = path.read_text(encoding='utf-8').splitlines()
-        events = [*initial_trace.events(initial_trace.invocation_record(row)), *map(json.loads, lines)]
+        from .terminal import publication_events
+        events = [*initial_trace.events(initial_trace.invocation_record(row)), *map(json.loads, lines),
+                  *publication_events(row)]
         for line_number, event in enumerate(events):
             item = event.get('item', {})
             event_type = event.get('type')
@@ -297,6 +300,8 @@ def evaluate_mechanisms(root, manifest, rows):
                             successes += bool(got)
                             if source and handle(page):
                                 references[handle(page)] = source
+                                if findings is not None:
+                                    handle_spans[handle(page)] = got
                 else:
                     spans = _research(item, source_root, files)
                     successes = bool(spans)
@@ -354,6 +359,9 @@ def evaluate_mechanisms(root, manifest, rows):
                         published[identity] = {'sources': sources, 'question': args['question'],
                             'content': args['content'], 'snapshot': snapshot['id'], 'attempt': row['id'], 'task': row['task']}
                         decision['publication'] = True
+                        if findings is not None and tool == 'publish' and not value.get('duplicate') and not value.get('queued'):
+                            findings[row['id']] = {'content': args['content'],
+                                'spans': [span for ref in refs for span in handle_spans[ref]]}
                 if tool not in {'ask', 'research'}:
                     continue
                 expected_question = task.get('memory_query', task.get('question'))

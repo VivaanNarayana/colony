@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/22` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/23` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -144,3 +144,50 @@ partial-learning sessions, and twenty read-only reuse sessions. These are worklo
 labels, not automatically proven publication eligibility or semantic truth. Judge
 future gains over gross learning plus reuse cost and answer quality, not write
 counts. Original `/11` through `/13` protocols, collectors and results stay frozen.
+
+## Terminal publication pilot
+
+The natural task-adapter protocol can freeze a separate publication decision in
+the writer's final response. Enable startup file lists, initial caller traces,
+first-request lookup and the JSON last-message output contract. Then freeze
+`--terminal-writer inline` for a writer that receives the charged caller trace
+in its first input, or `--terminal-writer tool` for a writer that obtains the
+same evidence through its ordinary tool call. The corresponding
+`--main-terminal-writer` sets the comparator independently. Without these
+flags the original publication path applies. Only an eligible cold writer gets
+the additional response field.
+
+The user receives the answer's facts and sources. The writer may separately
+choose a scoped behavior and its supporting references, or return null to skip.
+The host submits the decision once on the adapter that issued the references,
+after successful native completion. A timeout or lost acknowledgment produces
+an unknown outcome. Inspect the attempt's events, prompt and
+`control/<attempt>.terminal.json` together to reproduce the answer projection
+and distinguish storage from rejection, queuing or skip. A handoff requires a
+fresh reader's delivered lookup to contain the stored ID and current evidence.
+
+Freeze `--trace-answer-guidance` separately to test the independent read-only
+reader cue. It appears after a complete trace with no pending or unresolved
+paths. The reader can still obtain missing facts. The comparator has its own
+`--main-trace-answer-guidance` flag.
+
+Use `mask --run RUN --output ANSWERS` for the public answers. Run
+`mask --saved-findings --run RUN --output FINDINGS` for a separate blind
+review of the verified stored findings and their selected source spans.
+An empty findings packet means no finding qualified. Give each reviewer only
+the public packet. The stdio review server starts with
+`python -m scripts.token_evaluation.review_service PACKET PACKET_SHA256 RESULTS SCRIPTS`,
+where PACKET is the public answers.json, PACKET_SHA256 is the canonical
+packet digest from the review template, RESULTS is the reviewer's private
+output directory, and SCRIPTS is the frozen collector's scripts directory.
+Use separate native sessions and result directories for the two review slots.
+Reviewers call `next_case`, page sections with `inspect_case`, then `submit`
+with the current handle. Place the resulting case grades and the native
+session ID into each slot's quality template and use `combine-reviews` and
+`bind-quality` for that packet.
+
+Before rollout, compare ordinary publication and both terminal modes with
+matched, order-balanced writer–reader pairs on each fixture. Track gross and
+uncached input plus output separately for workers and reviewers. Verify
+positive handoffs, negative skips and independent judgments on both answers
+and saved findings before running the full three-arm comparison.

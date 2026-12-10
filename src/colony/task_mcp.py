@@ -322,7 +322,8 @@ class TaskMCP(FastMCP):
                  remember: bool = False, context_budget: ContextBudget | None = None,
                  empty_memory_routing: bool = True, trace_reads: bool = False,
                  read_admission=None, read_path_allowed=None, read_remaining=None, startup_files=None,
-                 startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None):
+                 startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None,
+                 trace_answer_guidance=False):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
         self.workflow = workflow
@@ -446,14 +447,16 @@ class TaskMCP(FastMCP):
                                  and self._startup_files and read_admission is not None)
         super().__init__("Colony task", instructions=self._startup_instructions())
         source_calls = 0
-        batch_refs = {}
+        self._batch_refs = {}
+        self._terminal_writer = False
+        self._terminal_finished = False
 
         def begin_read():
             nonlocal source_calls
             if self._may_publish:
                 with self._publication_lock:
                     source_calls += 1
-                    batch_refs.clear()
+                    self._batch_refs.clear()
 
         def observe(results, response):
             nonlocal count_guidance
@@ -481,9 +484,11 @@ class TaskMCP(FastMCP):
                         if (source_calls == 1 and "results" in response
                                 and all(r.get("complete_file") and r.get("evidence_ref") for r in results)
                                 and len({r["path"] for r in results}) == len(results)):
-                            batch_refs.update(("batch:" + r["path"], r["evidence_ref"]) for r in results)
+                            self._batch_refs.update(("batch:" + r["path"], r["evidence_ref"]) for r in results)
                             cue = BATCH_PUBLICATION_CUE
-                            response = {"evidence_refs": list(batch_refs), **response}
+                            response = {"evidence_refs": list(self._batch_refs), **response}
+                        if self._terminal_writer:
+                            cue = "Use the final publication field for a scoped behavior. Select its supporting evidence references."
                         if outer_count:
                             cue += (" End the saved finding with one sentence naming the demonstrated setup, "
                                     "counted operation, numeric limit and any requested timing with its unit and scope.")
@@ -628,6 +633,13 @@ class TaskMCP(FastMCP):
                 """
                 begin_read()
                 result = read_bundle(self.evidence, self._read_access, paths, max_files)
+                if (trace_answer_guidance and independent_reader
+                        and not result.get("unresolved_paths")
+                        and not result["pending_paths"] and not result["pending_truncated"]
+                        and result["results"] and all(page.get("complete_file") and page.get("evidence_ref")
+                                                     for page in result["results"])):
+                    result["answer_guidance"] = ("If these lines settle the question, answer with citations. "
+                                                 "Identify a missing fact before another lookup.")
                 return _compact_json(observe(result["results"], result))
 
             if self._caller_read:
@@ -650,32 +662,59 @@ class TaskMCP(FastMCP):
             Answer even on failure. Explain requested status truthfully. No decision call or automatic retry.
             """
             with self._publication_lock:
-                if (not self._publication_ready or not self._may_publish
-                        or self._publication_attempted or (kind == "value" and not self._remember)):
+                if self._terminal_finished:
                     return {"stored": False, "reason": "publication_not_eligible"}
-                if not applicability.strip() or not content.strip():
-                    return {"stored": False, "reason": "finding_and_scope_required"}
-                finding = applicability + "\n" + content
-                if len(finding) > 4000:
-                    return {"stored": False, "reason": "finding_too_large",
-                            "max_characters": 4000, "answer_unblocked": True}
-                # One attempt per task, including unknown network outcomes. The
-                # normal client's explicit queue/replay path remains authoritative.
-                self._publication_attempted = True
-                try:
-                    if any(ref.startswith("batch:") for ref in evidence_refs):
-                        if not all(ref in batch_refs for ref in evidence_refs):
-                            return {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
-                        evidence_refs = [batch_refs[ref] for ref in evidence_refs]
-                    return self.evidence.publish(self.question, finding, evidence_refs)
-                except UnknownEvidenceReference:
-                    return {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
-                except Exception:
-                    return {"stored": False, "reason": "publication_failed_or_outcome_unknown",
-                            "answer_unblocked": True}
+                return self._publish_finding_locked(content, applicability, evidence_refs, kind)
 
         self.add_tool(publish, annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False),
                       structured_output=False)
+
+    def _publish_finding_locked(self, content, applicability, evidence_refs, kind="behavior"):
+        if (not self._publication_ready or not self._may_publish
+                or self._publication_attempted or (kind == "value" and not self._remember)):
+            return {"stored": False, "reason": "publication_not_eligible"}
+        if not applicability.strip() or not content.strip():
+            return {"stored": False, "reason": "finding_and_scope_required"}
+        finding = applicability + "\n" + content
+        if len(finding) > 4000:
+            return {"stored": False, "reason": "finding_too_large",
+                    "max_characters": 4000, "answer_unblocked": True}
+        # One attempt per task, including unknown network outcomes. The
+        # normal client's explicit queue/replay path remains authoritative.
+        self._publication_attempted = True
+        try:
+            if any(ref.startswith("batch:") for ref in evidence_refs):
+                if not all(ref in self._batch_refs for ref in evidence_refs):
+                    return {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
+                evidence_refs = [self._batch_refs[ref] for ref in evidence_refs]
+            return self.evidence.publish(self.question, finding, evidence_refs)
+        except UnknownEvidenceReference:
+            return {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
+        except EvidenceError:
+            reason = "evidence_rejected" if self._terminal_finished else "publication_failed_or_outcome_unknown"
+            return {"stored": False, "reason": reason, "answer_unblocked": True}
+        except Exception:
+            return {"stored": False, "reason": "publication_failed_or_outcome_unknown",
+                    "answer_unblocked": True}
+
+    @property
+    def terminal_writer_ready(self):
+        return self._terminal_writer
+
+    def finish_terminal_writer(self, decision):
+        """Consume a host decision once, on the live adapter that issued its evidence refs."""
+        with self._publication_lock:
+            if not self._terminal_writer or self._terminal_finished:
+                return {"stored": False, "reason": "publication_not_eligible"}
+            self._terminal_finished = True
+            if decision is None:
+                return {"stored": False, "reason": "writer_skipped"}
+            if (not isinstance(decision, dict) or set(decision) != {"content", "applicability", "evidence_refs"}
+                    or not all(isinstance(decision[k], str) for k in ("content", "applicability"))
+                    or not isinstance(decision["evidence_refs"], list) or not decision["evidence_refs"]
+                    or not all(isinstance(ref, str) and ref for ref in decision["evidence_refs"])):
+                return {"stored": False, "reason": "invalid_decision"}
+            return self._publish_finding_locked(**decision)
 
     async def _refresh_availability(self):
         if not self._availability_enabled:
@@ -812,7 +851,7 @@ class TaskMCP(FastMCP):
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
 
-    async def prepare_initial_caller_trace(self, *, for_handoff=False):
+    async def prepare_initial_caller_trace(self, *, for_handoff=False, terminal=False):
         """Prepare the caller route. Handoff writers obtain the trace in a tool turn."""
         startup = self._startup_files
         if (startup is None or startup.decided or not self._startup_source_route
@@ -830,10 +869,13 @@ class TaskMCP(FastMCP):
         self._prepared_startup = preview
         if not route or startup.receipt["remaining_units"] < 1:
             return None
+        self._terminal_writer = terminal
         if for_handoff:
-            # With the full trace in the initial prompt a writer can answer without
-            # taking a tool turn. Keep the paid path list and the normal read →
-            # publish route together. Only the writer's actual reads earn refs.
+            # Tool-mode writers receive evidence references from their actual reads.
+            if terminal:
+                self._prepared_startup = preview.replace(PUBLICATION_POLICY, "").replace(
+                    "Publish from those lines before final.", "Use those lines for the final publication decision.")
+                return None
             self._prepared_startup = (
                 preview + " This task has a downstream reader. After trace_read establishes a new "
                 "reusable rule, call publish with the rule, its scope and supporting evidence_refs "
@@ -843,6 +885,8 @@ class TaskMCP(FastMCP):
         blocks = await self.call_tool("trace_read", arguments)
         self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
                                   "Publish from supported lines before final. " + self._base_instructions)
+        if terminal:
+            self._prepared_startup = prefix + "Caller trace supplied. Read gaps only. Use the final publication decision."
         return {"arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 

@@ -10,6 +10,13 @@ from .publication_diagnostics import observer_path
 
 
 async def check(team, protocol, repo, env):
+    if protocol['target'].get('terminal_writer'):
+        import subprocess
+        subprocess.run([protocol['target']['python'], '-I', '-c',
+                        'import inspect; from colony.task_mcp import TaskMCP; '
+                        'inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, terminal=True); '
+                        'assert callable(TaskMCP.finish_terminal_writer)'],
+                       env=env, check=True, timeout=15, capture_output=True)
     if protocol['target'].get('initial_lookup'):
         import subprocess
         probe = 'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'

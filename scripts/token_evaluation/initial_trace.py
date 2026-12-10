@@ -68,7 +68,10 @@ def verify_lookup(record, identity, question):
     events(record)
 
 
-def suffix(record):
+def suffix(record, *, terminal=False):
+    if terminal:
+        from .terminal import INSTRUCTION
+        return INSTRUCTION + (json.dumps(record, separators=(',', ':')) + '\n' if record is not None else '')
     if lookup_record(record):
         return record['suffix']
     if record is None:
@@ -148,7 +151,7 @@ def _bridge(listener, secret, process):
 
 
 @contextmanager
-def session(child, env, path, timeout=30, *, lookup_task_id=None):
+def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -161,7 +164,7 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None):
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             with (
-                subprocess.Popen([*child, *(['--prepare-initial-lookup', lookup_task_id] if lookup_task_id
+                subprocess.Popen([*child, *(['--terminal-writer', writer.mode] if writer else []), *(['--prepare-initial-lookup', lookup_task_id] if lookup_task_id
                                            else ['--prepare-initial-trace'])], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, env=env,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
@@ -172,6 +175,10 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None):
                     if len(raw) > MAX_RECORD or not raw.endswith(b'\n'):
                         raise ValueError('Incomplete or oversized initial trace record')
                     record = json.loads(raw)
+                    if writer is not None:
+                        if record["channel"] is not None:
+                            writer.connect(record["channel"])
+                        record = record["trace"]
                     if lookup_task_id:
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
                     else:
@@ -180,6 +187,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None):
                            daemon=True).start()
                     yield record
                 finally:
+                    if writer is not None:
+                        writer.close()
                     if process.poll() is None:
                         process.kill()
                     process.wait()

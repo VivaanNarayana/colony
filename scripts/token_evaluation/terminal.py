@@ -1,0 +1,157 @@
+"""Private one-shot finalization on the adapter that issued the writer's refs."""
+import hashlib
+import hmac
+import json
+import secrets
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+
+LIMIT = 128 * 1024
+INSTRUCTION = (
+    "Return facts and sources for the user. In publication, supply content, applicability "
+    "and the exact supporting evidence_refs for a new reusable behavior established here. "
+    "Use null for unchanged rules, unrequested values, insufficient evidence, or after an explicit publish. "
+    "Exclude secrets and raw transcripts. The host commits once after "
+    "completion. Do not claim a storage outcome. Read further for a specific gap only.\n"
+)
+
+
+def _send(stream, value):
+    raw = json.dumps(value, separators=(',', ':'), allow_nan=False).encode() + b'\n'
+    if len(raw) > LIMIT:
+        raise ValueError("Oversized terminal frame")
+    stream.write(raw)
+    stream.flush()
+
+
+def _receive(stream):
+    raw = stream.readline(LIMIT + 1)
+    if not raw.endswith(b'\n') or len(raw) > LIMIT:
+        raise ValueError("Missing or oversized terminal frame")
+    return json.loads(raw)
+
+
+def _serve(listener, key, adapter):
+    connection, _ = listener.accept()
+    with connection, connection.makefile('rwb') as stream:
+        token = _receive(stream)
+        if not isinstance(token, str) or not hmac.compare_digest(token, key):
+            raise ValueError("Invalid terminal session")
+        _send(stream, "ready")
+        _send(stream, adapter.finish_terminal_writer(_receive(stream)))
+
+
+@contextmanager
+def adapter_channel(adapter):
+    """The native MCP client sees neither the address nor the session secret."""
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as executor:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(30)
+        key = secrets.token_hex(32)
+        job = executor.submit(_serve, listener, key, adapter)
+        yield [listener.getsockname()[1], key]
+        # Keep the evidence session alive across native EOF, until the host decides.
+        job.result()
+
+
+class HostWriter:
+    def __init__(self, mode):
+        self.mode = mode
+        self.connection = self.stream = None
+        self.sent = False
+
+    def connect(self, endpoint):
+        port, key = endpoint
+        self.connection = socket.create_connection(('127.0.0.1', port), timeout=10)
+        self.stream = self.connection.makefile('rwb')
+        _send(self.stream, key)
+        if _receive(self.stream) != "ready":
+            raise ValueError("Terminal adapter did not bind")
+
+    def finish(self, raw, timeout):
+        envelope = split(raw)
+        if self.sent:
+            raise ValueError("Terminal decision already consumed")
+        self.sent = True
+        if envelope is None:
+            return {"stored": False, "reason": "invalid_envelope"}
+        self.connection.settimeout(timeout)
+        try:
+            _send(self.stream, envelope[1])
+            return _receive(self.stream)
+        except (OSError, ValueError):
+            return {"stored": False, "reason": "publication_outcome_unknown"}
+
+    def close(self):
+        if self.stream:
+            self.stream.close()
+        if self.connection:
+            self.connection.close()
+
+
+def split(raw):
+    """Separate user-visible JSON from an explicit authored save or skip."""
+    def unique(pairs):
+        value = dict(pairs)
+        if len(value) != len(pairs):
+            raise ValueError("Duplicate field")
+        return value
+    try:
+        value = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(value, dict) or set(value) != {'facts', 'sources', 'publication'}:
+            return None
+        decision = value.pop('publication')
+        if not all(isinstance(items, list) and all(isinstance(s, str) for s in items) for items in value.values()):
+            return None
+        if decision is not None and (
+                not isinstance(decision, dict) or set(decision) != {'content', 'applicability', 'evidence_refs'}
+                or not all(isinstance(decision[k], str) for k in ('content', 'applicability'))
+                or not isinstance(decision['evidence_refs'], list)
+                or not all(isinstance(ref, str) for ref in decision['evidence_refs'])):
+            return None
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':')), decision
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def bind(answer, receipt):
+    """Reconstruct the projected answer and bind a post-completion adapter receipt."""
+    envelope = split(answer['text'])
+    if not isinstance(receipt, dict) or type(receipt.get('stored')) is not bool:
+        raise ValueError("Invalid terminal receipt")
+    if envelope is None and receipt != {"stored": False, "reason": "invalid_envelope"}:
+        raise ValueError("Invalid terminal envelope receipt")
+    if (receipt['stored'] or receipt.get('queued')) and (
+            not envelope or not envelope[1] or not isinstance(receipt.get('id'), str)
+            or not receipt['id'] or (receipt['stored'] and receipt.get('queued'))):
+        raise ValueError("Unbound terminal publication")
+    if receipt.get("reason") == "writer_skipped" and (not envelope or envelope[1] is not None):
+        raise ValueError("Skip receipt for a save decision")
+    if type(receipt.get("queued", False)) is not bool:
+        raise ValueError("Invalid queue receipt")
+    if receipt["stored"]:
+        outcome = "stored"
+    elif receipt.get("queued"):
+        outcome = "queued"
+    elif receipt.get("reason") == "writer_skipped":
+        outcome = "skipped"
+    elif receipt.get("reason") in {"publication_outcome_unknown", "publication_failed_or_outcome_unknown"}:
+        outcome = "unknown"
+    else:
+        outcome = "rejected"
+    text = envelope[0] if envelope else ''
+    return {**answer, 'text': text, 'answer_sha256': hashlib.sha256(text.encode()).hexdigest(),
+            'terminal_publication': {'raw_answer_sha256': answer['answer_sha256'],
+                                     'decision': envelope[1] if envelope else None, 'outcome': outcome, 'receipt': receipt}}
+
+
+def publication_events(row):
+    record = row.get('terminal_publication')
+    if not record or not record['receipt']['stored']:
+        return []
+    return [{'type': 'item.completed', 'origin': 'terminal_writer', 'item': {
+        'id': 'host-terminal-publication', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'publish',
+        'status': 'completed', 'arguments': record['decision'], 'result': {
+            'content': [{'type': 'text', 'text': json.dumps(record['receipt'])}]}}}]

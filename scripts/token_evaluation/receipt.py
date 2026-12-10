@@ -57,15 +57,22 @@ def _prompt(root, invocation, protocol, task, arm):
     except (OSError, UnicodeError):
         raise ValueError("Native receipt retained prompt is missing or invalid") from None
     record = initial_trace.invocation_record(invocation)
+    active = invocation.get('terminal_writer', False)
+    if 'terminal_writer' in invocation:
+        _require(active is True and protocol['target'].get('terminal_writer') in ('tool', 'inline')
+                 and arm != 'no_colony' and task['phase'] == 'learn' and initial_trace.enabled(protocol, task, arm)
+                 and (record is None) == (protocol['target']['terminal_writer'] == 'tool'),
+                 "unexpected terminal writer route")
     expects_lookup = initial_trace.lookup_enabled(protocol, task, arm)
     _require(expects_lookup == initial_trace.lookup_record(record), "Missing or unexpected initial lookup")
-    if arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
+    if not active and arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
         _require(record is None, "handoff writer received a preloaded trace")
     if record is not None:
         if expects_lookup:
             initial_trace.verify_lookup(record, invocation["id"], task["question"])
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
-        suffix = initial_trace.suffix(record)
+    if record is not None or active:
+        suffix = initial_trace.suffix(record, terminal=active)
         _require(text.endswith(suffix), "initial caller trace delivery changed")
         if suffix:
             text = text[:-len(suffix)]
@@ -142,7 +149,8 @@ def validate_native_receipts(root, run, manifest, rows):
                               for r in ("a", "b")}}
             env = {"CODEX_HOME": str(launch / "private/client"), **dict.fromkeys(names, "")}
             expected_args = _client_args(manifest, repo, team, task, launch, row["arm"], env,
-                                         snapshot["files"], client_workspace=workspace)
+                                         snapshot["files"], client_workspace=workspace,
+                                         terminal_writer=invocation.get("terminal_writer", False))
             _require(args == expected_args, "arguments differ from the frozen configuration")
             _prompt(root, invocation, arm_protocol(manifest, row["arm"]), task, row["arm"])
         except (OSError, KeyError, TypeError, StopIteration):

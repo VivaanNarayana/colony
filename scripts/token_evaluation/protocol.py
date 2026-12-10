@@ -6,10 +6,10 @@ import json
 import re
 from pathlib import Path
 
-from .output import validate_output
+from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/22"
+CONTRACT = "colony.token-evaluation/23"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -61,7 +61,7 @@ def validate_contract(manifest):
 def collector_hashes():
     collector = Path(__file__).resolve().parent
     files = [*sorted(collector.glob("*.py")), collector.parent / "token_evaluation.py",
-             collector.parent / "native_host_trace.py", collector / "answer.schema.json"]
+             collector.parent / "native_host_trace.py", *sorted(collector.glob("*.schema.json"))]
     return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
 
@@ -165,6 +165,15 @@ def _validate_manifest(manifest):
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
+        if "trace_answer_guidance" in target:
+            require(target["trace_answer_guidance"] is True and target.get("adapter") == "task",
+                    "Independent trace guidance requires the task adapter")
+        if "terminal_writer" in target:
+            require(target["terminal_writer"] in ("inline", "tool") and target.get("initial_caller_trace") is True
+                    and target.get("adapter") == "task" and not target.get("mcp_args")
+                    and uses_host_schema(manifest["output"])
+                    and manifest["output"].get("answer_policy") == "last_agent_message",
+                    "Terminal writer requires an unbudgeted task caller trace and final JSON answer")
         if "initial_lookup" in target:
             require(target["initial_lookup"] is True and target.get("adapter") == "task",
                     "Initial lookup requires the task adapter")

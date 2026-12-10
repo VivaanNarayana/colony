@@ -701,3 +701,30 @@ def test_structural_failure_and_unresolved_semantics_block_either_arm_without_dr
                and result["arms"][arm]["successful_workflows"] == 0
                and result["arms"][arm]["gross_tokens_per_successful_workflow"] is None
                for arm in ("colony", "no_colony"))
+
+
+def test_saved_finding_packet_binds_only_selected_lines(run):
+    from scripts.token_evaluation.quality import validate_packet
+    from scripts.token_evaluation.report import _finding_subject
+
+    root, _, _ = run
+    subject = json.loads((root / "masked/answers.json").read_text())[0]
+    source = "first\nsecond\nthird"
+    files = {"f.py": hashlib.sha256(source.encode()).hexdigest()}
+    subject["current_sources"] = [{"path": "f.py", "sha256": files["f.py"], "content": source}]
+    subject["source_sha256"] = digest({"snapshot": subject["snapshot"], "files": files})
+    _finding_subject(subject, {"content": "For this setup, first precedes second.",
+                              "spans": [{"path": "f.py", "start": 1, "end": 2}]})
+    validate_packet([subject])
+    assert subject["observed_current_evidence"][0]["content"] == "first\nsecond"
+    assert subject["answer"] == "For this setup, first precedes second."
+    assert not subject["tool_receipts"]
+
+
+def test_unlisted_terminal_receipt_rejected(run):
+    from scripts.token_evaluation.report import _load
+
+    root, _, _ = run
+    put(root / "control/unbound.terminal.json", {})
+    with pytest.raises(ValueError, match="Unlisted terminal receipt"):
+        _load(root)

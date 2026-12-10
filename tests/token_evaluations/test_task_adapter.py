@@ -2345,6 +2345,56 @@ def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path)
     assert not endpoint.exists()
 
 
+@pytest.mark.parametrize('mode', ['inline', 'tool'])
+@pytest.mark.parametrize(('workload', 'caller', 'scope', 'finding'), [
+    ('worker', 'dispatcher.py', 'Priority jobs without overrides',
+     'A priority job submits up to four times and waits 250 ms between attempts.'),
+    ('gateway', 'handler.py', 'Production requests without overrides',
+     'When every response is 503, at most 3 inventory requests run with a 1500 ms per-request timeout.'),
+])
+def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_path, mode, workload, caller, scope, finding):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace, terminal
+
+    def launch(task):
+        params, _ = observed_source_server(bench_team, tmp_path, workload, task)
+        split = params.args.index('--') + 1
+        child = [*params.args[split:], '--startup-journal', str(tmp_path / (task + '.journal'))]
+        endpoint = tmp_path / (task + '.attach')
+        params.args[split:] = initial_trace.command(sys.executable, endpoint)
+        return params, child, endpoint
+
+    params, child, path = launch('cold_learning')
+    writer = terminal.HostWriter(mode)
+
+    async def research(trace):
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            if trace is None:
+                result = await session.call_tool('trace_read', {'paths': [caller]})
+                return json.loads(result.content[0].text)['evidence_refs']
+            return json.loads(trace['result']['content'][0]['text'])['evidence_refs']
+
+    with initial_trace.session(child, params.env, path, writer=writer) as record:
+        assert (record is None) == (mode == 'tool')
+        refs = asyncio.run(research(record))
+        decision = {'applicability': scope, 'evidence_refs': refs, 'content': finding}
+        raw = json.dumps({'facts': [finding], 'sources': [caller], 'publication': decision})
+        receipt = writer.finish(raw, 10)
+        assert receipt['stored'], receipt
+        with pytest.raises(ValueError, match='already consumed'):
+            writer.finish(raw, 10)
+    reader, child, path = launch('useful_hit')
+    with initial_trace.session(child, reader.env, path, lookup_task_id='reader') as packet:
+        assert packet['outcome'] == 'delivered'
+        value = json.loads(packet['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
+        assert value['hit'] and value['status'] == 'validated' and value['id'] == receipt['id']
+        assert finding in value['content']
+        assert any(page['ref'] == caller for page in value['evidence'])
+
+
 @pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])
 def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, route):
     homes, repo = bench_team

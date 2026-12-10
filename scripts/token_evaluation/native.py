@@ -12,7 +12,7 @@ from pathlib import Path
 
 from colony.onboard_io import private_directory, write_new
 
-from . import initial_trace, runtime, startup
+from . import initial_trace, runtime, startup, terminal
 from .adapters import task_args, task_mode
 from .host_discovery import required_host_features, validate_host_discovery
 from .output import ANSWER_SCHEMA, instruction, uses_host_schema
@@ -195,7 +195,7 @@ def _wall_remaining(deadline):
     return remaining
 
 
-def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, client_workspace=None):
+def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, client_workspace=None, terminal_writer=False):
     host_features = required_host_features(protocol)
     protocol = arm_protocol(protocol, arm)
     client = protocol["client"]
@@ -203,7 +203,7 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
             "--ephemeral", "--json", "--color", "never", "-s", "read-only",
             "--skip-git-repo-check", "-C", str(client_workspace or repo), "-m", client["model"]]
     if uses_host_schema(protocol["output"]):
-        args += ["--output-schema", str(ANSWER_SCHEMA)]
+        args += ["--output-schema", str(ANSWER_SCHEMA.with_name("terminal-answer.schema.json") if terminal_writer else ANSWER_SCHEMA)]
     for feature in host_features:
         args += ["--enable", feature]
     for feature in ("apps", "plugins", "browser_use", "computer_use", "multi_agent", "memories", "shell_tool", "hooks", "image_generation"):
@@ -398,6 +398,9 @@ def execute_live(run_dir, authorization, auth_home):
                         client_workspace = root / "sessions" / ident
                         client_workspace.mkdir(parents=True, exist_ok=False)
                         start = time.monotonic()
+                        mode = selected['target'].get('terminal_writer')
+                        writer = (terminal.HostWriter(mode) if mode and arm != 'no_colony'
+                                  and task['phase'] == 'learn' and initial_trace.enabled(selected, task, arm) else None)
                         prepared = nullcontext()
                         if initial_trace.enabled(selected, task, arm):
                             child = [selected['target']['python'], *task_args(selected, repo, team, task,
@@ -405,21 +408,25 @@ def execute_live(run_dir, authorization, auth_home):
                                      if startup.enabled(protocol, arm) else None))]
                             prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
                                                             min(30, _wall_remaining(deadline)),
-                                                            lookup_task_id=ident if initial_trace.lookup_enabled(
+                                                            writer=writer, lookup_task_id=ident if initial_trace.lookup_enabled(
                                                                 selected, task, arm) else None)
                         with prepared as record:
-                            prompt = (_prompt(selected, task, guidance) + initial_trace.suffix(record)).encode("utf-8")
+                            terminal_active = bool(writer and writer.stream)
+                            prompt = (_prompt(selected, task, guidance)
+                                      + initial_trace.suffix(record, terminal=terminal_active)).encode("utf-8")
                             (root / "prompts").mkdir(exist_ok=True)
                             prompt_path = root / "prompts" / (ident + ".txt")
                             with prompt_path.open("xb") as stream:
                                 stream.write(prompt)
                             args = _client_args(protocol, repo, team, task, root, arm, env, snapshot["files"],
-                                                client_workspace=client_workspace)
+                                                client_workspace=client_workspace, terminal_writer=terminal_active)
                             invocation = {"id": ident, "arm": arm, "workload": workload["id"], "task": task["id"],
                                           "args": args, "prompt_sha256": _sha(prompt_path), "native_evidence": True,
                                           "guidance_sha256": hashlib.sha256(guidance.encode("utf-8")).hexdigest(),
                                           "protocol_sha256": run["protocol_sha256"], "frozenclient_executable_sha256": protocol["client"]["sha256"],
                                           "configuration": config, "client_workspace": str(client_workspace)}
+                            if terminal_active:
+                                invocation['terminal_writer'] = True
                             if record is not None:
                                 invocation[initial_trace.record_key(record)] = record
                             _save(control / (ident + "-invocation.json"), invocation)
@@ -439,12 +446,22 @@ def execute_live(run_dir, authorization, auth_home):
                                 except BaseException:
                                     runtime._stop(process)
                                     raise
+                            terminal_receipt = None
+                            if terminal_active and state == "completed" and process.returncode == 0 and native_usage(log)["usage_complete"]:
+                                raw = extract_answer(log, protocol["output"]["answer_policy"])
+                                terminal_receipt = writer.finish(raw['text'], min(15, _wall_remaining(deadline)))
                         if process.returncode and state == "completed":
                             state = "failed"
                         answer = extract_answer(log, protocol["output"]["answer_policy"])
+                        if terminal_receipt is not None:
+                            answer = terminal.bind(answer, terminal_receipt)
                         row = {**{k: invocation[k] for k in ("id", "arm", "workload", "task")}, "state": state,
                                "seconds": time.monotonic() - start, "events": log.name,
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}
+                        if terminal_receipt is not None:
+                            terminal_record = {"id": ident, "mode": mode, **answer['terminal_publication']}
+                            _save(control / (ident + '.terminal.json'), terminal_record)
+                            row['terminal_sha256'] = digest(terminal_record)
                         if record is not None:
                             row[initial_trace.record_key(record) + '_sha256'] = digest(record)
                         if arm != 'no_colony' and task_mode(selected):

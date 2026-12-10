@@ -17,6 +17,7 @@ from colony.task_mcp import TaskMCP
 from colony.workflow import Workflow
 
 try:
+    from . import terminal
     from .read_contract import arguments as read_arguments
     from .read_contract import read_units
     from .research import Research, register_discovery_tools
@@ -39,10 +40,14 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     StartupJournal = module.StartupJournal
+    spec = importlib.util.spec_from_file_location('evaluation_terminal', Path(__file__).with_name('terminal.py'))
+    terminal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(terminal)
 
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
-                  direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False):
+                  direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
+                  trace_answer_guidance=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -131,6 +136,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         return research.max_calls - research.calls if research.reserve(1) == 1 else None
 
     options = {} if context_budget is None else {'context_budget': context_budget}
+    if trace_answer_guidance:
+        options['trace_answer_guidance'] = True
     if initial_lookup:
         options['read_path_allowed'] = read_path_allowed
     if startup is not None:
@@ -169,6 +176,8 @@ def main():
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
     parser.add_argument('--prepare-initial-trace', action='store_true')
+    parser.add_argument('--terminal-writer', choices=('inline', 'tool'))
+    parser.add_argument('--trace-answer-guidance', action='store_true')
     parser.add_argument('--writer-handoff', action='store_true')
     parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
     args = parser.parse_args()
@@ -180,7 +189,8 @@ def main():
     server = create_server(args.home, args.repo, args.question, args.files, args.max_calls,
                            direct_path=args.direct_path, remember=args.remember,
                            read_only=args.read_only, context_budget=budget,
-                           startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup))
+                           startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup),
+                           trace_answer_guidance=args.trace_answer_guidance)
     try:
         if args.prepare_initial_lookup:
             async def serve_lookup():
@@ -199,6 +209,17 @@ def main():
         elif args.prepare_initial_trace:
             async def serve():
                 prepare = getattr(server, 'prepare_initial_caller_trace', None)
+                if args.terminal_writer:
+                    record = await server.prepare_initial_caller_trace(
+                        terminal=True, for_handoff=args.terminal_writer == 'tool')
+                    if server.terminal_writer_ready:
+                        with terminal.adapter_channel(server) as endpoint:
+                            print(json.dumps({'trace': record, 'channel': endpoint}), flush=True)
+                            await server.run_stdio_async()
+                        return
+                    print(json.dumps({'trace': record, 'channel': None}), flush=True)
+                    await server.run_stdio_async()
+                    return
                 if args.writer_handoff:
                     record = await server.prepare_initial_caller_trace(for_handoff=True)
                 else:

@@ -65,6 +65,29 @@ def test_trace_publication_selectors_require_one_complete_observed_batch(trace, 
     assert evaluate()['learn']['publication'] == (variant == 'verified')
 
 
+def test_terminal_finding_requires_stored_receipt_and_observed_selectors(trace):
+    from scripts.token_evaluation import terminal
+    root, manifest, _, _, _, _ = trace
+    manifest['workloads'][0]['tasks'][0]['question'] = 'What are alpha and beta?'
+    source = (root / 'workspaces/colony/w/v1/a.py').read_text()
+    page = {'path': 'a.py', 'start_line': 1, 'end_line': 2, 'content': source.rstrip(),
+            'complete_file': True, 'evidence_ref': 'a' * 24}
+    event = call('colony', 'read', {'path': 'a.py'}, page)
+    path = root / 'terminal-events.jsonl'
+    path.write_text(json.dumps(event))
+    row = {'id': 'learn', 'task': 'learn', 'arm': 'colony', 'workload': 'w', 'events_path': str(path)}
+    decision = {'content': 'alpha is 1', 'applicability': 'settings', 'evidence_refs': ['a' * 24]}
+    details = {'receipt': {'stored': True, 'id': 'memory'}, 'decision': decision}
+    findings = {}
+    row['terminal_publication'] = details
+    assert evaluate_mechanisms(root, manifest, [row], findings=findings)['learn']['publication']
+    assert findings['learn']['spans'] == [{'path': 'a.py', 'start': i, 'end': i} for i in (1, 2)]
+    details['decision'] = {**decision, 'evidence_refs': ['unknown']}
+    assert not evaluate_mechanisms(root, manifest, [row])['learn']['publication']
+    details['receipt'] = {'stored': False, 'reason': 'publication_outcome_unknown'}
+    assert not terminal.publication_events(row)
+
+
 def test_chronological_publication_and_hit(trace):
     *_, evaluate = trace
     proof = evaluate()
