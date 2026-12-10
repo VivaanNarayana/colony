@@ -89,7 +89,7 @@ def template(args):
         target['initial_caller_trace'] = True
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
-        if getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
+        if getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
             raise ValueError("Paired mode cannot also declare main")
         main_target = None
     else:
@@ -101,6 +101,8 @@ def template(args):
         main_target['adapter'] = args.main_adapter
         if getattr(args, 'main_trace_answer_guidance', False):
             main_target['trace_answer_guidance'] = True
+        if getattr(args, 'main_legacy_terminal_prompt', False):
+            main_target['legacy_terminal_prompt'] = True
         if getattr(args, 'main_terminal_writer', None):
             main_target['terminal_writer'] = args.main_terminal_writer
         if getattr(args, 'main_initial_lookup', False):
@@ -223,6 +225,8 @@ def parser():
     command.add_argument('--trace-answer-guidance', action='store_true')
     command.add_argument('--main-trace-answer-guidance', action='store_true')
     command.add_argument('--terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--main-legacy-terminal-prompt', action='store_true',
+                         help='Retain the /24 writer prompt in the comparison arm')
     command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
     command.add_argument('--initial-lookup', action='store_true', help='Prepare eligible read-only lookups on candidate')
     command.add_argument('--main-initial-lookup', action='store_true', help='Prepare eligible read-only lookups on main')

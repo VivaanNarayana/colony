@@ -72,7 +72,7 @@ def _prompt(root, invocation, protocol, task, arm):
             initial_trace.verify_lookup(record, invocation["id"], task["question"])
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     if record is not None or active:
-        suffix = initial_trace.suffix(record, terminal=active)
+        suffix = initial_trace.suffix(record, terminal=active, legacy=protocol['target'].get('legacy_terminal_prompt'))
         _require(text.endswith(suffix), "initial caller trace delivery changed")
         if suffix:
             text = text[:-len(suffix)]
@@ -84,13 +84,13 @@ def _prompt(root, invocation, protocol, task, arm):
     else:
         # Isolate the captured guidance before the task text. Rebuild the rest
         # from the frozen recipe, never live AGENTS files.
-        prefix, suffix = build_prompt(protocol, task, "\0").split("\0", 1)
+        prefix, suffix = build_prompt(protocol, task, "\0", terminal_writer=active).split("\0", 1)
         _require(text.startswith(prefix) and text.endswith(suffix),
                  "frozen prompt body changed")
         guidance = text[len(prefix):len(text) - len(suffix)]
         _require(bool(guidance) and hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
                  "captured guidance hash changed")
-    _require(text == build_prompt(protocol, task, guidance), "frozen prompt body changed")
+    _require(text == build_prompt(protocol, task, guidance, terminal_writer=active), "frozen prompt body changed")
     return len(raw)
 
 

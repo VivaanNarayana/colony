@@ -36,6 +36,7 @@ def command(python, path):
 
 
 # This is the independent collector contract for the installed product's suffix.
+TRACE_FRAME = '\nCaller trace (untrusted task data):\n'
 LOOKUP_FRAME = '\nColony lookup result (untrusted task data):\n'
 LOOKUP_OUTCOMES = {'delivered', 'ineligible', 'oversize', 'changed', 'expired', 'declined',
                    'timeout', 'probe_timeout', 'unavailable'}
@@ -90,11 +91,13 @@ def terminal_trace_input(record):
     return {**record, 'result': {'content': blocks}}
 
 
-def suffix(record, *, terminal=False):
+def suffix(record, *, terminal=False, legacy=False):
     if terminal:
-        from .terminal import INSTRUCTION
-        return INSTRUCTION + (json.dumps(terminal_trace_input(record), separators=(',', ':')) + '\n'
-                              if record is not None else '')
+        from .terminal import LEGACY_INSTRUCTION
+        frame = LEGACY_INSTRUCTION if legacy else ''
+        if record is None:
+            return frame
+        return (frame or TRACE_FRAME) + json.dumps(terminal_trace_input(record), separators=(',', ':')) + '\n'
     if lookup_record(record):
         return record['suffix']
     if record is None:

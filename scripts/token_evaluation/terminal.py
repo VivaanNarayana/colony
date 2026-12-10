@@ -9,6 +9,16 @@ from contextlib import contextmanager
 
 LIMIT = 128 * 1024
 INSTRUCTION = (
+    "Return facts and sources with paths and lines. The scoped store was empty at startup. "
+    "When the evidence establishes a reusable rule, save it for later tasks in this answer: "
+    "put its cited mechanism in publication.content, its scope in applicability and its supporting "
+    "selectors in evidence_refs. After another read use exact page refs, including prior_evidence_refs. "
+    "Use publication=null for insufficient evidence, an unrequested standalone value or a rule already "
+    "published. Exclude secrets and raw transcripts. Do not claim storage."
+)
+
+# Frozen wording for matched comparisons with the /24 writer.
+LEGACY_INSTRUCTION = (
     "Cite paths and lines in the user answer. For a new reusable behavior, include the requested "
     "mechanism and citations in publication.content, its scope in applicability, and its selectors "
     "in evidence_refs. After a later read use exact page refs, including returned prior_evidence_refs. "

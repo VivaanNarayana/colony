@@ -279,12 +279,13 @@ def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_pat
     block = {'type': 'text', 'text': json.dumps(payload)}
     record = {'arguments': {'paths': ['caller.py']}, 'result': {'content': [block]}}
     guidance = 'Use the configured tools.'
-    body = native._prompt(protocol, task, guidance)
+    body = native._prompt(protocol, task, guidance, terminal_writer=True)
     invocation = {'id': 'writer', 'terminal_writer': True, 'initial_caller_trace': record,
                   'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
     path = tmp_path / 'prompts/writer.txt'
     path.parent.mkdir()
     suffix = initial_trace.suffix(record, terminal=True)
+    assert body.count(terminal.INSTRUCTION) == 1 and terminal.INSTRUCTION not in suffix
     assert ref not in suffix and 'batch:caller.py' in suffix and page['content'] in suffix
     assert ref in record['result']['content'][0]['text']
     for retained in (suffix, terminal.INSTRUCTION + json.dumps(record, separators=(',', ':')) + '\n'):
@@ -294,4 +295,44 @@ def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_pat
             assert receipt._prompt(tmp_path, invocation, protocol, task, 'colony') == path.stat().st_size
         else:
             with pytest.raises(ValueError, match='delivery changed'):
+                receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+
+
+@pytest.mark.parametrize('active,legacy', [(False, False), (True, False), (True, True)])
+def test_tool_mode_prompt_replay_binds_active_output_recipe(tmp_path, active, legacy):
+    from test_protocol import manifest
+
+    from scripts.token_evaluation import initial_trace, native, receipt, terminal
+    from scripts.token_evaluation.output import JSON_INSTRUCTION
+
+    protocol = manifest(tmp_path)
+    target = protocol['target']
+    target.update(adapter='task', initial_caller_trace=True, terminal_writer='tool')
+    protocol.update(track='natural')
+    if legacy:
+        target['legacy_terminal_prompt'] = True
+    task = protocol['workloads'][0]['tasks'][0]
+    guidance = 'Use the configured tools.'
+    invocation = {'id': 'writer', 'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
+    if active:
+        invocation['terminal_writer'] = True
+    prompt = (native._prompt(protocol, task, guidance, terminal_writer=active)
+              + initial_trace.suffix(None, terminal=active, legacy=legacy))
+    scoped = active and not legacy
+    assert prompt.count(terminal.INSTRUCTION) == int(scoped)
+    assert prompt.count(JSON_INSTRUCTION) == int(not scoped)
+    assert prompt.count(terminal.LEGACY_INSTRUCTION) == int(active and legacy)
+    path = tmp_path / 'prompts/writer.txt'
+    path.parent.mkdir()
+    path.write_bytes(prompt.encode())
+    invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert receipt._prompt(tmp_path, invocation, protocol, task, 'colony') == len(path.read_bytes())
+    if scoped:
+        for arm, phase in [('no_colony', 'learn'), ('colony', 'reuse')]:
+            with pytest.raises(ValueError, match='unexpected terminal writer'):
+                receipt._prompt(tmp_path, invocation, protocol, {**task, 'phase': phase}, arm)
+        for replacement in ('', JSON_INSTRUCTION, terminal.INSTRUCTION + JSON_INSTRUCTION):
+            path.write_bytes(prompt.replace(terminal.INSTRUCTION, replacement).encode())
+            invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+            with pytest.raises(ValueError, match='frozen prompt body changed'):
                 receipt._prompt(tmp_path, invocation, protocol, task, 'colony')

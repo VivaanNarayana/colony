@@ -2345,14 +2345,14 @@ def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path)
     assert not endpoint.exists()
 
 
-@pytest.mark.parametrize('mode', ['inline', 'tool'])
+@pytest.mark.parametrize('mode,skip', [('inline', False), ('tool', False), ('inline', True)])
 @pytest.mark.parametrize(('workload', 'caller', 'scope', 'finding'), [
     ('worker', 'dispatcher.py', 'Priority jobs without overrides',
      'A priority job submits up to four times and waits 250 ms between attempts.'),
     ('gateway', 'handler.py', 'Production requests without overrides',
      'When every response is 503, at most 3 inventory requests run with a 1500 ms per-request timeout.'),
 ])
-def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_path, mode, workload, caller, scope, finding):
+def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_path, mode, skip, workload, caller, scope, finding):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2377,8 +2377,9 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
                 return json.loads(result.content[0].text)['evidence_refs']
             prompt = initial_trace.suffix(trace, terminal=True)
             issued = json.loads(trace['result']['content'][0]['text'])
+            assert 'publication_guidance' not in issued
             assert all(page['evidence_ref'] not in prompt for page in issued['results'])
-            delivered = json.loads(prompt.removeprefix(terminal.INSTRUCTION))
+            delivered = json.loads(prompt.removeprefix(initial_trace.TRACE_FRAME))
             return json.loads(delivered['result']['content'][0]['text'])['evidence_refs']
 
     with initial_trace.session(child, params.env, path, writer=writer) as record:
@@ -2386,12 +2387,22 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
         refs = asyncio.run(research(record))
         decision = {'applicability': scope, 'evidence_refs': refs, 'content': finding}
         raw = json.dumps({'facts': [finding], 'sources': [caller], 'publication': decision})
+        if skip:
+            # Replay the two raw final answers that abstained on 4a40e4b.
+            fixture = Path(__file__).parent / 'fixtures' / 'terminal-skips-4a40e4b.json'
+            raw = json.loads(fixture.read_bytes())[workload]
         receipt = writer.finish(raw, 10)
-        assert receipt['stored'], receipt
+        if skip:
+            assert receipt['reason'] == 'writer_skipped' and receipt['stored'] is False
+        else:
+            assert receipt['stored'], receipt
         with pytest.raises(ValueError, match='already consumed'):
             writer.finish(raw, 10)
     reader, child, path = launch('useful_hit')
     with initial_trace.session(child, reader.env, path, lookup_task_id='reader') as packet:
+        if skip:
+            assert packet['outcome'] == 'ineligible' and packet['suffix'] == ''
+            return
         assert packet['outcome'] == 'delivered'
         value = json.loads(packet['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
         assert value['hit'] and value['status'] == 'validated' and value['id'] == receipt['id']

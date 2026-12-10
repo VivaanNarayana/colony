@@ -501,10 +501,9 @@ class TaskMCP(FastMCP):
                             cue = BATCH_PUBLICATION_CUE
                             response = {"evidence_refs": list(self._batch_refs), **response}
                         if self._terminal_writer:
-                            select = ("Select supporting entries from the top-level evidence_refs list."
-                                      if self._batch_refs else "Copy the supporting pages' exact evidence_ref values.")
-                            cue = ("Save the scoped result with path:line citations. Explain precedence, wiring "
-                                   "and termination where requested. " + select)
+                            # The host supplies the terminal output contract. Return the issued
+                            # selectors without repeating publication policy in source data.
+                            return response
                         elif outer_count:
                             cue += (" End the saved finding with one sentence naming the demonstrated setup, "
                                     "counted operation, numeric limit and any requested timing with its unit and scope.")
@@ -891,7 +890,7 @@ class TaskMCP(FastMCP):
             # Tool-mode writers receive evidence references from their actual reads.
             if terminal:
                 self._prepared_startup = preview.replace(PUBLICATION_POLICY, "").replace(
-                    "Publish from those lines before final.", "Use those lines for the final publication decision.")
+                    "Publish from those lines before final.", "")
                 return None
             self._prepared_startup = (
                 preview + " This task has a downstream reader. After trace_read establishes a new "
@@ -903,7 +902,7 @@ class TaskMCP(FastMCP):
         self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
                                   "Publish from supported lines before final. " + self._base_instructions)
         if terminal:
-            self._prepared_startup = prefix + "Caller trace supplied. Read gaps only. Use the final publication decision."
+            self._prepared_startup = prefix + "Caller trace supplied. Read gaps only."
         return {"arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 

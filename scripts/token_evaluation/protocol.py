@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/24"
+CONTRACT = "colony.token-evaluation/25"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -170,6 +170,9 @@ def _validate_manifest(manifest):
         if "trace_answer_guidance" in target:
             require(target["trace_answer_guidance"] is True and target.get("adapter") == "task",
                     "Independent trace guidance requires the task adapter")
+        if "legacy_terminal_prompt" in target:
+            require(target["legacy_terminal_prompt"] is True and "terminal_writer" in target,
+                    "Legacy prompt comparison requires a terminal writer")
         if "terminal_writer" in target:
             require(target["terminal_writer"] in ("inline", "tool") and target.get("initial_caller_trace") is True
                     and target.get("adapter") == "task" and not target.get("mcp_args")

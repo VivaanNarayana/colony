@@ -1,10 +1,24 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/24` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/25` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
 historical runs with this implementation.
+
+With a prepared terminal writer, the host supplies a single output instruction for
+the public answer and the explicit save or skip. The adapter verifies an empty
+scope before activating this route. Inline source data follows the question with
+a separate untrusted-data frame. A tool-mode writer gets the same instruction
+before reading. Only a positive decision goes through the existing one-shot
+save validator. The raw decision, public answer, and storage receipt remain
+independently verifiable.
+
+For an instruction-only pilot, pin the comparison runtime to `4a40e4b` and
+set `--main-legacy-terminal-prompt` with the same terminal mode and reader flags
+as the candidate. This freezes the /24 output wording and inline frame for that
+arm. Compare both writer and reader costs together, and verify the stored ID
+in the fresh reader's first prompt before counting a successful handoff.
 
 Enable charged startup filenames independently with `--startup-file-list` for
 the candidate and `--main-startup-file-list` for main. Each enabled arm requires
