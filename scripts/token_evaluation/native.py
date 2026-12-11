@@ -431,6 +431,8 @@ def execute_live(run_dir, authorization, auth_home):
                             cited_pages = cited_answer.batch(selected['target'], record) if terminal_active else None
                             if terminal_active:
                                 writer.cited_pages = cited_pages
+                                if cited_pages:
+                                    writer.reserve_cited_save()
                             prompt = (_prompt(selected, task, guidance, terminal_writer=terminal_active, cited_pages=cited_pages,
                                               verified_reader=initial_trace.verified_reader(record))
                                       + initial_trace.suffix(record, terminal=terminal_active,

@@ -128,6 +128,7 @@ def test_explicit_cited_fallback_requires_expiration_of_inline_batch(identity, m
     server = TaskMCP(Workflow(client, 'team', repo), 'Explain this behavior.')
     server._terminal_writer = server._inline_terminal_trace = True
     refs = call(server, 'read', batch=[{'path': 'settings.py'}])['evidence_refs']
+    assert server.reserve_terminal_publication()
     if extra_read:
         refs = [call(server, 'read', path='settings.py')['evidence_ref']]
     decision = {'content': 'A scoped result.', 'applicability': 'scope', 'evidence_refs': refs}

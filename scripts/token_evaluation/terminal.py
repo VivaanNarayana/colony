@@ -60,6 +60,12 @@ def _serve(listener, key, adapter):
             raise ValueError("Invalid terminal session")
         _send(stream, "ready")
         message = _receive(stream)
+        if message == "reserve_cited_save":
+            reserved = adapter.reserve_terminal_publication()
+            _send(stream, reserved)
+            if not reserved:
+                return
+            message = _receive(stream)
         if isinstance(message, dict) and set(message) == {'after_read'}:
             receipt = adapter.finish_terminal_writer(message['after_read'], after_read=True)
         else:
@@ -96,6 +102,11 @@ class HostWriter:
         _send(self.stream, key)
         if _receive(self.stream) != "ready":
             raise ValueError("Terminal adapter did not bind")
+
+    def reserve_cited_save(self):
+        _send(self.stream, "reserve_cited_save")
+        if _receive(self.stream) is not True:
+            raise ValueError("Terminal writer could not reserve its cited save")
 
     def finish(self, raw, timeout):
         envelope = split(raw, indexed=self.indexed, cited_pages=self.cited_pages)

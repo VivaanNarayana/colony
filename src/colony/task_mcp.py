@@ -460,6 +460,7 @@ class TaskMCP(FastMCP):
         self._inline_terminal_trace = False
         self._prior_refs = {}
         self._terminal_finished = False
+        self._terminal_only_publication = False
 
         def begin_read():
             nonlocal source_calls
@@ -682,7 +683,7 @@ class TaskMCP(FastMCP):
             Answer even on failure. Explain requested status truthfully. No decision call or automatic retry.
             """
             with self._publication_lock:
-                if self._terminal_finished:
+                if self._terminal_only_publication or self._terminal_finished:
                     return {"stored": False, "reason": "publication_not_eligible"}
                 return self._publish_finding_locked(content, applicability, evidence_refs, kind)
 
@@ -720,6 +721,15 @@ class TaskMCP(FastMCP):
     @property
     def terminal_writer_ready(self):
         return self._terminal_writer
+
+    def reserve_terminal_publication(self):
+        """Reserve a complete initial batch for its authenticated host's final decision."""
+        with self._publication_lock:
+            if (not self._terminal_writer or not self._inline_terminal_trace or not self._batch_refs
+                    or self._publication_attempted or self._terminal_finished or self._terminal_only_publication):
+                return False
+            self._terminal_only_publication = True
+            return True
 
     def finish_terminal_writer(self, decision, *, after_read=False):
         """Consume a host decision once, on the live adapter that issued its evidence refs."""
@@ -772,7 +782,8 @@ class TaskMCP(FastMCP):
         if self._recall_first and self._recall_read_description is not None:
             tools = [t.model_copy(update={"description": self._recall_read_description})
                      if t.name == "read" else t for t in tools]
-        can_publish = self._publication_ready and self._may_publish and not self._publication_attempted
+        can_publish = (self._publication_ready and self._may_publish and not self._publication_attempted
+                       and not self._terminal_only_publication)
         if self._availability_state == "empty":
             # Alter only the returned catalog, never accumulate description text.
             description = (self._empty_publish_research_description if can_publish
@@ -780,7 +791,7 @@ class TaskMCP(FastMCP):
             tools = [t.model_copy(update={"description": description}) if t.name == "research" else t
                      for t in tools]
         visible = can_publish or (self._startup_publish_visible and not self._publication_attempted)
-        return [t for t in tools if t.name != "publish" or visible]
+        return [t for t in tools if t.name != "publish" or (visible and not self._terminal_only_publication)]
 
     def _startup_instructions(self):
         # Put the first action for this route in the native namespace preview.

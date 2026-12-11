@@ -2450,13 +2450,21 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
 
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
     writer = terminal.HostWriter('inline')
-    async def initialize():
+    async def check_reserved_writer():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+            # The pilot's worker invoked publish before its terminal decision.
+            # Even a caller using a cached catalog cannot consume the write.
+            denied = await session.call_tool('publish', {
+                'content': 'Duplicate preliminary write', 'applicability': 'Scoped trace',
+                'evidence_refs': ['batch:' + name for name in writer.cited_pages]})
+            assert json.loads(denied.content[0].text) == {'stored': False, 'reason': 'publication_not_eligible'}
 
     with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
-        asyncio.run(initialize())
         writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, trace)
+        writer.reserve_cited_save()
+        asyncio.run(check_reserved_writer())
         assert all(path in prior['writer_prompt'] for path in writer.cited_pages)
         saved = writer.finish(raw, 10)
 

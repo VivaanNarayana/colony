@@ -16,7 +16,8 @@ async def check(team, protocol, repo, env):
                         'import inspect; from colony.task_mcp import TaskMCP; '
                         'inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, terminal=True); '
                         'assert callable(TaskMCP.finish_terminal_writer)' + (
-                            '; inspect.signature(TaskMCP.finish_terminal_writer).bind(None, {}, after_read=True)'
+                            '; inspect.signature(TaskMCP.finish_terminal_writer).bind(None, {}, after_read=True); '
+                            'assert callable(TaskMCP.reserve_terminal_publication)'
                             if protocol['target'].get('cited_answer_save') else '')],
                        env=env, check=True, timeout=15, capture_output=True)
     if protocol['target'].get('initial_lookup'):
