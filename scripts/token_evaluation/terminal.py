@@ -141,7 +141,9 @@ def split(raw, *, indexed=False, cited_pages=None):
         projection = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
         if cited_pages is not None and decision is not None and (
                 not isinstance(decision, dict) or "content" not in decision or "mode" in decision):
-            from .cited_answer import materialize
+            from .cited_answer import SKIP_REASONS, materialize
+            if isinstance(decision, str) and decision in SKIP_REASONS:
+                return projection, None, authored
             resolved = materialize(value, decision, cited_pages)
             return projection, resolved, authored
         if indexed and decision is not None:

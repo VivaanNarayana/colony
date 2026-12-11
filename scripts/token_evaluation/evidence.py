@@ -259,7 +259,7 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
         turn = 0
         lines = path.read_text(encoding='utf-8').splitlines()
         from .terminal import publication_events
-        events = [*initial_trace.events(initial_trace.invocation_record(row)), *map(json.loads, lines),
+        events = [*initial_trace.events(initial_trace.invocation_record(row), attest_sources=True), *map(json.loads, lines),
                   *publication_events(row)]
         for line_number, event in enumerate(events):
             item = event.get('item', {})

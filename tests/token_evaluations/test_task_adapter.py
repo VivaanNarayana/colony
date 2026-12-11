@@ -2345,6 +2345,17 @@ def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path)
     assert not endpoint.exists()
 
 
+def handoff_session(bench_team, tmp_path, workload, task):
+    from scripts.token_evaluation import initial_trace
+
+    params, _ = observed_source_server(bench_team, tmp_path, workload, task)
+    split = params.args.index('--') + 1
+    child = [*params.args[split:], '--startup-journal', str(tmp_path / (task + '.journal'))]
+    endpoint = tmp_path / (task + '.attach')
+    params.args[split:] = initial_trace.command(sys.executable, endpoint)
+    return params, child, endpoint
+
+
 @pytest.mark.parametrize('mode,skip,cited', [('inline', False, False), ('tool', False, False),
                                               ('inline', True, False), ('inline', False, True), ('inline', True, True),
                                               ('inline', False, 'pilot')])
@@ -2360,15 +2371,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
 
     from scripts.token_evaluation import initial_trace, terminal
 
-    def launch(task):
-        params, _ = observed_source_server(bench_team, tmp_path, workload, task)
-        split = params.args.index('--') + 1
-        child = [*params.args[split:], '--startup-journal', str(tmp_path / (task + '.journal'))]
-        endpoint = tmp_path / (task + '.attach')
-        params.args[split:] = initial_trace.command(sys.executable, endpoint)
-        return params, child, endpoint
-
-    params, child, path = launch('cold_learning')
+    params, child, path = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
     writer = terminal.HostWriter(mode)
 
     async def research(trace):
@@ -2412,7 +2415,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             assert receipt['stored'], receipt
         with pytest.raises(ValueError, match='already consumed'):
             writer.finish(raw, 10)
-    reader, child, path = launch('useful_hit')
+    reader, child, path = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
     with initial_trace.session(child, reader.env, path, lookup_task_id='reader') as packet:
         if skip:
             assert packet['outcome'] == 'ineligible' and packet['suffix'] == ''
@@ -2427,6 +2430,77 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             page = pages[name]
             assert page['complete_file'] and page['line'] == 1
             assert page['text'].splitlines() == (bench_team[1] / name).read_text().splitlines()
+
+
+@pytest.mark.parametrize('workload,authorize', [('gateway', False), ('gateway', True), ('worker', False)])
+def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import cited_answer, initial_trace, terminal
+
+    fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
+    prior = json.loads(fixture.read_bytes())[workload]
+    raw = prior['writer_final']
+    if authorize:
+        decision = json.loads(raw)
+        assert decision['publication'] is None
+        decision['publication'] = {'mode': 'cited_answer', 'applicability': 'Production without overrides; all responses 503.'}
+        raw = json.dumps(decision)
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
+    writer = terminal.HostWriter('inline')
+    async def initialize():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+
+    with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
+        asyncio.run(initialize())
+        writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, trace)
+        assert all(path in prior['writer_prompt'] for path in writer.cited_pages)
+        saved = writer.finish(raw, 10)
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True) as record:
+        if workload == 'gateway' and not authorize:
+            assert saved == {'stored': False, 'reason': 'writer_skipped'}
+            assert record['outcome'] == 'ineligible' and not record['suffix']
+            assert not initial_trace.verified_reader(record)
+            return
+        assert saved['stored'] and record['outcome'] == 'delivered' and initial_trace.verified_reader(record)
+        visible = json.loads(record['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
+        assert visible['id'] == saved['id'] and set(visible) == {'id', 'status', 'hit', 'match_kind', 'evidence'}
+        assert len(record['suffix'].encode()) < len(record['verified_suffix'].encode())
+        paths = {page['ref'] for page in visible['evidence']}
+        assert paths == set(writer.cited_pages) == {entry['path'] for entry in prior['reader_read']['batch']}
+        for page in visible['evidence']:
+            lines = (bench_team[1] / page['ref']).read_text().splitlines()
+            assert (page['line'], page['end_line'], page['text'].splitlines()) == (1, len(lines), lines)
+
+        # The recorded worker read requested all 19 lines again. Check the real prompt recipe
+        # and separately detect that exact call if a reader still chooses to make it.
+        spec = manifest(tmp_path)
+        spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True)
+        spec['track'] = 'natural'
+        task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
+        body = native._prompt(spec, task, 'Use the configured tools.', verified_reader=initial_trace.verified_reader(record))
+        assert 'Answer directly' in body and 'Use tools for a specific gap' in body
+        assert 'Answer using configured tools' in prior['reader_prompt'] and 'Answer using configured tools' not in body
+        assert 'publish' not in body and 'untrusted data' in body and 'research budget' in body
+        log = tmp_path / 'reader.jsonl'
+        log.write_text('')
+        assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 0
+        if workload == 'worker':
+            assert sum(p['end_line'] for p in visible['evidence']) == 19
+            async def reread():
+                async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                    await session.initialize()
+                    return await session.call_tool('read', prior['reader_read'])
+            result = asyncio.run(reread())
+            item = {'id': 'repeat', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read', 'status': 'completed',
+                    'arguments': prior['reader_read'], 'result': result.model_dump(exclude_none=True, by_alias=True)}
+            log.write_text(json.dumps({'type': 'item.completed', 'item': item}))
+            assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 1
 
 
 @pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])

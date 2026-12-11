@@ -5,6 +5,7 @@ import json
 import shutil
 import sys
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from test_report import native_receipt_control, put
@@ -350,3 +351,47 @@ def test_tool_mode_prompt_replay_binds_active_output_recipe(tmp_path, active, le
             invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
             with pytest.raises(ValueError, match='frozen prompt body changed'):
                 receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+
+def test_complete_lookup_receipt_binds_only_visible_lines_to_the_readonly_prompt(tmp_path):
+    from test_protocol import manifest
+
+    from scripts.token_evaluation import initial_trace, native, receipt
+
+    spec = manifest(tmp_path)
+    spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True)
+    spec['track'] = 'natural'
+    fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
+    frozen = json.loads(fixture.read_bytes())['worker']['reader_prompt']
+    old_body, full = frozen.split(initial_trace.LOOKUP_FRAME)
+    value = json.loads(full)
+    view = {k: value[k] for k in ('hit', 'match_kind', 'id', 'status', 'evidence')}
+    task = {'phase': 'reuse', 'question': old_body.split('Question: ', 1)[1].strip()}
+    def frame(v):
+        return initial_trace.LOOKUP_FRAME + json.dumps(v, separators=(',', ':')) + '\n'
+    record = {'kind': 'lookup', 'task_id': 'reader', 'question_sha256': hashlib.sha256(task['question'].encode()).hexdigest(),
+              'outcome': 'delivered', 'suffix': frame(view), 'verified_suffix': frame(value)}
+    guidance = 'Use the configured task-scoped tools and their server policy.'
+    body = native._prompt(spec, task, guidance, verified_reader=True)
+    path = tmp_path / 'prompts/reader.txt'
+    path.parent.mkdir()
+    path.write_bytes((body + record['suffix']).encode())
+    invocation = {'id': 'reader', 'initial_lookup': record, 'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest(),
+                  'prompt_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+    assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == path.stat().st_size < len(frozen.encode())
+    def event_payload(attest):
+        event, = initial_trace.events(record, attest_sources=attest)
+        return json.loads(event['item']['result']['content'][0]['text'])
+    assert event_payload(False) == view
+    assert event_payload(True) == {**view, 'sources': value['sources']}
+    # Rehashing a tools-first prompt must not make it a valid compact delivery.
+    path.write_bytes((old_body + record['suffix']).encode())
+    invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match='frozen prompt body changed'):
+        receipt._prompt(tmp_path, invocation, spec, task, 'colony')
+    record['suffix'] = frame({**view, 'id': 'another writer'})
+    with pytest.raises(ValueError, match='Unbound complete lookup'):
+        initial_trace.events(record)
+    record['suffix'] = frame(view)
+    record['verified_suffix'] = frame({**value, 'checks': []})
+    with pytest.raises(ValueError, match='Unverified complete lookup'):
+        initial_trace.events(record)

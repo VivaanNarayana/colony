@@ -108,25 +108,71 @@ def suffix(record, *, terminal=False, legacy=False):
             + json.dumps(record, ensure_ascii=True, separators=(',', ':')) + '\n')
 
 
-def events(record):
+def verified_reader(record):
+    return lookup_record(record) and 'verified_suffix' in record
+
+
+def _lookup_payload(text):
+    if (not isinstance(text, str) or not text.startswith(LOOKUP_FRAME)
+            or not text.endswith('\n') or len(text.encode()) > 8192):
+        raise ValueError('Invalid initial lookup framing')
+    payload = text[len(LOOKUP_FRAME):-1]
+    value = json.loads(payload)
+    if (not isinstance(value, dict) or type(value.get('hit')) is not bool
+            or json.dumps(value, separators=(',', ':'), allow_nan=False) != payload):
+        raise ValueError('Invalid initial lookup payload')
+    return value
+
+
+def events(record, *, attest_sources=False):
     if record is None:
         return []
     if lookup_record(record):
-        if (set(record) != {'kind', 'task_id', 'question_sha256', 'outcome', 'suffix'}
+        fields = {'kind', 'task_id', 'question_sha256', 'outcome', 'suffix'}
+        if verified_reader(record):
+            fields.add('verified_suffix')
+        if (set(record) != fields
                 or record['outcome'] not in LOOKUP_OUTCOMES or not isinstance(record['suffix'], str)):
             raise ValueError('Malformed initial lookup receipt')
         text = record['suffix']
         if record['outcome'] != 'delivered':
-            if text:
+            if text or verified_reader(record):
                 raise ValueError('Undelivered lookup contains task data')
             return []
-        if not text.startswith(LOOKUP_FRAME) or not text.endswith('\n') or len(text.encode()) > 8192:
-            raise ValueError('Invalid initial lookup framing')
+        value = _lookup_payload(text)
         payload = text[len(LOOKUP_FRAME):-1]
-        value = json.loads(payload)
-        if (not isinstance(value, dict) or type(value.get('hit')) is not bool
-                or json.dumps(value, separators=(',', ':'), allow_nan=False) != payload):
-            raise ValueError('Invalid initial lookup payload')
+        if verified_reader(record):
+            full = _lookup_payload(record['verified_suffix'])
+            keys = ('hit', 'match_kind', 'id', 'status', 'evidence')
+            sources = full.get('sources')
+            spans = value.get('evidence')
+            if (set(value) != set(keys) or any(value[k] != full.get(k) for k in keys)
+                    or value['hit'] is not True or value['match_kind'] != 'evidence'
+                    or value['status'] != 'validated' or not isinstance(value['id'], str) or not value['id']
+                    or not isinstance(sources, list) or not isinstance(spans, list)
+                    or len(sources) != 3 or len(spans) != 3
+                    or not all(isinstance(s, dict) and isinstance(s.get('ref'), str)
+                               and isinstance(s.get('content_hash'), str) for s in sources)
+                    or not all(isinstance(s, dict) and isinstance(s.get('ref'), str)
+                               and s.get('complete_file') is True and s.get('line') == 1
+                               and isinstance(s.get('text'), str) and s.get('end_line') == len(s['text'].splitlines())
+                               for s in spans)
+                    or len({s['ref'] for s in spans}) != 3
+                    or {s['ref'] for s in sources} != {s['ref'] for s in spans}):
+                raise ValueError('Unbound complete lookup projection')
+            from colony.recall import followup_caller
+            caller = spans[-1]
+            checks = full.get('checks')
+            refs = {s['ref'] for s in spans}
+            if (not isinstance(checks, list)
+                    or not all(isinstance(c, dict) and isinstance(c.get('ref'), str)
+                               and c.get('result') == 'validated' for c in checks)
+                    or not refs <= {c['ref'] for c in checks}
+                    or followup_caller(spans[:2], {caller['ref']: caller['text']}, {caller['ref']}) != caller['ref']):
+                raise ValueError('Unverified complete lookup coverage')
+            if attest_sources:
+                # Hashes authenticate the visible excerpts. No hidden prose is grading evidence.
+                payload = json.dumps({**value, 'sources': sources}, separators=(',', ':'))
         return [{'type': 'item.completed', 'origin': 'host_initial_lookup', 'item': {
             'id': 'host-initial-lookup', 'type': 'mcp_tool_call', 'server': 'colony',
             'tool': 'research', 'status': 'completed', 'arguments': {},
@@ -177,7 +223,7 @@ def _bridge(listener, secret, process):
 
 
 @contextmanager
-def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None):
+def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -190,7 +236,7 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None):
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             with (
-                subprocess.Popen([*child, *(['--terminal-writer', writer.mode] if writer else []), *(['--prepare-initial-lookup', lookup_task_id] if lookup_task_id
+                subprocess.Popen([*child, *(['--compact-initial-lookup'] if compact_lookup and lookup_task_id else []), *(['--terminal-writer', writer.mode] if writer else []), *(['--prepare-initial-lookup', lookup_task_id] if lookup_task_id
                                            else ['--prepare-initial-trace'])], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, env=env,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
@@ -205,6 +251,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None):
                         if record["channel"] is not None:
                             writer.connect(record["channel"])
                         record = record["trace"]
+                    if verified_reader(record) and not compact_lookup:
+                        raise ValueError('Unexpected complete lookup projection')
                     if lookup_task_id:
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
                     else:

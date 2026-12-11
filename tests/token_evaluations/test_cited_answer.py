@@ -110,3 +110,23 @@ def test_separately_bracketed_citations_in_gateway_pilot(suffix):
     result = cited_answer.materialize({'facts': facts, 'sources': sources}, decision, {'handler.py': 7, 'client.py': 5})
     assert result == {'content': facts[0], 'applicability': decision['applicability'],
                       'evidence_refs': ['batch:handler.py', 'batch:client.py']}
+
+
+@pytest.mark.parametrize('reason', cited_answer.SKIP_REASONS)
+def test_declared_skip_is_private_and_cannot_bind_a_save(reason):
+    from pathlib import Path
+
+    schema = Path(terminal.__file__).with_name('cited-terminal.schema.json')
+    choices = json.loads(schema.read_bytes())['properties']['publication']['anyOf']
+    assert set(next(c['enum'] for c in choices if c['type'] == 'string')) == set(cited_answer.SKIP_REASONS)
+    raw = json.dumps({'facts': ['A value [a.py:1-1]'], 'sources': ['a.py:1-1'], 'publication': reason})
+    answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+    receipt = {'stored': False, 'reason': 'writer_skipped'}
+    bound = terminal.bind(answer, receipt, cited_pages={'a.py': 1})
+    assert reason not in bound['text'] and not terminal.publication_events(bound)
+    assert bound['terminal_publication']['authored_selection'] == reason
+    assert bound['terminal_publication']['outcome'] == 'skipped'
+    assert terminal.split(raw) is None
+    with pytest.raises(ValueError, match='Unbound'):
+        terminal.bind(answer, {'stored': True, 'id': 'x'}, cited_pages={'a.py': 1})
+    assert terminal.split(raw.replace(reason, 'bogus'), cited_pages={'a.py': 1})[1] == {}

@@ -22,6 +22,8 @@ async def check(team, protocol, repo, env):
     if protocol['target'].get('initial_lookup'):
         import subprocess
         probe = 'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'
+        if protocol['target'].get('compact_initial_lookup'):
+            probe += '; import inspect; inspect.signature(TaskMCP.prepare_initial_lookup).bind(None, None, deliver_complete=None)'
         if protocol['target'].get('initial_caller_trace'):
             probe += '; import inspect; inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, for_handoff=True)'
         subprocess.run([protocol['target']['python'], '-I', '-c',

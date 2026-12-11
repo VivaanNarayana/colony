@@ -6,13 +6,12 @@ from colony.security import scrub
 
 from .research_budget import source_blocks
 
+SKIP_REASONS = ("standalone_value", "unsupported_or_mixed", "sensitive", "already_saved", "not_reusable")
 INSTRUCTION = (
-    "Return facts and sources. End each fact with [path:start-end] citations (separate multiple "
-    "citations with '; '). List those exact path:start-end ranges in sources. The scoped store was "
-    "empty. To save a reusable rule for later tasks, choose publication.mode=cited_answer and give "
-    "its applicability; this saves every cited fact verbatim. Choose null for mixed, sensitive, "
-    "unsupported, unrequested standalone values or already published answers. After more reads use "
-    "the explicit content and exact current evidence_refs form. Do not claim storage."
+    "End each fact with [path:start-end] citations; list those ranges in sources. "
+    "Save newly established reusable behavior with cited_answer and its scope, including derived counts "
+    "or timings. Otherwise select the applicable skip reason. After further reads, use explicit content "
+    "and current evidence_refs. Do not claim storage."
 )
 CITATION = re.compile(r"([\w.-]+(?:/[\w.-]+)*):([1-9][0-9]{0,8})-([1-9][0-9]{0,8})")
 # The parenthesized form also accepts the inline citations in historical public answers.

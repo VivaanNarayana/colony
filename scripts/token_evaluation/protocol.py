@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/27"
+CONTRACT = "colony.token-evaluation/28"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -186,6 +186,9 @@ def _validate_manifest(manifest):
                     and uses_host_schema(manifest["output"])
                     and manifest["output"].get("answer_policy") == "last_agent_message",
                     "Terminal writer requires an unbudgeted task caller trace and final JSON answer")
+        if "compact_initial_lookup" in target:
+            require(target["compact_initial_lookup"] is True and target.get("initial_lookup") is True,
+                    "Compact delivery requires initial lookup")
         if "initial_lookup" in target:
             require(target["initial_lookup"] is True and target.get("adapter") == "task",
                     "Initial lookup requires the task adapter")

@@ -70,6 +70,8 @@ def _prompt(root, invocation, protocol, task, arm):
     _require(expects_lookup == initial_trace.lookup_record(record), "Missing or unexpected initial lookup")
     if not active and arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
         _require(record is None, "handoff writer received a preloaded trace")
+    verified = initial_trace.verified_reader(record)
+    _require(not verified or protocol['target'].get('compact_initial_lookup'), "Unexpected complete lookup")
     if record is not None:
         if expects_lookup:
             initial_trace.verify_lookup(record, invocation["id"], task["question"])
@@ -87,13 +89,13 @@ def _prompt(root, invocation, protocol, task, arm):
     else:
         # Isolate the captured guidance before the task text. Rebuild the rest
         # from the frozen recipe, never live AGENTS files.
-        prefix, suffix = build_prompt(protocol, task, "\0", terminal_writer=active, cited_pages=pages).split("\0", 1)
+        prefix, suffix = build_prompt(protocol, task, "\0", terminal_writer=active, cited_pages=pages, verified_reader=verified).split("\0", 1)
         _require(text.startswith(prefix) and text.endswith(suffix),
                  "frozen prompt body changed")
         guidance = text[len(prefix):len(text) - len(suffix)]
         _require(bool(guidance) and hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
                  "captured guidance hash changed")
-    _require(text == build_prompt(protocol, task, guidance, terminal_writer=active, cited_pages=pages), "frozen prompt body changed")
+    _require(text == build_prompt(protocol, task, guidance, terminal_writer=active, cited_pages=pages, verified_reader=verified), "frozen prompt body changed")
     return len(raw)
 
 
@@ -159,6 +161,20 @@ def validate_native_receipts(root, run, manifest, rows):
                                          snapshot["files"], client_workspace=workspace,
                                          terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
-            row["first_prompt_bytes"] = _prompt(root, invocation, arm_protocol(manifest, row["arm"]), task, row["arm"])
+            row["first_prompt_bytes"] = _prompt(root, invocation, selected, task, row["arm"])
+            record = invocation.get('initial_lookup')
+            if record and 'verified_suffix' in record:
+                from .evidence import verify_current_reads
+                from .initial_trace import events
+                from .task_evidence import lookup_value
+                event, = events(record, attest_sources=True)
+                value = json.loads(event['item']['result']['content'][0]['text'])
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                reads = lookup_value(value)['current_repository_reads']
+                spans = verify_current_reads(reads, source_root, snapshot['files'])
+                _require(len(spans) == len(reads) and all(
+                    span['end'] == len((source_root / span['path']).read_bytes().decode('utf8').splitlines())
+                    for span in spans), 'Complete lookup differs from frozen source')
+
         except (OSError, KeyError, TypeError, StopIteration):
             raise ValueError("Native receipt is incomplete or malformed") from None

@@ -26,7 +26,7 @@ from .protocol import (
 )
 from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
 from .quality import CONTRACT as QUALITY_CONTRACT
-from .read_contract import split_reads, trace_batch
+from .read_contract import arguments, split_reads, trace_batch
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
@@ -86,10 +86,18 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     counts['host_lookup_attempts'] = int(lookup and host_trace['outcome'] not in {'ineligible', 'probe_timeout'})
     counts['host_lookup_delivered'] = int(lookup and host_trace['outcome'] == 'delivered')
     counts['host_lookup_input_bytes'] = len(host_trace['suffix'].encode()) if lookup else 0
+    host_events = initial_trace.events(host_trace)
+    counts['host_lookup_repeated_read_calls'] = 0
+    supplied_pages = {}
+    if lookup and host_trace['outcome'] == 'delivered':
+        visible = json.loads(host_trace['suffix'][len(initial_trace.LOOKUP_FRAME):])
+        if visible.get('status') == 'validated' and visible.get('hit') is True and isinstance(visible.get('evidence'), list):
+            supplied_pages = {p['ref']: p['text'] for p in visible.get('evidence', [])
+                              if isinstance(p, dict) and p.get('complete_file') is True and p.get('line') == 1
+                              and isinstance(p.get('ref'), str) and isinstance(p.get('text'), str)}
     reservations = []
     seen, completed, charged = {}, set(), {}
     lines = Path(events_path).read_text(encoding="utf-8").splitlines()
-    host_events = initial_trace.events(host_trace)
     for number, event in enumerate([*host_events, *map(json.loads, lines)]):
         if event.get("type") == "turn.started":
             # Item IDs are scoped to a turn; a later turn still incurs new calls.
@@ -153,6 +161,14 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
             continue
         if item.get("status") != "completed" or result.get("isError"):
             continue
+        if supplied_pages and server == 'colony' and tool == 'read':
+            pages = [(request, page) for value in _objects(item) for request, page in split_reads(item, value)
+                     if 'research_budget' not in value]
+            if pages and all(page.get('complete_file') is True and page.get('start_line') == 1
+                             and isinstance(page.get('path'), str) and page['path'] in supplied_pages
+                             and arguments(request).path == page['path']
+                             and page.get('content') == supplied_pages[page['path']] for request, page in pages):
+                counts['host_lookup_repeated_read_calls'] += 1
         for block in result.get("content", []):
             if block.get("type") != "text":
                 continue
@@ -393,6 +409,8 @@ def review_subject(run_dir, run, manifest, row, case):
         # Only evidence delivered before the selected final answer is available.
         final = max((n for n, event in enumerate(events) if event.get("type") == "item.completed"
                      and event.get("item", {}).get("type") == "agent_message"), default=0)
+        if record.get('initial_lookup_sha256') and initial_trace.verified_reader(trace):
+            events[0], = initial_trace.events(trace, attest_sources=True)
         spans = []
         task_pages = {}
         for event in events[:final]:

@@ -35,7 +35,14 @@
           "additionalProperties": false
         },
         {
-          "type": "null"
+          "type": "string",
+          "enum": [
+            "standalone_value",
+            "unsupported_or_mixed",
+            "sensitive",
+            "already_saved",
+            "not_reusable"
+          ]
         },
         {
           "type": "object",

@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/27` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/28` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -14,8 +14,10 @@ before reading. Only a positive decision goes through the existing one-shot
 save validator. The raw decision, public answer, and storage receipt remain
 independently verifiable.
 
+With `--initial-lookup --cited-answer-save`, a read-only follow-up with a validated complete caller, configuration and loop receives the current source lines once. The prompt asks for a direct cited answer and permits reads for specific gaps. The host retains the full lookup and fingerprints separately. Use `--compact-initial-lookup` with `--initial-lookup` to select this reader independently, or `--no-compact-initial-lookup` for a reader control.
+
 Use `--cited-answer-save` with an inline terminal writer to authorize a save of the complete
-public answer. Every fact must end with cited path and line ranges. The public
+public answer. On an eligible batch the writer either authorizes the cited rule and its scope or selects a skip reason: `standalone_value`, `unsupported_or_mixed`, `sensitive`, `already_saved`, or `not_reusable`. The audit receipt retains that selection. Historical nulls remain skips. Every fact must end with cited path and line ranges. The public
 sources list must match the cited ranges and every range must fit a unique
 complete page in the issued batch. The live adapter checks the current evidence
 and the 4,000-character limit at finalization. A malformed cited selection

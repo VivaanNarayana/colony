@@ -81,6 +81,9 @@ def template(args):
         target['startup_file_list'] = True
     if getattr(args, 'trace_answer_guidance', False):
         target['trace_answer_guidance'] = True
+    compact = getattr(args, 'compact_initial_lookup', None)
+    if compact is True or (compact is None and getattr(args, 'initial_lookup', False) and getattr(args, 'cited_answer_save', False)):
+        target['compact_initial_lookup'] = True
     if getattr(args, 'cited_answer_save', False):
         target['cited_answer_save'] = True
     if getattr(args, 'terminal_writer', None):
@@ -234,6 +237,7 @@ def parser():
     command.add_argument('--main-legacy-terminal-prompt', action='store_true',
                          help='Retain the /24 writer prompt in the comparison arm')
     command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--compact-initial-lookup', action=argparse.BooleanOptionalAction, help='Deliver verified complete follow-up evidence once')
     command.add_argument('--initial-lookup', action='store_true', help='Prepare eligible read-only lookups on candidate')
     command.add_argument('--main-initial-lookup', action='store_true', help='Prepare eligible read-only lookups on main')
     command.add_argument('--startup-file-list', action='store_true',
