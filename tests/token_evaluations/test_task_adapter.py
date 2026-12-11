@@ -2486,7 +2486,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         repo = bench_team[1]
         files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in writer.cited_pages}
         log = tmp_path / 'writer.jsonl'
-        log.write_text('')
+        log.write_text(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': raw}}))
         writer.cited_pages = cited_answer.delivered_pages(writer.cited_pages, trace, log, repo, files, {})
         saved = writer.finish(raw, 10)
 
@@ -2591,13 +2591,15 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
                 'arguments': {'path': 'transport.py', 'start': 1, 'end': 1}}
         repo = bench_team[1]
         files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in [*initial, 'transport.py']}
-        log.write_text(json.dumps({'type': 'item.completed', 'item': item}))
-        writer.cited_pages = cited_answer.delivered_pages(initial, trace, log, repo, files, {})
         decision = {'mode': 'cited_answer', 'applicability': 'Production settings and the optional transport'}
         packet = {'facts': ['Production uses 1500 ms [settings.py:1-5]',
                             'The transport declares two connection attempts [transport.py:1-1]'],
                   'sources': ['settings.py:1-5', 'transport.py:1-1'], 'publication': decision}
         raw = json.dumps(packet)
+        final = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': raw}})
+        read_event = json.dumps({'type': 'item.completed', 'item': item})
+        log.write_text(read_event + '\n' + final)
+        writer.cited_pages = cited_answer.delivered_pages(initial, trace, log, repo, files, {})
         saved = writer.finish(raw, 10)
         assert saved['stored'] and saved['id']
         with pytest.raises(ValueError, match='already consumed'):
@@ -2612,9 +2614,9 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
         original = json.loads(tampered['result']['content'][0]['text'])
         original['content'] = 'CONNECT_ATTEMPTS = 9'
         tampered['result']['content'][0]['text'] = json.dumps(original)
-        log.write_text(json.dumps({'type': 'item.completed', 'item': tampered}))
+        log.write_text(json.dumps({'type': 'item.completed', 'item': tampered}) + '\n' + final)
         with pytest.raises(ValueError, match='Unbound'):
             terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
-        log.write_text('')
+        log.write_text(final + '\n' + read_event)
         with pytest.raises(ValueError, match='Unbound'):
             terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))

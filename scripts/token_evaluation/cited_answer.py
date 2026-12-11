@@ -55,9 +55,13 @@ def delivered_pages(initial, record, log, source_root, files, task):
     if initial is None:
         return None
     pages = {}
+    answered = {}
     with log.open(encoding="utf-8") as stream:
         for event in chain(initial_trace.events(record), map(json.loads, stream)):
             item = event.get("item", {})
+            if event.get("type") == "item.completed" and item.get("type") == "agent_message":
+                # A later call cannot support an already-authored terminal answer.
+                answered = {path: spans.copy() for path, spans in pages.items()}
             if (event.get("type") != "item.completed" or item.get("type") != "mcp_tool_call"
                     or item.get("server") != "colony" or item.get("tool") not in ("read", "trace_read")
                     or item.get("error") or (item.get("result") or {}).get("is_error")):
@@ -74,7 +78,7 @@ def delivered_pages(initial, record, log, source_root, files, task):
                             spans[-1] = (spans[-1][0], end, ref)
                         else:
                             spans.append((start, end, ref))
-    return pages
+    return answered
 
 
 def materialize(public, decision, pages):
