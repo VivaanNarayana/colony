@@ -467,7 +467,7 @@ class TaskMCP(FastMCP):
             if self._may_publish:
                 with self._publication_lock:
                     source_calls += 1
-                    if self._inline_terminal_trace and self._batch_refs:
+                    if self._inline_terminal_trace and self._batch_refs and not self._terminal_only_publication:
                         # A subsequent read expires batch aliases. Return the exact original
                         # refs so a writer can combine its first input with the new evidence.
                         self._prior_refs.update((alias.removeprefix("batch:"), ref)
@@ -741,11 +741,27 @@ class TaskMCP(FastMCP):
                 return {"stored": False, "reason": "additional_read_required"}
             if decision is None:
                 return {"stored": False, "reason": "writer_skipped"}
+            if self._terminal_only_publication and isinstance(decision, dict):
+                decision = dict(decision)
+                ranges = decision.pop("cited_ranges", None)
+                if (not isinstance(ranges, list) or not ranges or not all(
+                        isinstance(r, list) and len(r) == 3 and isinstance(r[0], str)
+                        and type(r[1]) is int and type(r[2]) is int and 1 <= r[1] <= r[2] for r in ranges)):
+                    return {"stored": False, "reason": "invalid_decision"}
+                if decision.get("evidence_refs") == []:
+                    return {"stored": False, "reason": "cited_lines_not_delivered"}
+            else:
+                ranges = None
             if (not isinstance(decision, dict) or set(decision) != {"content", "applicability", "evidence_refs"}
                     or not all(isinstance(decision[k], str) for k in ("content", "applicability"))
                     or not isinstance(decision["evidence_refs"], list) or not decision["evidence_refs"]
                     or not all(isinstance(ref, str) and ref for ref in decision["evidence_refs"])):
                 return {"stored": False, "reason": "invalid_decision"}
+            if ranges:
+                try:
+                    self.evidence.verify_cited_refs(ranges, decision["evidence_refs"])
+                except UnknownEvidenceReference:
+                    return {"stored": False, "reason": "invalid_evidence_selection"}
             return self._publish_finding_locked(**decision)
 
     async def _refresh_availability(self):

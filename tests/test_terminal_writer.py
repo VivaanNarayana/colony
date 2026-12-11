@@ -128,7 +128,6 @@ def test_explicit_cited_fallback_requires_expiration_of_inline_batch(identity, m
     server = TaskMCP(Workflow(client, 'team', repo), 'Explain this behavior.')
     server._terminal_writer = server._inline_terminal_trace = True
     refs = call(server, 'read', batch=[{'path': 'settings.py'}])['evidence_refs']
-    assert server.reserve_terminal_publication()
     if extra_read:
         refs = [call(server, 'read', path='settings.py')['evidence_ref']]
     decision = {'content': 'A scoped result.', 'applicability': 'scope', 'evidence_refs': refs}
@@ -137,4 +136,48 @@ def test_explicit_cited_fallback_requires_expiration_of_inline_batch(identity, m
     assert receipt['stored'] is extra_read
     if not extra_read:
         assert receipt['reason'] == 'additional_read_required'
+    assert not server.finish_terminal_writer(decision)['stored']
+
+
+@pytest.mark.parametrize('case', ['first_line', 'cut_line', 'continuation', 'gap', 'expired', 'changed', 'foreign'])
+def test_reserved_writer_checks_later_citations_against_issued_pages(identity, monkeypatch, case):
+    from dataclasses import replace
+
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, 'team', repo), 'Explain this behavior.')
+    server._terminal_writer = server._inline_terminal_trace = True
+    call(server, 'read', batch=[{'path': 'settings.py'}])
+    assert server.reserve_terminal_publication()
+    source = repo / 'later.py'
+    source.write_text('first\n' + 'a' * 16000 + '\nlast', encoding='utf8')
+    first = call(server, 'read', path='later.py')
+    page = first
+    start = end = 1
+    if case in ('cut_line', 'gap'):
+        end = 2
+    if case == 'continuation':
+        page = call(server, 'read', path='later.py', offset=first['next_offset'])
+        start = end = 3
+    ref = page['evidence_ref']
+    if case == 'expired':
+        server.evidence._observations[ref] = replace(server.evidence._observations[ref], expires=0)
+    if case == 'changed':
+        source.write_text('changed\n')
+    if case == 'foreign':
+        ref = 'unissued'
+    decision = {'content': 'A scoped result.', 'applicability': 'scope', 'evidence_refs': [ref],
+                'cited_ranges': [['later.py', start, end]]}
+    if case == 'gap':
+        decision['cited_ranges'][0] = ['settings.py', 1, 1]
+    writes = []
+    def push(trail, **kwargs):
+        writes.append(trail.id)
+        return {'stored': True, 'id': trail.id}
+
+    monkeypatch.setattr(client, 'push', push)
+    receipt = server.finish_terminal_writer(decision)
+    success = case in ('first_line', 'continuation')
+    assert receipt['stored'] is success and len(writes) == int(success)
+    if not success:
+        assert receipt['reason'] == ('evidence_rejected' if case == 'changed' else 'invalid_evidence_selection')
     assert not server.finish_terminal_writer(decision)['stored']

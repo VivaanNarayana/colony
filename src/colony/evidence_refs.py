@@ -28,6 +28,8 @@ class _Observation:
     end: int
     start_offset: int
     end_offset: int
+    visible_start: int
+    visible_end: int
     expires: float
     target: str | None
 
@@ -41,10 +43,29 @@ class _PreparedRead:
     end: int
     offset: int
     span_length: int
+    offset_line: int
+    begins_midline: bool
+    ends_at_boundary: bool
     whole_range: bool
     content: bytes
     expires: float
     target: str | None
+
+
+def cited_references(ranges, pages):
+    """Cover each inclusive interval using whole lines from issued pages, in citation order."""
+    selected = {}
+    for path, first, last in ranges:
+        cursor = first
+        while cursor <= last:
+            candidates = ((end, ref) for start, end, ref in pages.get(path, ()) if start <= cursor <= end)
+            best = max(candidates, key=lambda item: item[0], default=None)
+            if best is None:
+                raise UnknownEvidenceReference("Cited lines were not delivered")
+            end, ref = best
+            selected[ref] = None
+            cursor = end + 1
+    return list(selected)
 
 
 class EvidenceSession:
@@ -122,15 +143,20 @@ class EvidenceSession:
                 # Slice characters first to bound encoding work. Only an incomplete
                 # final UTF-8 character may be removed; the next page includes it.
                 # At most one ordinary page is retained per staged batch entry.
-                content = span[offset:offset + _max_bytes].encode("utf-8")[:_max_bytes].decode(
+                staged = span[offset:offset + _max_bytes].encode("utf-8")[:_max_bytes].decode(
                     "utf-8", errors="ignore",
-                ).encode("utf-8")
+                )
+                content = staged.encode("utf-8")
             except EvidenceError:
                 raise
             except (OSError, ValueError, TypeError):
                 raise EvidenceError("Evidence file or range unavailable") from None
+            staged_end = offset + len(staged)
+            at_boundary = staged_end == len(span) or span[staged_end] == "\n"
             prepared = _PreparedRead(self, path, hashlib.sha256(data).hexdigest(), start, last,
-                                     offset, len(span), start == 1 and last == len(lines), content,
+                                     offset, len(span), start + span.count("\n", 0, offset),
+                                     bool(offset and span[offset - 1] != "\n"), at_boundary,
+                                     start == 1 and last == len(lines), content,
                                      time.monotonic() + self._ttl,
                                      str(target) if self.path_allowed is not None else None)
             if _defer_reference:
@@ -162,9 +188,14 @@ class EvidenceSession:
             handle = None
             if len(self._observations) < self._capacity:
                 handle = secrets.token_urlsafe(18)
+                boundary = prepared.ends_at_boundary
+                if max_bytes < len(prepared.content):
+                    boundary = prepared.content.startswith(b"\n", len(content.encode("utf-8")))
+                visible_end = min(prepared.end, prepared.offset_line + content.count("\n") - int(not boundary))
                 self._observations[handle] = _Observation(
                     prepared.ref, prepared.digest, prepared.start, prepared.end,
-                    prepared.offset, stop, prepared.expires, prepared.target,
+                    prepared.offset, stop, prepared.offset_line + int(prepared.begins_midline), visible_end,
+                    prepared.expires, prepared.target,
                 )
             result = {"path": prepared.ref, "start_line": prepared.start, "end_line": prepared.end,
                       "content": content, "evidence_ref": handle,
@@ -214,6 +245,18 @@ class EvidenceSession:
                     results.append({"error": "Source read failed; adjust path or range",
                                     "evidence_ref": None})
             return results
+
+    def verify_cited_refs(self, ranges, references):
+        """Check the host selection against this session before the normal publish revalidation."""
+        with self._lock:
+            pages = {}
+            for ref in references:
+                page = self._observations.get(ref)
+                if page is None or page.expires <= time.monotonic():
+                    raise UnknownEvidenceReference("Cited observation unavailable")
+                pages.setdefault(page.ref, []).append((page.visible_start, page.visible_end, ref))
+            if cited_references(ranges, pages) != references:
+                raise UnknownEvidenceReference("Citations differ from selected observations")
 
     def resolve(self, references: list[str]) -> list[Source]:
         """Resolve all references atomically or fail; never substitute new hashes."""

@@ -117,12 +117,7 @@ class HostWriter:
             return {"stored": False, "reason": "invalid_envelope"}
         self.connection.settimeout(timeout)
         try:
-            decision = envelope[1]
-            if self.cited_pages and decision and 'content' in envelope[2]:
-                # Only the issuing adapter can attest that a later read expired
-                # its initial batch. Never let the fallback bypass cited coverage.
-                decision = {'after_read': decision}
-            _send(self.stream, decision)
+            _send(self.stream, envelope[1])
             return _receive(self.stream)
         except (OSError, ValueError):
             return {"stored": False, "reason": "publication_outcome_unknown"}
@@ -150,8 +145,7 @@ def split(raw, *, indexed=False, cited_pages=None):
             return None
         authored = decision
         projection = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
-        if cited_pages is not None and decision is not None and (
-                not isinstance(decision, dict) or "content" not in decision or "mode" in decision):
+        if cited_pages is not None and decision is not None:
             from .cited_answer import SKIP_REASONS, materialize
             if isinstance(decision, str) and decision in SKIP_REASONS:
                 return projection, None, authored
@@ -173,7 +167,7 @@ def split(raw, *, indexed=False, cited_pages=None):
                 or not all(isinstance(decision[k], str) for k in ('content', 'applicability'))
                 or not isinstance(decision['evidence_refs'], list)
                 or not all(isinstance(ref, str) for ref in decision['evidence_refs'])):
-            return (projection, {}, authored) if cited_pages is not None else None
+            return None
         return projection, decision, authored
     except (TypeError, ValueError, RecursionError):
         return None
@@ -187,7 +181,7 @@ def bind(answer, receipt, *, indexed=False, cited_pages=None):
     if envelope is None and receipt != {"stored": False, "reason": "invalid_envelope"}:
         raise ValueError("Invalid terminal envelope receipt")
     if (receipt['stored'] or receipt.get('queued')) and (
-            not envelope or not envelope[1] or not isinstance(receipt.get('id'), str)
+            not envelope or not envelope[1] or not envelope[1].get('evidence_refs') or not isinstance(receipt.get('id'), str)
             or not receipt['id'] or (receipt['stored'] and receipt.get('queued'))):
         raise ValueError("Unbound terminal publication")
     if receipt.get("reason") == "writer_skipped" and (not envelope or envelope[1] is not None):

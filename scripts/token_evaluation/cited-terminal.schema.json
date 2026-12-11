@@ -43,29 +43,6 @@
             "already_saved",
             "not_reusable"
           ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "content": {
-              "type": "string"
-            },
-            "applicability": {
-              "type": "string"
-            },
-            "evidence_refs": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          },
-          "required": [
-            "content",
-            "applicability",
-            "evidence_refs"
-          ],
-          "additionalProperties": false
         }
       ]
     }

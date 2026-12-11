@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import initial_trace, startup
 from .adapters import allowed_tool, research_call, research_units
-from .evidence import _objects, _research, evaluate_mechanisms, verify_current_reads
+from .evidence import _objects, _research, covers, evaluate_mechanisms, verify_current_reads
 from .output import instruction
 from .protocol import (
     ATTEMPT_ID_PATTERN,
@@ -54,6 +54,22 @@ def _read(path):
 def _require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def first_prompt_handoff(reader, writer, required):
+    """Measure the reserved writer's terminal save and this reader's actual first input."""
+    publication = (writer or {}).get("terminal_publication", {})
+    receipt = publication.get("receipt", {})
+    lookup = reader.get("initial_lookup")
+    visible = {}
+    if initial_trace.verified_reader(lookup):
+        visible = initial_trace._lookup_payload(lookup["suffix"])
+    matches = bool(receipt.get("stored") and receipt.get("id") and receipt["id"] == visible.get("id"))
+    spans = [{"path": e["ref"], "start": e["line"], "end": e["end_line"]} for e in visible.get("evidence", [])]
+    complete = matches and covers(spans, required)
+    return {"writer": (writer or {}).get("id"), "publication": publication.get("outcome"),
+            "matched_id": matches, "required_lines_delivered": complete,
+            "reader_tool_calls": reader["activity"]["physical_mcp_calls"], "delivered": complete}
 
 
 def extract_answer(events_path, policy):
@@ -282,6 +298,8 @@ def _load(run_dir):
         _require(seconds is None or (type(seconds) in (int, float) and math.isfinite(seconds)
                                     and seconds >= 0), "Invalid duration")
         task = tasks[key[1:]]
+        workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
+        current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
         answer = extract_answer(path, manifest["output"]["answer_policy"])
         terminal_path = root / 'control' / (identity + '.terminal.json')
         if terminal_path.exists() or 'terminal_sha256' in result:
@@ -295,13 +313,14 @@ def _load(run_dir):
             from . import cited_answer
             target = arm_protocol(manifest, key[0])['target']
             answer = bind(answer, terminal_record['receipt'], indexed=target.get('indexed_terminal_save', False),
-                          cited_pages=cited_answer.batch(target, invocation.get('initial_caller_trace')))
+                          cited_pages=cited_answer.delivered_pages(
+                              cited_answer.batch(target, invocation.get('initial_caller_trace')),
+                              invocation.get('initial_caller_trace'), path,
+                              root / 'workspaces' / key[0] / key[1] / task['snapshot'], current['files'], task))
             _require({'id': identity, 'mode': terminal_record['mode'], **answer['terminal_publication']} == terminal_record
                      and result.get('answer_sha256') == answer['answer_sha256'], "Terminal decision or raw answer changed")
         elif invocation.get('terminal_writer') and state == 'completed' and native_usage(path)['usage_complete']:
             raise ValueError("Missing terminal publication receipt")
-        workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
-        current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
         configured = startup.enabled(manifest, key[0])
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
@@ -568,9 +587,14 @@ def report(run_dir, quality_path, output_path):
         row["answer_quality_successful"] &= row["state"] == "completed" and row["native_finished"]
         row["successful"] = row["answer_quality_successful"]
     proofs = evaluate_mechanisms(root, manifest, rows)
+    writers = {(r["arm"], r["workload"]): r for r in rows if r["task"] == "cold_learning"}
     for row in rows:
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
+        if (row["task"] == "useful_hit" and row.get("initial_lookup")
+                and arm_protocol(manifest, row["arm"])["target"].get("cited_answer_save")):
+            row["first_prompt_handoff"] = first_prompt_handoff(
+                row, writers.get((row["arm"], row["workload"])), task.get("oracle", {}).get("citations"))
         proof = proofs[row["id"]]
         row["mechanism_proof"] = proof
         field = {"required_publication": "publication", "required_hit": "hit",

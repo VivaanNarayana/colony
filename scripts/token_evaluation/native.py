@@ -473,6 +473,9 @@ def execute_live(run_dir, authorization, auth_home):
                             terminal_receipt = None
                             if terminal_active and state == "completed" and process.returncode == 0 and native_usage(log)["usage_complete"]:
                                 raw = extract_answer(log, protocol["output"]["answer_policy"])
+                                cited_pages = cited_answer.delivered_pages(
+                                    cited_pages, record, log, repo, snapshot["files"], task)
+                                writer.cited_pages = cited_pages
                                 terminal_receipt = writer.finish(raw['text'], min(15, _wall_remaining(deadline)))
                         if process.returncode and state == "completed":
                             state = "failed"

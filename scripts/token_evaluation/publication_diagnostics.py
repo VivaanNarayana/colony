@@ -120,7 +120,7 @@ def observation(root, identity, expected):
 
 def host_publication(record):
     """Report the bound terminal decision independently of model tool telemetry."""
-    if record['outcome'] == 'rejected' and record['receipt'].get('reason') == 'invalid_envelope':
+    if record['outcome'] == 'rejected' and record['receipt'].get('reason') in ('invalid_envelope', 'invalid_decision'):
         decision = 'invalid'
     else:
         decision = 'skip' if record['decision'] is None else 'save'

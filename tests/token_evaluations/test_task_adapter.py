@@ -2400,6 +2400,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             from scripts.token_evaluation import cited_answer
             writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, record)
             assert writer.cited_pages
+            writer.reserve_cited_save()
             raw = json.loads((Path(__file__).parent / 'fixtures/terminal-skips-cdefab5.json').read_bytes())[workload]
             if not skip:
                 envelope = json.loads(raw)
@@ -2432,8 +2433,11 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             assert page['text'].splitlines() == (bench_team[1] / name).read_text().splitlines()
 
 
-@pytest.mark.parametrize('workload,authorize', [('gateway', False), ('gateway', True), ('worker', False)])
-def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize):
+@pytest.mark.parametrize('workload,authorize,revision', [
+    ('gateway', False, 'd5c37d5'), ('gateway', True, 'd5c37d5'), ('worker', False, 'd5c37d5'),
+    ('gateway', True, '138997f'), ('worker', False, '138997f'),
+])
+def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2442,10 +2446,23 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
     fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
     prior = json.loads(fixture.read_bytes())[workload]
     raw = prior['writer_final']
+    if revision == '138997f':
+        raw = json.loads(fixture.with_name('cited-writers-138997f.json').read_bytes())[workload]
     if authorize:
         decision = json.loads(raw)
-        assert decision['publication'] is None
-        decision['publication'] = {'mode': 'cited_answer', 'applicability': 'Production without overrides; all responses 503.'}
+        scope = 'Production without overrides; all responses 503.'
+        if revision == '138997f':
+            from jsonschema import Draft202012Validator
+            schema = json.loads(Path(terminal.__file__).with_name('cited-terminal.schema.json').read_bytes())
+            validator = Draft202012Validator(schema)
+            assert not validator.is_valid(decision)
+            assert terminal.split(raw, cited_pages={})[1] == {}
+            scope = decision['publication']['applicability']
+        else:
+            assert decision['publication'] is None
+        decision['publication'] = {'mode': 'cited_answer', 'applicability': scope}
+        if revision == '138997f':
+            validator.validate(decision)
         raw = json.dumps(decision)
 
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
@@ -2466,6 +2483,11 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         writer.reserve_cited_save()
         asyncio.run(check_reserved_writer())
         assert all(path in prior['writer_prompt'] for path in writer.cited_pages)
+        repo = bench_team[1]
+        files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in writer.cited_pages}
+        log = tmp_path / 'writer.jsonl'
+        log.write_text('')
+        writer.cited_pages = cited_answer.delivered_pages(writer.cited_pages, trace, log, repo, files, {})
         saved = writer.finish(raw, 10)
 
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
@@ -2477,6 +2499,12 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
             return
         assert saved['stored'] and record['outcome'] == 'delivered' and initial_trace.verified_reader(record)
         visible = json.loads(record['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
+        required = [{'path': name, 'start': 1, 'end': len((repo / name).read_text().splitlines())} for name in files]
+        reader = {'initial_lookup': record, 'activity': {'physical_mcp_calls': 0}}
+        writer_row = {'id': 'writer', 'terminal_publication': {'receipt': saved, 'outcome': 'stored'}}
+        assert report.first_prompt_handoff(reader, writer_row, required)['delivered']
+        assert not report.first_prompt_handoff(reader, None, required)['delivered']
+        assert not report.first_prompt_handoff(reader, writer_row, [*required, {'path': 'extra', 'start': 1, 'end': 1}])['delivered']
         assert visible['id'] == saved['id'] and set(visible) == {'id', 'status', 'hit', 'match_kind', 'evidence'}
         assert len(record['suffix'].encode()) < len(record['verified_suffix'].encode())
         paths = {page['ref'] for page in visible['evidence']}
@@ -2534,3 +2562,59 @@ def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, r
         assert not (tmp_path / 'journal').exists()
     finally:
         server.evidence.close()
+
+def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import cited_answer, initial_trace, terminal
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, 'gateway', 'cold_learning')
+
+    async def read_gap():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            result = await session.call_tool('read', {'path': 'transport.py', 'start': 1, 'end': 1})
+            assert not result.isError
+            return result.model_dump(by_alias=True, exclude_none=True)
+
+    writer = terminal.HostWriter('inline')
+    log = tmp_path / 'reader-events.jsonl'
+    with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
+        initial = cited_answer.batch({'cited_answer_save': True}, trace)
+        assert 'transport.py' not in initial
+        writer.reserve_cited_save()
+        result = asyncio.run(read_gap())
+        page = json.loads(result['content'][0]['text'])
+        assert page['content'] == 'CONNECT_ATTEMPTS = 2' and 'prior_evidence_refs' not in page
+        item = {'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read', 'status': 'completed', 'result': result,
+                'arguments': {'path': 'transport.py', 'start': 1, 'end': 1}}
+        repo = bench_team[1]
+        files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in [*initial, 'transport.py']}
+        log.write_text(json.dumps({'type': 'item.completed', 'item': item}))
+        writer.cited_pages = cited_answer.delivered_pages(initial, trace, log, repo, files, {})
+        decision = {'mode': 'cited_answer', 'applicability': 'Production settings and the optional transport'}
+        packet = {'facts': ['Production uses 1500 ms [settings.py:1-5]',
+                            'The transport declares two connection attempts [transport.py:1-1]'],
+                  'sources': ['settings.py:1-5', 'transport.py:1-1'], 'publication': decision}
+        raw = json.dumps(packet)
+        saved = writer.finish(raw, 10)
+        assert saved['stored'] and saved['id']
+        with pytest.raises(ValueError, match='already consumed'):
+            writer.finish(raw, 10)
+        answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+        bound = terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+        selection = bound['terminal_publication']['decision']
+        assert selection['evidence_refs'] == [initial['settings.py'][0][2], page['evidence_ref']]
+        assert selection['cited_ranges'] == [['settings.py', 1, 5], ['transport.py', 1, 1]]
+        assert json.loads(bound['text']) == {'facts': packet['facts'], 'sources': packet['sources']}
+        tampered = copy.deepcopy(item)
+        original = json.loads(tampered['result']['content'][0]['text'])
+        original['content'] = 'CONNECT_ATTEMPTS = 9'
+        tampered['result']['content'][0]['text'] = json.dumps(original)
+        log.write_text(json.dumps({'type': 'item.completed', 'item': tampered}))
+        with pytest.raises(ValueError, match='Unbound'):
+            terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+        log.write_text('')
+        with pytest.raises(ValueError, match='Unbound'):
+            terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))

@@ -52,7 +52,7 @@ def test_invalid_cited_save_preserves_public_answer_and_cannot_bind_storage(sour
     public = {'facts': facts, 'sources': sources}
     raw = json.dumps({**public, 'publication': decision})
     answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
-    pages = {'a.py': 2}
+    pages = {'a.py': [(1, 2, 'issued-a.py')]}
     result = terminal.bind(answer, {'stored': False, 'reason': 'invalid_decision'}, cited_pages=pages)
     assert json.loads(result['text']) == public
     assert result['terminal_publication']['authored_selection'] == decision
@@ -70,7 +70,8 @@ def test_cited_authorization_materializes_only_cited_sources_in_public_order():
     public, materialized, authored = terminal.split(raw, cited_pages=pages)
     assert terminal.split(raw) is None
     assert json.loads(public)['facts'] == facts and authored == decision
-    assert materialized == {'content': '\n'.join(facts), 'applicability': 'scope', 'evidence_refs': ['batch:a.py']}
+    assert materialized == {'content': '\n'.join(facts), 'applicability': 'scope', 'evidence_refs': ['issued-a.py'],
+                            'cited_ranges': [['a.py', 2, 2], ['a.py', 1, 1]]}
 
 
 def test_trace_receipt_keeps_exact_allowed_paths_and_marks_redactions():
@@ -107,9 +108,10 @@ def test_separately_bracketed_citations_in_gateway_pilot(suffix):
     facts = ['The caller configures the client, which stops on the final attempt. ' + suffix]
     sources = ['handler.py:4-7', 'client.py:1-5']
     decision = {'mode': 'cited_answer', 'applicability': 'Production without overrides'}
-    result = cited_answer.materialize({'facts': facts, 'sources': sources}, decision, {'handler.py': 7, 'client.py': 5})
+    result = cited_answer.materialize({'facts': facts, 'sources': sources}, decision, {
+        'handler.py': [(1, 7, 'h')], 'client.py': [(1, 5, 'c')]})
     assert result == {'content': facts[0], 'applicability': decision['applicability'],
-                      'evidence_refs': ['batch:handler.py', 'batch:client.py']}
+                      'evidence_refs': ['h', 'c'], 'cited_ranges': [['handler.py', 4, 7], ['client.py', 1, 5]]}
 
 
 @pytest.mark.parametrize('reason', cited_answer.SKIP_REASONS)
