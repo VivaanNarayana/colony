@@ -97,3 +97,16 @@ def test_trace_receipt_keeps_exact_allowed_paths_and_marks_redactions():
     forged['arguments']['paths'] = ['../handler.py']
     with pytest.raises(ValueError):
         tool_receipts.validate([forged], {**tool_receipts.LIMITS, 'omitted_calls': 0}, files)
+
+
+@pytest.mark.parametrize('suffix', [
+    '[handler.py:4-7]; [client.py:1-5]', '[handler.py:4-7; client.py:1-5]',
+    '[handler.py:4-7] [client.py:1-5].',
+])
+def test_separately_bracketed_citations_in_gateway_pilot(suffix):
+    facts = ['The caller configures the client, which stops on the final attempt. ' + suffix]
+    sources = ['handler.py:4-7', 'client.py:1-5']
+    decision = {'mode': 'cited_answer', 'applicability': 'Production without overrides'}
+    result = cited_answer.materialize({'facts': facts, 'sources': sources}, decision, {'handler.py': 7, 'client.py': 5})
+    assert result == {'content': facts[0], 'applicability': decision['applicability'],
+                      'evidence_refs': ['batch:handler.py', 'batch:client.py']}

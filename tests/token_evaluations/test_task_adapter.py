@@ -2346,7 +2346,8 @@ def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path)
 
 
 @pytest.mark.parametrize('mode,skip,cited', [('inline', False, False), ('tool', False, False),
-                                              ('inline', True, False), ('inline', False, True), ('inline', True, True)])
+                                              ('inline', True, False), ('inline', False, True), ('inline', True, True),
+                                              ('inline', False, 'pilot')])
 @pytest.mark.parametrize(('workload', 'caller', 'scope', 'finding'), [
     ('worker', 'dispatcher.py', 'Priority jobs without overrides',
      'A priority job submits up to four times and waits 250 ms between attempts.'),
@@ -2401,6 +2402,9 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
                 envelope = json.loads(raw)
                 envelope['publication'] = {'mode': 'cited_answer', 'applicability': scope}
                 raw = json.dumps(envelope)
+        if cited == 'pilot':
+            fixture = Path(__file__).parent / 'fixtures/cited-writers-d7bdb4a.json'
+            raw = json.loads(fixture.read_bytes())[workload]
         receipt = writer.finish(raw, 10)
         if skip:
             assert receipt['reason'] == 'writer_skipped' and receipt['stored'] is False

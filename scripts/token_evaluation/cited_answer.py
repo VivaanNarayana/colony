@@ -60,13 +60,27 @@ def materialize(public, decision, pages):
         return {}
     cited = set()
     for fact in facts:
-        group = END_CITATIONS.search(fact)
-        if not group or not fact[:group.start()].strip() or re.search(r":\d", fact[:group.start()]):
+        remaining = fact.rstrip()
+        group = END_CITATIONS.search(remaining)
+        if not group:
             return {}
-        for ref in re.split(r"\s*;\s*", group[1] or group[2]):
-            if ref.startswith('`') and ref.endswith('`'):
-                ref = ref[1:-1]
-            cited.add(ref)
+        while group:
+            refs = group[1] or group[2]
+            for ref in re.split(r"\s*;\s*", refs):
+                if ref.startswith('`') and ref.endswith('`'):
+                    ref = ref[1:-1]
+                if ref not in sources:
+                    return {}
+                cited.add(ref)
+            remaining = remaining[:group.start()].rstrip()
+            if remaining.endswith((';', ',')):
+                remaining = remaining[:-1].rstrip()
+            group = END_CITATIONS.search(remaining)
+            # A parenthetical explanation before the citation is part of the claim.
+            if group and not re.search(r":\d", group[1] or group[2]):
+                break
+        if not remaining or re.search(r":\d", remaining):
+            return {}
     if cited != set(sources):
         return {}
     paths = {}
