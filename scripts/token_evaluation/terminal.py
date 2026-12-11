@@ -59,7 +59,12 @@ def _serve(listener, key, adapter):
         if not isinstance(token, str) or not hmac.compare_digest(token, key):
             raise ValueError("Invalid terminal session")
         _send(stream, "ready")
-        _send(stream, adapter.finish_terminal_writer(_receive(stream)))
+        message = _receive(stream)
+        if isinstance(message, dict) and set(message) == {'after_read'}:
+            receipt = adapter.finish_terminal_writer(message['after_read'], after_read=True)
+        else:
+            receipt = adapter.finish_terminal_writer(message)
+        _send(stream, receipt)
 
 
 @contextmanager
@@ -101,7 +106,12 @@ class HostWriter:
             return {"stored": False, "reason": "invalid_envelope"}
         self.connection.settimeout(timeout)
         try:
-            _send(self.stream, envelope[1])
+            decision = envelope[1]
+            if self.cited_pages and decision and 'content' in envelope[2]:
+                # Only the issuing adapter can attest that a later read expired
+                # its initial batch. Never let the fallback bypass cited coverage.
+                decision = {'after_read': decision}
+            _send(self.stream, decision)
             return _receive(self.stream)
         except (OSError, ValueError):
             return {"stored": False, "reason": "publication_outcome_unknown"}

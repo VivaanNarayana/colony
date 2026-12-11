@@ -120,3 +120,20 @@ def test_failed_inline_followup_read_returns_prior_refs(identity):
         call(server, 'read', path='missing.py')
     assert 'prior_evidence_refs' in str(exc.value) and first['results'][0]['evidence_ref'] in str(exc.value)
     assert 'prior_evidence_refs' not in call(server, 'read', path='settings.py')
+
+
+@pytest.mark.parametrize('extra_read', [False, True])
+def test_explicit_cited_fallback_requires_expiration_of_inline_batch(identity, monkeypatch, extra_read):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, 'team', repo), 'Explain this behavior.')
+    server._terminal_writer = server._inline_terminal_trace = True
+    refs = call(server, 'read', batch=[{'path': 'settings.py'}])['evidence_refs']
+    if extra_read:
+        refs = [call(server, 'read', path='settings.py')['evidence_ref']]
+    decision = {'content': 'A scoped result.', 'applicability': 'scope', 'evidence_refs': refs}
+    monkeypatch.setattr(client, 'push', lambda trail, **kwargs: {'stored': True, 'id': trail.id})
+    receipt = server.finish_terminal_writer(decision, after_read=True)
+    assert receipt['stored'] is extra_read
+    if not extra_read:
+        assert receipt['reason'] == 'additional_read_required'
+    assert not server.finish_terminal_writer(decision)['stored']

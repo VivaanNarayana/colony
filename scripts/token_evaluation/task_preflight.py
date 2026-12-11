@@ -15,7 +15,9 @@ async def check(team, protocol, repo, env):
         subprocess.run([protocol['target']['python'], '-I', '-c',
                         'import inspect; from colony.task_mcp import TaskMCP; '
                         'inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, terminal=True); '
-                        'assert callable(TaskMCP.finish_terminal_writer)'],
+                        'assert callable(TaskMCP.finish_terminal_writer)' + (
+                            '; inspect.signature(TaskMCP.finish_terminal_writer).bind(None, {}, after_read=True)'
+                            if protocol['target'].get('cited_answer_save') else '')],
                        env=env, check=True, timeout=15, capture_output=True)
     if protocol['target'].get('initial_lookup'):
         import subprocess

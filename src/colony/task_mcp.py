@@ -716,12 +716,14 @@ class TaskMCP(FastMCP):
     def terminal_writer_ready(self):
         return self._terminal_writer
 
-    def finish_terminal_writer(self, decision):
+    def finish_terminal_writer(self, decision, *, after_read=False):
         """Consume a host decision once, on the live adapter that issued its evidence refs."""
         with self._publication_lock:
             if not self._terminal_writer or self._terminal_finished:
                 return {"stored": False, "reason": "publication_not_eligible"}
             self._terminal_finished = True
+            if after_read and (not self._inline_terminal_trace or self._batch_refs):
+                return {"stored": False, "reason": "additional_read_required"}
             if decision is None:
                 return {"stored": False, "reason": "writer_skipped"}
             if (not isinstance(decision, dict) or set(decision) != {"content", "applicability", "evidence_refs"}
