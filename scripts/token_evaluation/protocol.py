@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/25"
+CONTRACT = "colony.token-evaluation/27"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -170,6 +170,13 @@ def _validate_manifest(manifest):
         if "trace_answer_guidance" in target:
             require(target["trace_answer_guidance"] is True and target.get("adapter") == "task",
                     "Independent trace guidance requires the task adapter")
+        if "cited_answer_save" in target:
+            require(target["cited_answer_save"] is True and target.get("terminal_writer") == "inline"
+                    and not target.get("legacy_terminal_prompt") and not target.get("indexed_terminal_save"),
+                    "Cited-answer save requires the scoped inline terminal writer")
+        if "indexed_terminal_save" in target:
+            require(target["indexed_terminal_save"] is True and "terminal_writer" in target
+                    and not target.get("legacy_terminal_prompt"), "Indexed save requires the scoped terminal writer")
         if "legacy_terminal_prompt" in target:
             require(target["legacy_terminal_prompt"] is True and "terminal_writer" in target,
                     "Legacy prompt comparison requires a terminal writer")

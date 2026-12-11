@@ -15,6 +15,7 @@ def call(server, name, **args):
 @pytest.mark.parametrize('scenario,expected', [
     ('skip', 'writer_skipped'), ('foreign', 'invalid_evidence_selection'), ('changed', 'evidence_rejected'),
     ('unknown', 'publication_failed_or_outcome_unknown'), ('queued', None), ('readonly', 'publication_not_eligible'),
+    ('oversize', 'finding_too_large'),
 ])
 def test_terminal_decision_fences_ordinary_and_host_writes(identity, monkeypatch, scenario, expected):
     client, repo, _ = identity
@@ -34,6 +35,8 @@ def test_terminal_decision_fences_ordinary_and_host_writes(identity, monkeypatch
     monkeypatch.setattr(client, 'push', push)
     if scenario == 'changed':
         (repo / 'settings.py').write_text('changed')
+    if scenario == 'oversize':
+        decision['content'] = 'x' * 4000
     if scenario == 'foreign':
         decision['evidence_refs'] = ['unissued']
     receipt = server.finish_terminal_writer(None if scenario == 'skip' else decision)

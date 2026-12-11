@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/25` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/27` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -13,6 +13,23 @@ a separate untrusted-data frame. A tool-mode writer gets the same instruction
 before reading. Only a positive decision goes through the existing one-shot
 save validator. The raw decision, public answer, and storage receipt remain
 independently verifiable.
+
+Use `--cited-answer-save` with an inline terminal writer to authorize a save of the complete
+public answer. Every fact must end with cited path and line ranges. The public
+sources list must match the cited ranges and every range must fit a unique
+complete page in the issued batch. The live adapter checks the current evidence
+and the 4,000-character limit at finalization. A malformed cited selection
+preserves the public answer and records a rejected decision. An additional read
+expires batch aliases; the explicit page-reference form remains available.
+The opt-in comparator `--main-indexed-terminal-save` reproduces the indexed pilot's output recipe.
+Authorized, materialized, projected and stored outcomes can be audited separately.
+
+Masked trace-read receipts preserve bounded, ordered fixture paths. The
+truncation flag marks removed or excess entries. With startup observation active,
+the local publication journal also records initialization byte counts and hashes,
+and canonical JSON sizes and hashes for the tool catalog and its input schemas.
+These measurements describe forwarded MCP data. Native model usage remains the
+source for gross, cached and uncached token totals.
 
 For an instruction-only pilot, pin the comparison runtime to `4a40e4b` and
 set `--main-legacy-terminal-prompt` with the same terminal mode and reader flags

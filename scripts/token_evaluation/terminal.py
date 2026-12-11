@@ -17,6 +17,15 @@ INSTRUCTION = (
     "published. Exclude secrets and raw transcripts. Do not claim storage."
 )
 
+INDEXED_INSTRUCTION = (
+    "The scoped store was empty at startup. Complete the public answer and its handoff in one JSON object. "
+    "Put a path:line citation in each fact. When you have established a reusable rule, save it for later "
+    "tasks: in publication select its zero-based fact_indices, applicability and supporting evidence_refs. "
+    "Use top-level batch selectors or, after further reads, exact current and prior_evidence_refs. "
+    "Use null for insufficient evidence, unrequested standalone values or a rule already published. "
+    "Exclude secrets and raw transcripts. Do not claim storage."
+)
+
 # Frozen wording for matched comparisons with the /24 writer.
 LEGACY_INSTRUCTION = (
     "Cite paths and lines in the user answer. For a new reusable behavior, include the requested "
@@ -68,7 +77,9 @@ def adapter_channel(adapter):
 
 
 class HostWriter:
-    def __init__(self, mode):
+    def __init__(self, mode, *, indexed=False):
+        self.indexed = indexed
+        self.cited_pages = None
         self.mode = mode
         self.connection = self.stream = None
         self.sent = False
@@ -82,7 +93,7 @@ class HostWriter:
             raise ValueError("Terminal adapter did not bind")
 
     def finish(self, raw, timeout):
-        envelope = split(raw)
+        envelope = split(raw, indexed=self.indexed, cited_pages=self.cited_pages)
         if self.sent:
             raise ValueError("Terminal decision already consumed")
         self.sent = True
@@ -102,7 +113,7 @@ class HostWriter:
             self.connection.close()
 
 
-def split(raw):
+def split(raw, *, indexed=False, cited_pages=None):
     """Separate user-visible JSON from an explicit authored save or skip."""
     def unique(pairs):
         value = dict(pairs)
@@ -116,20 +127,38 @@ def split(raw):
         decision = value.pop('publication')
         if not all(isinstance(items, list) and all(isinstance(s, str) for s in items) for items in value.values()):
             return None
+        authored = decision
+        projection = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+        if cited_pages is not None and decision is not None and (
+                not isinstance(decision, dict) or "content" not in decision or "mode" in decision):
+            from .cited_answer import materialize
+            resolved = materialize(value, decision, cited_pages)
+            return projection, resolved, authored
+        if indexed and decision is not None:
+            if not isinstance(decision, dict) or set(decision) != {'fact_indices', 'applicability', 'evidence_refs'}:
+                return None
+            indices = decision['fact_indices']
+            facts = value['facts']
+            if (not isinstance(indices, list) or not indices
+                    or not all(type(i) is int and 0 <= i < len(facts) and facts[i].strip() for i in indices)
+                    or len(set(indices)) != len(indices)):
+                return None
+            decision = {'content': '\n'.join(facts[i] for i in indices), 'applicability': decision['applicability'],
+                        'evidence_refs': decision['evidence_refs']}
         if decision is not None and (
                 not isinstance(decision, dict) or set(decision) != {'content', 'applicability', 'evidence_refs'}
                 or not all(isinstance(decision[k], str) for k in ('content', 'applicability'))
                 or not isinstance(decision['evidence_refs'], list)
                 or not all(isinstance(ref, str) for ref in decision['evidence_refs'])):
-            return None
-        return json.dumps(value, ensure_ascii=False, separators=(',', ':')), decision
+            return (projection, {}, authored) if cited_pages is not None else None
+        return projection, decision, authored
     except (TypeError, ValueError, RecursionError):
         return None
 
 
-def bind(answer, receipt):
+def bind(answer, receipt, *, indexed=False, cited_pages=None):
     """Reconstruct the projected answer and bind a post-completion adapter receipt."""
-    envelope = split(answer['text'])
+    envelope = split(answer['text'], indexed=indexed, cited_pages=cited_pages)
     if not isinstance(receipt, dict) or type(receipt.get('stored')) is not bool:
         raise ValueError("Invalid terminal receipt")
     if envelope is None and receipt != {"stored": False, "reason": "invalid_envelope"}:
@@ -155,6 +184,7 @@ def bind(answer, receipt):
     text = envelope[0] if envelope else ''
     return {**answer, 'text': text, 'answer_sha256': hashlib.sha256(text.encode()).hexdigest(),
             'terminal_publication': {'raw_answer_sha256': answer['answer_sha256'],
+                                     **({'authored_selection': envelope[2]} if (indexed or cited_pages is not None) and envelope else {}),
                                      'decision': envelope[1] if envelope else None, 'outcome': outcome, 'receipt': receipt}}
 
 

@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import cited_answer
+
 _FORWARDED = {
     "TEMP", "TMP", "HOME", "USERPROFILE", "XDG_CACHE_HOME", "HF_HOME",
     "FASTEMBED_CACHE_PATH", "COLONY_MODEL_CACHE", "PYTHONPYCACHEPREFIX",
@@ -63,6 +65,7 @@ def _prompt(root, invocation, protocol, task, arm):
                  and arm != 'no_colony' and task['phase'] == 'learn' and initial_trace.enabled(protocol, task, arm)
                  and (record is None) == (protocol['target']['terminal_writer'] == 'tool'),
                  "unexpected terminal writer route")
+    pages = cited_answer.batch(protocol["target"], record) if active else None
     expects_lookup = initial_trace.lookup_enabled(protocol, task, arm)
     _require(expects_lookup == initial_trace.lookup_record(record), "Missing or unexpected initial lookup")
     if not active and arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
@@ -84,13 +87,13 @@ def _prompt(root, invocation, protocol, task, arm):
     else:
         # Isolate the captured guidance before the task text. Rebuild the rest
         # from the frozen recipe, never live AGENTS files.
-        prefix, suffix = build_prompt(protocol, task, "\0", terminal_writer=active).split("\0", 1)
+        prefix, suffix = build_prompt(protocol, task, "\0", terminal_writer=active, cited_pages=pages).split("\0", 1)
         _require(text.startswith(prefix) and text.endswith(suffix),
                  "frozen prompt body changed")
         guidance = text[len(prefix):len(text) - len(suffix)]
         _require(bool(guidance) and hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
                  "captured guidance hash changed")
-    _require(text == build_prompt(protocol, task, guidance, terminal_writer=active), "frozen prompt body changed")
+    _require(text == build_prompt(protocol, task, guidance, terminal_writer=active, cited_pages=pages), "frozen prompt body changed")
     return len(raw)
 
 
@@ -149,9 +152,12 @@ def validate_native_receipts(root, run, manifest, rows):
             team = {"homes": {r: str(cohort_root(launch, row["arm"]) / "private" / row["workload"] / "team" / ("agent-" + r))
                               for r in ("a", "b")}}
             env = {"CODEX_HOME": str(launch / "private/client"), **dict.fromkeys(names, "")}
+            selected = arm_protocol(manifest, row["arm"])
+            pages = (cited_answer.batch(selected["target"], invocation.get("initial_caller_trace"))
+                     if invocation.get("terminal_writer") else None)
             expected_args = _client_args(manifest, repo, team, task, launch, row["arm"], env,
                                          snapshot["files"], client_workspace=workspace,
-                                         terminal_writer=invocation.get("terminal_writer", False))
+                                         terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
             row["first_prompt_bytes"] = _prompt(root, invocation, arm_protocol(manifest, row["arm"]), task, row["arm"])
         except (OSError, KeyError, TypeError, StopIteration):

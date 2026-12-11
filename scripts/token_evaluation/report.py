@@ -276,7 +276,10 @@ def _load(run_dir):
             from .terminal import bind
             _require(invocation.get('terminal_writer') is True and state == 'completed' and native_usage(path)['usage_complete'],
                      "Unexpected terminal publication")
-            answer = bind(answer, terminal_record['receipt'])
+            from . import cited_answer
+            target = arm_protocol(manifest, key[0])['target']
+            answer = bind(answer, terminal_record['receipt'], indexed=target.get('indexed_terminal_save', False),
+                          cited_pages=cited_answer.batch(target, invocation.get('initial_caller_trace')))
             _require({'id': identity, 'mode': terminal_record['mode'], **answer['terminal_publication']} == terminal_record
                      and result.get('answer_sha256') == answer['answer_sha256'], "Terminal decision or raw answer changed")
         elif invocation.get('terminal_writer') and state == 'completed' and native_usage(path)['usage_complete']:

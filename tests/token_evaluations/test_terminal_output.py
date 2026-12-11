@@ -35,3 +35,26 @@ def test_partial_or_ambiguous_envelope_cannot_publish_or_pass_format(raw):
     projected = terminal.bind({'text': raw, 'answer_sha256': 'raw'}, {'stored': False, 'reason': 'invalid_envelope'})
     assert not projected['text']
     assert not terminal.publication_events(projected)
+
+
+@pytest.mark.parametrize('indices', [[], [True], [-1], [3], ['1'], [1, 1], 1])
+def test_indexed_writer_rejects_ambiguous_or_missing_facts(indices):
+    raw = answer({'fact_indices': indices, 'applicability': 'scope', 'evidence_refs': ['batch:a.py']})
+    assert terminal.split(raw['text'], indexed=True) is None
+
+
+def test_indexed_writer_saves_only_explicit_ordered_subset_and_binds_raw_selection():
+    decision = {'fact_indices': [2, 0], 'applicability': 'scope', 'evidence_refs': ['batch:a.py']}
+    facts = ['First (a.py:1)', 'Unselected (a.py:2)', 'Third (a.py:3)']
+    raw = json.dumps({'facts': facts, 'sources': ['a.py:1-3'], 'publication': decision})
+    envelope = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+    projected = terminal.bind(envelope, {'stored': True, 'id': '1'}, indexed=True)
+    record = projected['terminal_publication']
+    assert record['authored_selection'] == decision
+    assert record['raw_answer_sha256'] == envelope['answer_sha256']
+    assert json.loads(projected['text'])['facts'] == facts
+    submitted = terminal.publication_events(projected)[0]['item']['arguments']
+    assert submitted == {**{k: decision[k] for k in ('applicability', 'evidence_refs')},
+                         'content': facts[2] + '\n' + facts[0]}
+    assert terminal.split(raw) is None
+    assert terminal.split(answer(None)['text'], indexed=True)[1:] == (None, None)

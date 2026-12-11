@@ -2345,14 +2345,15 @@ def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path)
     assert not endpoint.exists()
 
 
-@pytest.mark.parametrize('mode,skip', [('inline', False), ('tool', False), ('inline', True)])
+@pytest.mark.parametrize('mode,skip,cited', [('inline', False, False), ('tool', False, False),
+                                              ('inline', True, False), ('inline', False, True), ('inline', True, True)])
 @pytest.mark.parametrize(('workload', 'caller', 'scope', 'finding'), [
     ('worker', 'dispatcher.py', 'Priority jobs without overrides',
      'A priority job submits up to four times and waits 250 ms between attempts.'),
     ('gateway', 'handler.py', 'Production requests without overrides',
      'When every response is 503, at most 3 inventory requests run with a 1500 ms per-request timeout.'),
 ])
-def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_path, mode, skip, workload, caller, scope, finding):
+def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_path, mode, skip, cited, workload, caller, scope, finding):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2391,6 +2392,15 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             # Replay the two raw final answers that abstained on 4a40e4b.
             fixture = Path(__file__).parent / 'fixtures' / 'terminal-skips-4a40e4b.json'
             raw = json.loads(fixture.read_bytes())[workload]
+        if cited:
+            from scripts.token_evaluation import cited_answer
+            writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, record)
+            assert writer.cited_pages
+            raw = json.loads((Path(__file__).parent / 'fixtures/terminal-skips-cdefab5.json').read_bytes())[workload]
+            if not skip:
+                envelope = json.loads(raw)
+                envelope['publication'] = {'mode': 'cited_answer', 'applicability': scope}
+                raw = json.dumps(envelope)
         receipt = writer.finish(raw, 10)
         if skip:
             assert receipt['reason'] == 'writer_skipped' and receipt['stored'] is False

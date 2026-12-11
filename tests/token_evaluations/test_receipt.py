@@ -264,7 +264,8 @@ def test_mocked_native_writer_round_trips_learn_and_read_only_receipts(tmp_path,
     assert collection["inventory"]["known_gross_tokens"] == (504 if three_arm else 48)
 
 
-def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_path):
+@pytest.mark.parametrize('cited', [False, True])
+def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_path, cited):
     from test_protocol import manifest
 
     from scripts.token_evaluation import initial_trace, native, receipt, terminal
@@ -275,17 +276,30 @@ def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_pat
     task = protocol['workloads'][0]['tasks'][0]
     ref = 'e-YsXw_fX0rY4QIEACcURsej'
     page = {'path': 'caller.py', 'complete_file': True, 'evidence_ref': ref, 'content': 'untrusted source'}
-    payload = {'evidence_refs': ['batch:caller.py'], 'results': [page]}
+    if cited:
+        protocol['target']['cited_answer_save'] = True
+    page.update(start_line=1, end_line=1)
+    payload = {'evidence_refs': ['batch:caller.py'], 'results': [page], 'read_accounting': {'denied': 0},
+               'pending_paths': [], 'pending_truncated': False}
     block = {'type': 'text', 'text': json.dumps(payload)}
     record = {'arguments': {'paths': ['caller.py']}, 'result': {'content': [block]}}
     guidance = 'Use the configured tools.'
-    body = native._prompt(protocol, task, guidance, terminal_writer=True)
+    from scripts.token_evaluation import cited_answer
+    pages = cited_answer.batch(protocol['target'], record)
+    body = native._prompt(protocol, task, guidance, terminal_writer=True, cited_pages=pages)
     invocation = {'id': 'writer', 'terminal_writer': True, 'initial_caller_trace': record,
                   'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
     path = tmp_path / 'prompts/writer.txt'
     path.parent.mkdir()
     suffix = initial_trace.suffix(record, terminal=True)
-    assert body.count(terminal.INSTRUCTION) == 1 and terminal.INSTRUCTION not in suffix
+    instruction = cited_answer.INSTRUCTION if cited else terminal.INSTRUCTION
+    assert body.count(instruction) == 1 and instruction not in suffix
+    if cited:
+        tampered = body.replace(instruction, terminal.INSTRUCTION) + suffix
+        path.write_bytes(tampered.encode())
+        invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        with pytest.raises(ValueError, match='frozen prompt body changed'):
+            receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
     assert ref not in suffix and 'batch:caller.py' in suffix and page['content'] in suffix
     assert ref in record['result']['content'][0]['text']
     for retained in (suffix, terminal.INSTRUCTION + json.dumps(record, separators=(',', ':')) + '\n'):

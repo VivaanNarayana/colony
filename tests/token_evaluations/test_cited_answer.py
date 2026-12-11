@@ -1,0 +1,99 @@
+"""Explicit authorization and line coverage for the complete initial batch."""
+import copy
+import hashlib
+import json
+
+import pytest
+
+from scripts.token_evaluation import cited_answer, terminal, tool_receipts
+
+
+def trace(pages):
+    data = {'results': pages, 'evidence_refs': ['batch:' + p['path'] for p in pages],
+            'pending_paths': [], 'pending_truncated': False, 'read_accounting': {'denied': 0}}
+    return {'result': {'content': [{'text': json.dumps(data)}]}}
+
+
+def page(name):
+    return {'path': name, 'start_line': 1, 'end_line': 2, 'content': 'one\ntwo',
+            'complete_file': True, 'evidence_ref': 'issued-' + name}
+
+
+@pytest.mark.parametrize('mutation', ['disabled', 'unissued', 'ambiguous', 'partial', 'range', 'lookup'])
+def test_cited_writer_requires_a_complete_unambiguous_batch(mutation):
+    p = page('a.py')
+    pages = [p]
+    if mutation == 'unissued':
+        del p['evidence_ref']
+    elif mutation == 'ambiguous':
+        pages.append(dict(p))
+    elif mutation == 'partial':
+        p['complete_file'] = False
+    elif mutation == 'range':
+        p['end_line'] += 1
+    record = trace(pages)
+    if mutation == 'lookup':
+        record['kind'] = 'lookup'
+    assert cited_answer.batch({'cited_answer_save': mutation != 'disabled'}, record) is None
+
+
+@pytest.mark.parametrize('sources,facts', [
+    (['a.py:1-3'], ['Out of bounds [a.py:1-3]']),
+    (['a.py:2-1'], ['Reversed [a.py:2-1]']),
+    (['b.py:1-1'], ['Other [b.py:1-1]']),
+    (['a.py:1-1'], ['Cited differently [a.py:2-2]']),
+    (['a.py:1-1'], ['One [a.py:1-1]', 'Uncited']),
+    (['a.py:1-1'], ['One [b.py:1-2] and two [a.py:1-1]']),
+    (['a.py:1-1', 'a.py:1-1'], ['Two [a.py:1-1]']),
+    (['a.py:1-1'], ['password=superSecret123 [a.py:1-1]']),
+])
+def test_invalid_cited_save_preserves_public_answer_and_cannot_bind_storage(sources, facts):
+    decision = {'mode': 'cited_answer', 'applicability': 'scope'}
+    public = {'facts': facts, 'sources': sources}
+    raw = json.dumps({**public, 'publication': decision})
+    answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+    pages = {'a.py': 2}
+    result = terminal.bind(answer, {'stored': False, 'reason': 'invalid_decision'}, cited_pages=pages)
+    assert json.loads(result['text']) == public
+    assert result['terminal_publication']['authored_selection'] == decision
+    assert result['terminal_publication']['outcome'] == 'rejected'
+    assert not terminal.publication_events(result)
+    with pytest.raises(ValueError, match='Unbound'):
+        terminal.bind(answer, {'stored': True, 'id': 'x'}, cited_pages=pages)
+
+
+def test_cited_authorization_materializes_only_cited_sources_in_public_order():
+    pages = cited_answer.batch({'cited_answer_save': True}, trace([page('a.py'), page('b.py')]))
+    facts = ['Second line [a.py:2-2]', 'First line [a.py:1-1]']
+    decision = {'mode': 'cited_answer', 'applicability': 'scope'}
+    raw = json.dumps({'facts': facts, 'sources': ['a.py:2-2', 'a.py:1-1'], 'publication': decision})
+    public, materialized, authored = terminal.split(raw, cited_pages=pages)
+    assert terminal.split(raw) is None
+    assert json.loads(public)['facts'] == facts and authored == decision
+    assert materialized == {'content': '\n'.join(facts), 'applicability': 'scope', 'evidence_refs': ['batch:a.py']}
+
+
+def test_trace_receipt_keeps_exact_allowed_paths_and_marks_redactions():
+    files = {'handler.py', 'client.py'}
+    item = {'type': 'mcp_tool_call', 'tool': 'trace_read', 'server': 'colony', 'status': 'completed',
+            'arguments': {'paths': ['handler.py']}, 'result': {}}
+    event = {'type': 'item.completed', 'item': item}
+    def project():
+        packet = tool_receipts.collect([event, {'type': 'item.completed', 'item': {'type': 'agent_message'}}], files)
+        tool_receipts.validate(packet['tool_receipts'], packet['tool_receipt_limits'], files)
+        row, = packet['tool_receipts']
+        assert row['event_sha256'] == tool_receipts.digest(event)
+        return row
+    original = project()
+    assert original['arguments'] == {'paths': ['handler.py']}
+    assert not original['outcome']['arguments_truncated']
+    item['arguments']['paths'] = ['client.py', '../private/../handler.py', '/tmp/secret', 'handler.py']
+    filtered = project()
+    assert filtered['arguments'] == {'paths': ['client.py', 'handler.py']}
+    assert filtered['outcome']['arguments_truncated']
+    item['arguments']['paths'] = ['client.py'] * (1 + tool_receipts.MAX_PATHS)
+    assert len(project()['arguments']['paths']) == tool_receipts.MAX_PATHS
+    forged = copy.deepcopy(filtered)
+    forged['arguments']['paths'] = ['../handler.py']
+    with pytest.raises(ValueError):
+        tool_receipts.validate([forged], {**tool_receipts.LIMITS, 'omitted_calls': 0}, files)

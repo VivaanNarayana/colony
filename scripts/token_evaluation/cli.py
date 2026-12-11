@@ -81,6 +81,8 @@ def template(args):
         target['startup_file_list'] = True
     if getattr(args, 'trace_answer_guidance', False):
         target['trace_answer_guidance'] = True
+    if getattr(args, 'cited_answer_save', False):
+        target['cited_answer_save'] = True
     if getattr(args, 'terminal_writer', None):
         target['terminal_writer'] = args.terminal_writer
     if getattr(args, 'initial_lookup', False):
@@ -89,7 +91,7 @@ def template(args):
         target['initial_caller_trace'] = True
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
-        if getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
+        if getattr(args, 'main_indexed_terminal_save', False) or getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
             raise ValueError("Paired mode cannot also declare main")
         main_target = None
     else:
@@ -101,6 +103,8 @@ def template(args):
         main_target['adapter'] = args.main_adapter
         if getattr(args, 'main_trace_answer_guidance', False):
             main_target['trace_answer_guidance'] = True
+        if getattr(args, 'main_indexed_terminal_save', False):
+            main_target['indexed_terminal_save'] = True
         if getattr(args, 'main_legacy_terminal_prompt', False):
             main_target['legacy_terminal_prompt'] = True
         if getattr(args, 'main_terminal_writer', None):
@@ -224,6 +228,8 @@ def parser():
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))
     command.add_argument('--trace-answer-guidance', action='store_true')
     command.add_argument('--main-trace-answer-guidance', action='store_true')
+    command.add_argument('--main-indexed-terminal-save', action='store_true', help='Freeze the indexed comparison recipe')
+    command.add_argument('--cited-answer-save', action='store_true', help='Allow explicit whole-answer saves on complete inline traces')
     command.add_argument('--terminal-writer', choices=('inline', 'tool'))
     command.add_argument('--main-legacy-terminal-prompt', action='store_true',
                          help='Retain the /24 writer prompt in the comparison arm')
