@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/30` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/31` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -17,7 +17,7 @@ independently verifiable.
 With `--initial-lookup --cited-answer-save`, a read-only follow-up with a validated complete caller, configuration and loop receives the current source lines once. The prompt asks for a direct cited answer and permits reads for specific gaps. The host retains the full lookup and fingerprints separately. Use `--compact-initial-lookup` with `--initial-lookup` to select this reader independently, or `--no-compact-initial-lookup` for a reader control.
 
 Use `--cited-answer-save` with an inline terminal writer to authorize a save of the complete
-public answer. On an eligible batch the writer either authorizes the cited rule and its scope or selects a skip reason: `standalone_value`, `unsupported_or_mixed`, `sensitive`, `already_saved`, or `not_reusable`. The audit receipt retains that selection. Historical nulls remain skips. Before the native client starts, the host reserves the verified batch for a single terminal decision. The writer can read further and use the same compact authorization in its final answer. Every fact must end with citations and the public source list must match those ranges. The host selects issued references from the initial trace and successful later reads. The live adapter checks that the cited lines were fully returned, revalidates the source and enforces the 4,000-character limit. A malformed or unverifiable save preserves the public answer and records a rejection.
+public answer. On an eligible batch the writer either authorizes the cited rule and its scope or selects a skip reason: `standalone_value`, `unsupported_or_mixed`, `sensitive`, `already_saved`, or `not_reusable`. The audit receipt retains that selection. Historical nulls remain skips. Before the native client starts, the host reserves the verified batch for a single terminal decision. The writer can read further and use the same compact authorization in its final answer. A fact may cite individual sentences or end with a group of citations. Its final claim must be cited. The public source list must match the cited ranges. The host selects issued references from the initial trace and successful later reads. The live adapter checks that the cited lines were fully returned, revalidates the source and enforces the 4,000-character limit. A malformed or unverifiable save preserves the public answer and records a rejection.
 The opt-in comparator `--main-indexed-terminal-save` reproduces the indexed pilot's output recipe.
 Authorized, materialized, projected and stored outcomes can be audited separately.
 

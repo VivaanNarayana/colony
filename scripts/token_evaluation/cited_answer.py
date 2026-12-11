@@ -19,7 +19,7 @@ INSTRUCTION = (
 )
 CITATION = re.compile(r"([\w.-]+(?:/[\w.-]+)*):([1-9][0-9]{0,8})-([1-9][0-9]{0,8})")
 # The parenthesized form also accepts the inline citations in historical public answers.
-END_CITATIONS = re.compile(r"(?:\[([^\[\]]+)\]|\(([^()]+)\))[.]?$")
+CITATION_GROUP = re.compile(r"\[([^\[\]]+)\]|\(([^()]+)\)")
 
 
 def batch(target, record):
@@ -81,51 +81,61 @@ def delivered_pages(initial, record, log, source_root, files, task):
     return answered
 
 
+def _fact_citations(fact):
+    """Recognize a cited claim followed by more citations, a new sentence, or the end."""
+    cited = set()
+    end = 0
+    for group in CITATION_GROUP.finditer(fact):
+        refs = group[1] or group[2]
+        if not re.search(r":\d", refs):
+            continue  # Ordinary brackets or parentheses remain part of the claim.
+        before = fact[end:group.start()]
+        if not cited or before.strip() not in ("", ",", ";"):
+            if cited:
+                if not re.match(r"\.\s+", before):
+                    return None
+                before = before[1:]
+            if not re.search(r"[^\s.,;]", before) or re.search(r":\d", before):
+                return None
+        for ref in re.split(r"\s*;\s*", refs):
+            if ref.startswith('`') and ref.endswith('`'):
+                ref = ref[1:-1]
+            cited.add(ref)
+        end = group.end()
+    if not cited or fact[end:].rstrip() not in ("", "."):
+        return None
+    return cited
+
+
 def materialize(public, decision, pages):
-    """An empty dict is a rejected decision sent to the existing one-shot validator."""
+    """Preserve the public facts and resolve their citations for one-shot publication."""
     if (not isinstance(decision, dict) or set(decision) != {"mode", "applicability"}
             or decision["mode"] != "cited_answer" or not isinstance(decision["applicability"], str)):
         return {}
     scope = decision["applicability"]
     facts, sources = public["facts"], public["sources"]
     content = "\n".join(facts)
-    if (not scope.strip() or not facts or not sources or len(set(sources)) != len(sources)
-            or scrub(scope + "\n" + content) != scope + "\n" + content):
+    if not scope.strip() or not facts or scrub(scope + "\n" + content) != scope + "\n" + content:
         return {}
+    if not sources or len(set(sources)) != len(sources):
+        return {"rejection": "invalid_citation_format"}
     cited = set()
     for fact in facts:
-        remaining = fact.rstrip()
-        group = END_CITATIONS.search(remaining)
-        if not group:
-            return {}
-        while group:
-            refs = group[1] or group[2]
-            for ref in re.split(r"\s*;\s*", refs):
-                if ref.startswith('`') and ref.endswith('`'):
-                    ref = ref[1:-1]
-                if ref not in sources:
-                    return {}
-                cited.add(ref)
-            remaining = remaining[:group.start()].rstrip()
-            if remaining.endswith((';', ',')):
-                remaining = remaining[:-1].rstrip()
-            group = END_CITATIONS.search(remaining)
-            # A parenthetical explanation before the citation is part of the claim.
-            if group and not re.search(r":\d", group[1] or group[2]):
-                break
-        if not remaining or re.search(r":\d", remaining):
-            return {}
+        refs = _fact_citations(fact)
+        if refs is None:
+            return {"rejection": "invalid_citation_format"}
+        cited.update(refs)
     if cited != set(sources):
-        return {}
+        return {"rejection": "invalid_citation_format"}
     ranges = []
     for source in sources:
         match = CITATION.fullmatch(source)
         if not match:
-            return {}
+            return {"rejection": "invalid_citation_format"}
         path, start, end = match.groups()
         if (any(p in (".", "..") for p in path.split("/"))
                 or not 1 <= int(start) <= int(end)):
-            return {}
+            return {"rejection": "invalid_citation_format"}
         ranges.append([path, int(start), int(end)])
     try:
         refs = cited_references(ranges, pages)

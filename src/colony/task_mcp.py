@@ -742,6 +742,8 @@ class TaskMCP(FastMCP):
             if decision is None:
                 return {"stored": False, "reason": "writer_skipped"}
             if self._terminal_only_publication and isinstance(decision, dict):
+                if decision == {"rejection": "invalid_citation_format"}:
+                    return {"stored": False, "reason": "invalid_citation_format"}
                 decision = dict(decision)
                 ranges = decision.pop("cited_ranges", None)
                 if (not isinstance(ranges, list) or not ranges or not all(

@@ -181,3 +181,15 @@ def test_reserved_writer_checks_later_citations_against_issued_pages(identity, m
     if not success:
         assert receipt['reason'] == ('evidence_rejected' if case == 'changed' else 'invalid_evidence_selection')
     assert not server.finish_terminal_writer(decision)['stored']
+
+
+def test_citation_format_rejection_consumes_reserved_decision(identity, monkeypatch):
+    client, repo, _ = identity
+    server = TaskMCP(Workflow(client, 'team', repo), 'Explain this behavior.')
+    server._terminal_writer = server._inline_terminal_trace = True
+    call(server, 'read', batch=[{'path': 'settings.py'}])
+    assert server.reserve_terminal_publication()
+    monkeypatch.setattr(client, 'push', lambda *args, **kwargs: pytest.fail('Rejected citation was published'))
+    decision = {'rejection': 'invalid_citation_format'}
+    assert server.finish_terminal_writer(decision) == {'stored': False, 'reason': 'invalid_citation_format'}
+    assert server.finish_terminal_writer(decision)['reason'] == 'publication_not_eligible'

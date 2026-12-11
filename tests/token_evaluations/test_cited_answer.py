@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -62,6 +63,53 @@ def test_invalid_cited_save_preserves_public_answer_and_cannot_bind_storage(sour
         terminal.bind(answer, {'stored': True, 'id': 'x'}, cited_pages=pages)
 
 
+def test_worker_sentence_citations_save_verbatim():
+    raw = json.loads((Path(__file__).parent / 'fixtures/cited-writers-a33d9ce.json').read_bytes())['worker']
+    packet = json.loads(raw)
+    pages = {'dispatcher.py': [(1, 7, 'd')], 'executor.py': [(1, 6, 'e')], 'policy.py': [(1, 6, 'p')]}
+    projected, selected, authored = terminal.split(raw, cited_pages=pages)
+    assert '[dispatcher.py:1-7]. With always-retryable' in packet['facts'][1]
+    assert json.loads(projected) == {'facts': packet['facts'], 'sources': packet['sources']}
+    assert authored == packet['publication']
+    assert selected == {
+        'content': '\n'.join(packet['facts']), 'applicability': authored['applicability'],
+        'evidence_refs': ['p', 'd', 'e'],
+        'cited_ranges': [['policy.py', 1, 6], ['dispatcher.py', 1, 7], ['executor.py', 1, 6]],
+    }
+
+
+@pytest.mark.parametrize('fact', [
+    'At 1.25 ms (per call) [a.v2.py:1-1]. It stops (after 3 tries) (`a.v2.py:1-1`).',
+    'One [a.v2.py:1-1]; [a.v2.py:1-1]. Two (a.v2.py:1-1; a.v2.py:1-1).',
+])
+def test_sentence_citations_preserve_prose_and_group_syntax(fact):
+    decision = {'mode': 'cited_answer', 'applicability': 'scope'}
+    result = cited_answer.materialize({'facts': [fact], 'sources': ['a.v2.py:1-1']}, decision,
+                                      {'a.v2.py': [(1, 1, 'ref')]})
+    assert result['content'] == fact and result['evidence_refs'] == ['ref']
+
+
+@pytest.mark.parametrize('fact', [
+    'First [a.py:1-1]. Uncited tail.',
+    'First [a.py:1-1]. [a.py:1-1].',
+    '[a.py:1-1]. Second [a.py:1-1].',
+    'First [a.py:1-1] and then second [a.py:1-1].',
+    'First [other.py:1-1]. Second [a.py:1-1].',
+])
+def test_invalid_sentence_citations_record_private_rejection(fact):
+    packet = {'facts': [fact], 'sources': ['a.py:1-1'],
+              'publication': {'mode': 'cited_answer', 'applicability': 'scope'}}
+    raw = json.dumps(packet)
+    answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+    rejected = terminal.bind(answer, {'stored': False, 'reason': 'invalid_citation_format'},
+                             cited_pages={'a.py': [(1, 1, 'ref')]})
+    assert rejected['terminal_publication']['decision'] == {'rejection': 'invalid_citation_format'}
+    assert json.loads(rejected['text']) == {'facts': [fact], 'sources': packet['sources']}
+    assert not terminal.publication_events(rejected)
+    with pytest.raises(ValueError, match='Unbound'):
+        terminal.bind(answer, {'stored': True, 'id': 'x'}, cited_pages={'a.py': [(1, 1, 'ref')]})
+
+
 def test_cited_authorization_materializes_only_cited_sources_in_public_order():
     pages = cited_answer.batch({'cited_answer_save': True}, trace([page('a.py'), page('b.py')]))
     facts = ['Second line [a.py:2-2]', 'First line [a.py:1-1]']
@@ -116,8 +164,6 @@ def test_separately_bracketed_citations_in_gateway_pilot(suffix):
 
 @pytest.mark.parametrize('reason', cited_answer.SKIP_REASONS)
 def test_declared_skip_is_private_and_cannot_bind_a_save(reason):
-    from pathlib import Path
-
     schema = Path(terminal.__file__).with_name('cited-terminal.schema.json')
     choices = json.loads(schema.read_bytes())['properties']['publication']['anyOf']
     assert set(next(c['enum'] for c in choices if c['type'] == 'string')) == set(cited_answer.SKIP_REASONS)

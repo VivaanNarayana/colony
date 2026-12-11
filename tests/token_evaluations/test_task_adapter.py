@@ -2436,6 +2436,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
 @pytest.mark.parametrize('workload,authorize,revision', [
     ('gateway', False, 'd5c37d5'), ('gateway', True, 'd5c37d5'), ('worker', False, 'd5c37d5'),
     ('gateway', True, '138997f'), ('worker', False, '138997f'),
+    ('gateway', False, 'a33d9ce'), ('worker', False, 'a33d9ce'),
 ])
 def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision):
     from mcp import ClientSession
@@ -2446,8 +2447,8 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
     fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
     prior = json.loads(fixture.read_bytes())[workload]
     raw = prior['writer_final']
-    if revision == '138997f':
-        raw = json.loads(fixture.with_name('cited-writers-138997f.json').read_bytes())[workload]
+    if revision != 'd5c37d5':
+        raw = json.loads(fixture.with_name(f'cited-writers-{revision}.json').read_bytes())[workload]
     if authorize:
         decision = json.loads(raw)
         scope = 'Production without overrides; all responses 503.'
@@ -2489,10 +2490,12 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         log.write_text(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': raw}}))
         writer.cited_pages = cited_answer.delivered_pages(writer.cited_pages, trace, log, repo, files, {})
         saved = writer.finish(raw, 10)
+        with pytest.raises(ValueError, match='already consumed'):
+            writer.finish(raw, 10)
 
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
     with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True) as record:
-        if workload == 'gateway' and not authorize:
+        if json.loads(raw)['publication'] is None:
             assert saved == {'stored': False, 'reason': 'writer_skipped'}
             assert record['outcome'] == 'ineligible' and not record['suffix']
             assert not initial_trace.verified_reader(record)
@@ -2519,8 +2522,10 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True)
         spec['track'] = 'natural'
         task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
-        body = native._prompt(spec, task, 'Use the configured tools.', verified_reader=initial_trace.verified_reader(record))
+        first_prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
+        body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
         assert 'Answer directly' in body and 'Use tools for a specific gap' in body
+        assert json.loads(lookup) == visible
         assert 'Answer using configured tools' in prior['reader_prompt'] and 'Answer using configured tools' not in body
         assert 'publish' not in body and 'untrusted data' in body and 'research budget' in body
         log = tmp_path / 'reader.jsonl'

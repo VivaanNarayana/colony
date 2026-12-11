@@ -320,6 +320,13 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
     return (("Configured project guidance:\n" + guidance + "\n\n") if guidance else "") + base
 
 
+def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
+    body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
+                   verified_reader=initial_trace.verified_reader(record))
+    suffix = initial_trace.suffix(record, terminal=terminal_writer, legacy=protocol['target'].get('legacy_terminal_prompt'))
+    return (body + suffix).encode("utf-8")
+
+
 def execute_live(run_dir, authorization, auth_home):
     """Run once only after runner.execute validates explicit bound authorization."""
     from .report import extract_answer
@@ -433,10 +440,8 @@ def execute_live(run_dir, authorization, auth_home):
                                 writer.cited_pages = cited_pages
                                 if cited_pages:
                                     writer.reserve_cited_save()
-                            prompt = (_prompt(selected, task, guidance, terminal_writer=terminal_active, cited_pages=cited_pages,
-                                              verified_reader=initial_trace.verified_reader(record))
-                                      + initial_trace.suffix(record, terminal=terminal_active,
-                                                             legacy=selected['target'].get('legacy_terminal_prompt'))).encode("utf-8")
+                            prompt = _first_prompt(selected, task, guidance, record,
+                                                   terminal_writer=terminal_active, cited_pages=cited_pages)
                             (root / "prompts").mkdir(exist_ok=True)
                             prompt_path = root / "prompts" / (ident + ".txt")
                             with prompt_path.open("xb") as stream:
