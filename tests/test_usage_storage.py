@@ -51,6 +51,7 @@ def test_disabled_record_reads_metadata_only_and_does_not_write(tmp_path, monkey
     monkeypatch.setattr(journal, "_cipher", forbidden)
     monkeypatch.setattr(journal, "_decoded", forbidden)
     assert record(journal) is None
+    assert record(journal, logical_id="\ud800") is None
     assert snapshot(tmp_path) == before
 
 
@@ -100,14 +101,97 @@ def test_restart_concurrent_append_and_review(tmp_path):
             assert journal.review(event_id, "useful")["assessment"] == "useful"
         return event_id
 
-    with ThreadPoolExecutor(max_workers=6) as executor:
+    with warnings.catch_warnings(record=True) as caught, ThreadPoolExecutor(max_workers=6) as executor:
+        warnings.simplefilter("always")
         ids = list(executor.map(append, range(24)))
+    assert not caught
     restarted = UsageJournal(tmp_path)
     events = restarted.events()
-    assert events
-    assert {event["event_id"] for event in events} == set(ids) - {None}
+    assert None not in ids and len(set(ids)) == len(events) == 24
+    assert {event["event_id"] for event in events} == set(ids)
     assert all(event["assessment"] == "useful" for event in events)
-    assert restarted.status()["health"] == ("degraded" if None in ids else "healthy")
+    assert len({event["logical_id"] for event in events}) == 3
+    status = restarted.status()
+    assert status["health"] == "healthy" and not status["gap"]
+
+
+def queued_writes(home, monkeypatch, *calls):
+    # Hold admission until callers are queued in a known order. Timing out a
+    # pending caller is exercised separately with the real contention budget.
+    monkeypatch.setattr(usage, "_RECORD_WAIT", 5.0)
+    queue = usage._queue(home)
+    futures = []
+    with (
+        ThreadPoolExecutor(max_workers=len(calls)) as executor,
+        queue.turn(usage._Write("manage")),
+    ):
+        for call in calls:
+            futures.append(executor.submit(call))
+            deadline = time.monotonic() + 3
+            while True:
+                with queue.condition:
+                    if len(queue.pending) == len(futures):
+                        break
+                assert time.monotonic() < deadline, "caller never queued"
+                time.sleep(0.001)
+    return [future.result() for future in futures]
+
+
+def test_failed_batch_rolls_back_inserts_and_pruning_for_every_caller(tmp_path, monkeypatch):
+    journal = UsageJournal(tmp_path)
+    journal.enable(max_events=2)
+    original = record(journal)
+    encode = journal._encode
+    attempts = []
+
+    def fail_second(cipher, event):
+        attempts.append(event["event_id"])
+        if len(attempts) == 2:
+            raise OSError("private")
+        return encode(cipher, event)
+
+    monkeypatch.setattr(UsageJournal, "_encode", staticmethod(fail_second))
+    with pytest.warns(RuntimeWarning) as caught:
+        results = queued_writes(tmp_path, monkeypatch, *(lambda: record(UsageJournal(tmp_path)),) * 2)
+    assert len(attempts) == 2 and results == [None, None]
+    assert [str(w.message) for w in caught] == [usage._SAFE_WARNING] * 2
+    restarted = UsageJournal(tmp_path)
+    assert [e["event_id"] for e in restarted.events()] == [original]
+    assert restarted.status()["capacity_removed_count"] == 0
+    assert restarted.status()["gap"]
+
+
+def test_batch_respects_capacity_and_disable_boundary(tmp_path, monkeypatch):
+    journal = UsageJournal(tmp_path)
+    journal.enable(max_events=2)
+
+    def append():
+        return record(UsageJournal(tmp_path))
+
+    first, second, third, status, last = queued_writes(
+        tmp_path, monkeypatch, append, append, append, journal.disable, append
+    )
+    assert first and second and third and last is None
+    assert [e["event_id"] for e in journal.events()] == [second, third]
+    assert status["capacity_removed_count"] == 1
+    assert not status["enabled"] and not status["gap"]
+
+
+def test_pending_timeout_cannot_commit_later_or_block_another_home(tmp_path):
+    journal = UsageJournal(tmp_path / "busy")
+    other = UsageJournal(tmp_path / "free")
+    journal.enable()
+    other.enable()
+    queue = usage._queue(journal.home)
+    with queue.turn(usage._Write("manage")):
+        assert record(other)
+        with pytest.warns(RuntimeWarning):
+            assert record(journal) is None
+        assert not queue.pending
+    stored = record(journal)
+    assert stored and [e["event_id"] for e in journal.events()] == [stored]
+    assert UsageJournal(journal.home).status()["gap"]
+    assert other.status()["health"] == "healthy"
 
 
 def test_cross_process_append(tmp_path):
@@ -217,6 +301,18 @@ def test_failure_marker_survives_restart_and_warnings_are_safe(tmp_path, monkeyp
     assert status["event_count"] == 0
 
 
+def test_incomplete_gap_marker_still_warns_and_is_never_overwritten(tmp_path):
+    journal = UsageJournal(tmp_path)
+    journal.enable()
+    marker = journal.directory / "gap.flag"
+    marker.write_bytes(b"")
+    with pytest.warns(RuntimeWarning) as caught:
+        journal.note_gap()
+    assert [str(w.message) for w in caught] == [usage._SAFE_WARNING]
+    assert marker.read_bytes() == b""
+    assert journal.status()["health"] == "unknown"
+
+
 def test_unwritable_marker_reports_unknown_and_warning_filter_never_raises(tmp_path, monkeypatch):
     journal = UsageJournal(tmp_path)
     journal.enable()
@@ -299,6 +395,8 @@ def test_note_gap_malformed_settings_stay_unknown(tmp_path):
         {"operation": "lookup", "outcome": "sensitive arbitrary text", "duration_ms": 1},
         {"operation": "lookup", "outcome": "answer", "duration_ms": float("nan")},
         {"operation": "lookup", "outcome": "answer", "duration_ms": -1},
+        {"operation": "lookup", "outcome": "answer", "duration_ms": 10**400},
+        {"operation": "lookup", "outcome": "answer", "duration_ms": 1, "logical_id": "\ud800"},
         {
             "operation": "lookup",
             "outcome": "answer",
