@@ -399,6 +399,7 @@ class TaskMCP(FastMCP):
         self._outer_count = outer_count
         self._startup_files = None
         self._prepared_startup = None
+        self._reader_trace_supplied = False
         self._startup_publish_visible = False
         self._startup_source_route = False
         if startup_files is not None:
@@ -800,7 +801,16 @@ class TaskMCP(FastMCP):
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
-        if self._recall_first and self._recall_read_description is not None:
+        if self._reader_trace_supplied:
+            descriptions = {
+                "read": ('Read only missing lines or later changes. Use path or batch=[{"path":"..."}]. '
+                         'One unit per entry. Continue a partial page at next_offset with the same path and range.'),
+                "trace_read": ("Only for missing dependencies. Each file costs one unit, including imports. "
+                               "Limit max_files to the remaining allowance."),
+            }
+            tools = [t.model_copy(update={"description": descriptions[t.name]})
+                     if t.name in descriptions else t for t in tools]
+        elif self._recall_first and self._recall_read_description is not None:
             tools = [t.model_copy(update={"description": self._recall_read_description})
                      if t.name == "read" else t for t in tools]
         can_publish = (self._publication_ready and self._may_publish and not self._publication_attempted
@@ -828,6 +838,8 @@ class TaskMCP(FastMCP):
         if self._recall_first:
             return ("Call research() first. Use validated excerpts and read missing lines by path. "
                     + self._base_instructions)
+        if self._reader_trace_supplied:
+            return "Caller trace supplied. Read only gaps or later changes. Use the latest budget."
         if self._caller_read:
             return ("Start trace_read at the calling entry point. Include a named adapter only for internal counts. "
                     "Cite the caller and delivered lines. " + self._base_instructions)
@@ -944,9 +956,12 @@ class TaskMCP(FastMCP):
         if startup.receipt["remaining_units"] < len(startup.paths):
             return None
         arguments = {"paths": roots}
+        before = self._read_access.admitted
+        # Never fall back to the pre-trace balance after an interrupted read.
+        self._prepared_startup = "Check the latest research budget before reading."
         blocks = await self.call_tool("trace_read", arguments)
-        prefix = preview.partition("First trace_read(")[0]
-        self._prepared_startup = prefix + "Caller trace supplied. Use its remaining budget. Read gaps only."
+        self._prepared_startup = startup.reader_instructions(self._read_access.admitted - before)
+        self._reader_trace_supplied = True
         return {"arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 

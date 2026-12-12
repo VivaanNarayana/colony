@@ -85,10 +85,18 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             finally:
                 trace_paths = None
 
+        _reader_remaining = None
+
+        async def prepare_initial_reader_trace(self):
+            trace = await super().prepare_initial_reader_trace()
+            if trace is not None:
+                self._reader_remaining = research.max_calls - research.calls
+            return trace
+
         async def _initialization_instructions(self, fallback):
             instructions = await super()._initialization_instructions(fallback)
             if startup is not None:
-                startup.initialize(instructions)
+                startup.initialize(instructions, reader_remaining=self._reader_remaining)
             return instructions
 
         async def call_tool(self, name, arguments):

@@ -183,3 +183,47 @@ def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_ena
             assert result['roles'][route]['startup_charged_units'] == charged
 
     asyncio.run(asyncio.wait_for(compare(), timeout=60))
+
+
+@pytest.mark.parametrize("problem", ["stale", "scope", "missing", "receipt", "journal", "wire", "interrupted"])
+def test_prepared_reader_balance_is_bound_to_the_trace_and_wire(tmp_path, problem):
+    files = ["handler.py", "settings.py"]
+    paths = startup.paths(tmp_path, 'reader')
+    paths['adapter'].parent.mkdir()
+    journal = startup.StartupJournal(paths['adapter'], files)
+    scope = startup.scope_json(files)
+    journal.charge({'session_id': 'a' * 32, 'scope_digest': startup.sha256(scope),
+                    'charged_units': 1, 'remaining_units': 5})
+    message = f'Task paths: {scope} End files. 3 left. Caller trace supplied. Read only gaps or later changes.'
+    if problem in ('stale', 'scope'):
+        bad = message.replace('3 left', '5 left') if problem == 'stale' else message.replace('handler', 'other')
+        with pytest.raises(ValueError, match='scope and remaining budget'):
+            journal.initialize(bad, reader_remaining=3)
+        return
+    journal.initialize(message, reader_remaining=3)
+    budget = dict(admitted=2, denied=0, succeeded=1, remaining=3)
+
+    def inspect(completed=True):
+        return startup.inspect(tmp_path, 'reader', startup.hashes(paths), files, 6,
+                               configured=True, completed=completed, reader_budget=budget)
+
+    if problem == 'interrupted':
+        assert inspect(False)['status'] == 'charged_delivery_unknown'
+        assert 'reader_remaining' not in inspect(False)
+    else:
+        if problem == 'missing':
+            budget = None
+        elif problem == 'receipt':
+            budget['admitted'] = 1
+        elif problem == 'journal':
+            charge, init = paths['adapter'].read_text().splitlines()
+            paths['adapter'].write_text(charge + '\n' + json.dumps({**json.loads(init), 'reader_remaining': 4}))
+        elif problem == 'wire':
+            # Even matching adapter and wire digests cannot certify a stale instruction.
+            charge, init = paths['adapter'].read_text().splitlines()
+            message = message.replace('3 left', '5 left')
+            paths['adapter'].write_text(charge + '\n' + json.dumps({
+                **json.loads(init), 'instructions_sha256': startup.sha256(message)}))
+        paths['wire'].write_text(json.dumps({'attempt_id': 'reader', 'instructions_sha256': startup.sha256(message)}))
+    with pytest.raises(ValueError, match="Startup file accounting"):
+        inspect()

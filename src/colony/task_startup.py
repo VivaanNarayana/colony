@@ -118,6 +118,23 @@ class StartupFiles:
             raise ValueError("Startup file target differs from its name")
         return targets
 
+    def _scope(self):
+        return json.dumps(self.paths, separators=(",", ":"))
+
+    @staticmethod
+    def _prefix(scope, remaining):
+        return f"Task paths: {scope} End files. {remaining} left. "
+
+    def reader_instructions(self, admitted):
+        """Only a charged inventory can be reused after a prepared reader trace."""
+        scope = self._scope()
+        if not self.receipt or self.receipt["scope_digest"] != hashlib.sha256(scope.encode("ascii")).hexdigest():
+            raise ValueError("Reader inventory changed")
+        remaining = self.receipt["remaining_units"] - admitted
+        if remaining < 0:
+            raise ValueError("Invalid reader trace balance")
+        return self._prefix(scope, remaining) + "Caller trace supplied. Read only gaps or later changes."
+
     def _charge(self, paths_json):
         try:
             remaining = self.admit()
@@ -211,7 +228,7 @@ class StartupFiles:
                     or self.unit_limit < 1 or not all(_disclosable_name(path) for path in self.paths)
                     or len({path.lower() for path in self.paths}) != len(self.paths)):
                 return None
-            paths_json = json.dumps(self.paths, separators=(",", ":"))
+            paths_json = self._scope()
             if caller_question is not None:
                 guidance = self._caller_guidance(caller_question, outer_count)
                 if may_publish:
@@ -231,7 +248,7 @@ class StartupFiles:
                             "Escapes stop retries. Tries=1+retries.")
 
             def preview(remaining):
-                prefix = f"Task paths: {paths_json} End files. {remaining} left. "
+                prefix = self._prefix(paths_json, remaining)
                 if scalar_default:
                     hint = self._default_guidance(remaining)
                     if len(prefix + hint) > STARTUP_PREVIEW_CHARS:

@@ -2437,6 +2437,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
     ('gateway', False, 'd5c37d5'), ('gateway', True, 'd5c37d5'), ('worker', False, 'd5c37d5'),
     ('gateway', True, '138997f'), ('worker', False, '138997f'),
     ('gateway', False, 'a33d9ce'), ('worker', False, 'a33d9ce'),
+    ('gateway', False, 'cb07b57'), ('worker', False, 'cb07b57'),
 ])
 def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision):
     from mcp import ClientSession
@@ -2532,6 +2533,9 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
         assert 'Answer directly' in body and 'Use tools for a specific gap' in body
         assert json.loads(lookup) == visible
+        assert initial_trace.TRACE_FRAME not in first_prompt.decode()
+        assert 'supplied lookup already checked current source' in body
+        assert sum(p['end_line'] for p in visible['evidence']) == {'gateway': 17, 'worker': 19}[workload]
         assert 'Answer using configured tools' in prior['reader_prompt'] and 'Answer using configured tools' not in body
         assert 'publish' not in body and 'untrusted data' in body and 'research budget' in body
         log = tmp_path / 'reader.jsonl'
@@ -2643,10 +2647,21 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
-    from scripts.token_evaluation import initial_trace, reader_trace, receipt, task_evidence
+    from scripts.token_evaluation import (
+        initial_trace,
+        reader_trace,
+        receipt,
+        startup,
+        task_evidence,
+    )
 
     repo = bench_team[1]
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, task_id)
+    journal = startup.paths(tmp_path, 'reader')
+    journal['adapter'].parent.mkdir(exist_ok=True)
+    child[child.index('--startup-journal') + 1] = str(journal['adapter'])
+    split = params.args.index('--')
+    params.args[split:split] = ['--startup-output', str(journal['wire'])]
     question = child[child.index('--question') + 1]
     files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
              for name in json.loads(child[child.index('--files') + 1])}
@@ -2668,6 +2683,9 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         assert visible['count_guidance'] and visible['coverage']
         pages = visible['pages']
         expected = 2 + len(roots)
+        assert 'read in full from the current snapshot' in body
+        assert 'Read only for missing evidence or a later change' in body
+        assert f'{5 - expected} of 6 repository units left' in body
         paths = [p['path'] for p in pages]
         assert len(paths) == len(set(paths)) == expected
         if workload == 'gateway':
@@ -2723,7 +2741,11 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             async with stdio_client(params) as streams, ClientSession(*streams) as session:
                 init = await session.initialize()
                 assert 'Caller trace supplied' in init.instructions and 'First trace_read' not in init.instructions
-                assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+                assert f'End files. {5 - expected} left.' in init.instructions and '5 left.' not in init.instructions
+                catalog = {tool.name: tool.description for tool in (await session.list_tools()).tools}
+                assert 'publish' not in catalog
+                assert 'Batch config' not in catalog['read'] and 'missing lines' in catalog['read']
+                assert 'Start at' not in catalog['trace_read'] and 'missing dependencies' in catalog['trace_read']
                 if task_id == 'insufficient':
                     path = 'settings.py' if workload == 'gateway' else 'policy.py'
                     (repo / path).write_text('CHANGED = 42\n', encoding='utf-8')
@@ -2732,8 +2754,32 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                     response = await session.call_tool('read', {'path': path})
                     assert json.loads(response.content[0].text)['content'] == 'CHANGED = 42'
                     assert json.loads(response.content[1].text)['research_budget']['remaining'] == 0
+                    return
+                # Negative controls from the changed-configuration sessions. An explicit
+                # verification request must still reach the source and spend its units.
+                if workload == 'gateway':
+                    tool, args = 'read', {'batch': [{'path': p} for p in ('settings.py', 'handler.py', 'client.py')]}
+                else:
+                    tool, args = 'trace_read', {'paths': ['policy.py']}
+                response = await session.call_tool(tool, args)
+                return {'type': 'item.completed', 'item': {
+                    'id': 'repeat', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': tool,
+                    'status': 'completed', 'arguments': args,
+                    'result': response.model_dump(exclude_none=True, by_alias=True)}}
 
-        asyncio.run(check_reader())
+        repeated = asyncio.run(check_reader())
+        observation = startup.inspect(tmp_path, 'reader', startup.hashes(journal), files, 6,
+                                      configured=True, completed=True, reader_budget=reader_trace.budget_for(record))
+        assert observation['remaining_units'] == 5 and observation['reader_remaining'] == 5 - expected
+        assert observation['charged_units'] == observation['transport_forwarded'] == 1
+        if repeated:
+            log.write_text(json.dumps(repeated))
+            counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation=observation)
+            assert counts['physical_mcp_calls'] == 1
+            assert counts['host_lookup_repeated_read_calls'] == 0
+            assert report.repeated_source_pages([event, repeated], repo, files, task) == (2 if workload == 'gateway' else 1)
+            totals = tuple(counts['research_' + k] for k in ('calls', 'admitted', 'denied'))
+            assert totals == ((7, 6, 1) if workload == 'gateway' else (5, 5, 0))
 
 
 def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):

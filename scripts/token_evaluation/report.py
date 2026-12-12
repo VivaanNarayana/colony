@@ -12,7 +12,7 @@ import secrets
 from collections import Counter
 from pathlib import Path
 
-from . import initial_trace, startup
+from . import initial_trace, reader_trace, startup
 from .adapters import allowed_tool, research_call, research_units
 from .evidence import _objects, _research, covers, evaluate_mechanisms, verify_current_reads
 from .output import instruction
@@ -342,9 +342,11 @@ def _load(run_dir):
         elif invocation.get('terminal_writer') and state == 'completed' and native_usage(path)['usage_complete']:
             raise ValueError("Missing terminal publication receipt")
         configured = startup.enabled(manifest, key[0])
+        host_trace = initial_trace.invocation_record(invocation)
+        reader_budget = reader_trace.budget_for(host_trace) if initial_trace.reader_record(host_trace) else None
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
-            completed=state == 'completed')
+            completed=state == 'completed', reader_budget=reader_budget)
         if configured:
             startup_files.update(p.name for p in startup.paths(root, identity).values() if p.is_file())
         if startup_observation['charged_units']:
@@ -353,7 +355,6 @@ def _load(run_dir):
             startup_sessions.add(session)
         _require(isinstance(task.get("question"), str), "Missing frozen review question")
         event_values = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        host_trace = initial_trace.invocation_record(invocation)
         journal_key = initial_trace.record_key(host_trace) + "_sha256"
         trace_keys = {key + '_sha256' for key in initial_trace.RECORD_KEYS if key + '_sha256' in result}
         _require(trace_keys == ({journal_key} if host_trace is not None else set())
@@ -369,9 +370,8 @@ def _load(run_dir):
                      and current and startup_observation['transport_forwarded'] == 1,
                      "Host caller trace outside admitted task scope")
             if initial_trace.reader_record(host_trace):
-                from .reader_trace import verify_sources
-                verify_sources(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
-                               current['files'], task['question'], maximum)
+                reader_trace.verify_sources(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
+                                            current['files'], task['question'], maximum)
             else:
                 _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
         event_values[:0] = host_events
