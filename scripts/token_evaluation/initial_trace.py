@@ -46,20 +46,43 @@ def lookup_record(record):
     return isinstance(record, dict) and record.get('kind') == 'lookup'
 
 
+def reader_record(record):
+    return isinstance(record, dict) and record.get('kind') == 'reader_trace'
+
+
+RECORD_KEYS = ('initial_caller_trace', 'initial_lookup', 'initial_reader_trace')
+
+
 def record_key(record):
+    if reader_record(record):
+        return 'initial_reader_trace'
     return 'initial_lookup' if lookup_record(record) else 'initial_caller_trace'
 
 
 def invocation_record(invocation):
-    if 'initial_lookup' not in invocation:
-        record = invocation.get('initial_caller_trace')
-        if lookup_record(record):
-            raise ValueError('Initial lookup stored as caller trace')
-        return record
-    record = invocation['initial_lookup']
-    if 'initial_caller_trace' in invocation or not lookup_record(record):
+    keys = [key for key in RECORD_KEYS if key in invocation]
+    if not keys:
+        return None
+    record = invocation[keys[0]]
+    if len(keys) != 1 or record_key(record) != keys[0]:
         raise ValueError('Conflicting initial task data')
     return record
+
+
+def verify_reader_route(record, protocol, task, arm, identity):
+    if reader_record(record):
+        if not lookup_enabled(protocol, task, arm) or not protocol['target'].get('initial_reader_trace'):
+            raise ValueError('Unexpected initial reader trace')
+        verify_reader_identity(record, identity, task['question'])
+    elif lookup_enabled(protocol, task, arm):
+        verify_lookup(record, identity, task['question'])
+    elif lookup_record(record):
+        raise ValueError('Unexpected initial lookup')
+
+
+def verify_reader_identity(record, identity, question):
+    if record.get('task_id') != identity or record.get('question_sha256') != hashlib.sha256(question.encode()).hexdigest():
+        raise ValueError('Initial reader trace task binding changed')
 
 
 def verify_lookup(record, identity, question):
@@ -98,6 +121,9 @@ def suffix(record, *, terminal=False, legacy=False):
         if record is None:
             return frame
         return (frame or TRACE_FRAME) + json.dumps(terminal_trace_input(record), separators=(',', ':')) + '\n'
+    if reader_record(record):
+        from .reader_trace import projection
+        return TRACE_FRAME + json.dumps(projection(record), ensure_ascii=False, separators=(',', ':')) + '\n'
     if lookup_record(record):
         return record['suffix']
     if record is None:
@@ -127,6 +153,9 @@ def _lookup_payload(text):
 def events(record, *, attest_sources=False):
     if record is None:
         return []
+    if reader_record(record):
+        from .reader_trace import event
+        return [event(record)]
     if lookup_record(record):
         fields = {'kind', 'task_id', 'question_sha256', 'outcome', 'suffix'}
         if verified_reader(record):
@@ -223,7 +252,8 @@ def _bridge(listener, secret, process):
 
 
 @contextmanager
-def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False):
+def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False,
+            reader_files=None):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -235,11 +265,20 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
         with path.open('x', encoding='ascii') as stream:
             json.dump([listener.getsockname()[1], secret], stream)
         try:
+            args = list(child)
+            if lookup_task_id:
+                args.extend(['--prepare-initial-lookup', lookup_task_id])
+                if compact_lookup:
+                    args.append('--compact-initial-lookup')
+                if reader_files is not None:
+                    args.append('--initial-reader-trace')
+            else:
+                args.append('--prepare-initial-trace')
+                if writer:
+                    args.extend(['--terminal-writer', writer.mode])
             with (
-                subprocess.Popen([*child, *(['--compact-initial-lookup'] if compact_lookup and lookup_task_id else []), *(['--terminal-writer', writer.mode] if writer else []), *(['--prepare-initial-lookup', lookup_task_id] if lookup_task_id
-                                           else ['--prepare-initial-trace'])], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, env=env,
-                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
+                subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
+                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
                 ThreadPoolExecutor(max_workers=1) as executor,
             ):
                 try:
@@ -253,7 +292,17 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         record = record["trace"]
                     if verified_reader(record) and not compact_lookup:
                         raise ValueError('Unexpected complete lookup projection')
-                    if lookup_task_id:
+                    if reader_record(record):
+                        from .protocol import digest
+                        from .reader_trace import verify_sources
+                        if not lookup_task_id or reader_files is None:
+                            raise ValueError('Unexpected initial reader trace')
+                        question = child[child.index('--question') + 1]
+                        verify_reader_identity(record, lookup_task_id, question)
+                        record['snapshot_sha256'] = digest(reader_files)
+                        verify_sources(record, Path(child[child.index('--repo') + 1]), reader_files,
+                                       question, int(child[child.index('--max-calls') + 1]))
+                    elif lookup_task_id:
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
                     else:
                         events(record)  # Validate before including adapter data in the task.

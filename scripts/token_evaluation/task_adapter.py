@@ -181,6 +181,7 @@ def main():
     parser.add_argument('--terminal-writer', choices=('inline', 'tool'))
     parser.add_argument('--trace-answer-guidance', action='store_true')
     parser.add_argument('--writer-handoff', action='store_true')
+    parser.add_argument('--initial-reader-trace', action='store_true')
     parser.add_argument('--compact-initial-lookup', action='store_true')
     parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
     args = parser.parse_args()
@@ -210,6 +211,11 @@ def main():
 
                 options = {'deliver_complete': deliver_complete} if args.compact_initial_lookup else {}
                 packet['outcome'] = await server.prepare_initial_lookup(deliver, **options)
+                if args.initial_reader_trace and packet['outcome'] == 'ineligible':
+                    trace = await server.prepare_initial_reader_trace()
+                    if trace is not None:
+                        packet = {'kind': 'reader_trace', 'task_id': args.prepare_initial_lookup,
+                                  'question_sha256': packet['question_sha256'], **trace}
                 print(json.dumps(packet, separators=(',', ':')), flush=True)
                 await server.run_stdio_async()
 

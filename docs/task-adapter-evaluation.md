@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/31` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/32` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -15,6 +15,18 @@ save validator. The raw decision, public answer, and storage receipt remain
 independently verifiable.
 
 With `--initial-lookup --cited-answer-save`, a read-only follow-up with a validated complete caller, configuration and loop receives the current source lines once. The prompt asks for a direct cited answer and permits reads for specific gaps. The host retains the full lookup and fingerprints separately. Use `--compact-initial-lookup` with `--initial-lookup` to select this reader independently, or `--no-compact-initial-lookup` for a reader control.
+
+With `--initial-reader-trace`, independent read-only count questions can receive one
+charged caller trace in the first prompt. This requires `--initial-lookup` and
+`--startup-file-list`. The candidate enables it by default with compact lookup,
+startup listing, trace answer guidance and cited-answer save. Use
+`--no-initial-reader-trace` for the control. Same-setup questions keep the lookup
+route. The host requires one caller and, for internal counts, an explicitly
+selected adapter. The entire allowed scope must fit 8 KiB and the remaining
+file allowance. The trace returns current lines, coverage limits and the actual
+remaining budget. Each attempted file is charged. The collector verifies the
+private receipt against the prompt and snapshot. `repeated_source_pages` counts
+individual repeated verified read pages, including imports in mixed traces.
 
 Use `--cited-answer-save` with an inline terminal writer to authorize a save of the complete
 public answer. On an eligible batch the writer either authorizes the cited rule and its scope or selects a skip reason: `standalone_value`, `unsupported_or_mixed`, `sensitive`, `already_saved`, or `not_reusable`. The audit receipt retains that selection. Historical nulls remain skips. Before the native client starts, the host reserves the verified batch for a single terminal decision. The writer can read further and use the same compact authorization in its final answer. A fact may cite individual sentences or end with a group of citations. Its final claim must be cited. The public source list must match the cited ranges. The host selects issued references from the initial trace and successful later reads. The live adapter checks that the cited lines were fully returned, revalidates the source and enforces the 4,000-character limit. A malformed or unverifiable save preserves the public answer and records a rejection.

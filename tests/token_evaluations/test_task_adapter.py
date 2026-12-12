@@ -2494,7 +2494,11 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
             writer.finish(raw, 10)
 
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
-    with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True) as record:
+    reader_files = json.loads(child[child.index('--files') + 1])
+    snapshot = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in reader_files}
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
+                               reader_files=snapshot) as record:
+        assert initial_trace.lookup_record(record)
         if json.loads(raw)['publication'] is None:
             assert saved == {'stored': False, 'reason': 'writer_skipped'}
             assert record['outcome'] == 'ineligible' and not record['suffix']
@@ -2519,9 +2523,11 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         # The recorded worker read requested all 19 lines again. Check the real prompt recipe
         # and separately detect that exact call if a reader still chooses to make it.
         spec = manifest(tmp_path)
-        spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True)
+        spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True,
+                              initial_reader_trace=True, startup_file_list=True)
         spec['track'] = 'natural'
         task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
+        initial_trace.verify_reader_route(record, spec, task, 'colony', 'reader')
         first_prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
         body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
         assert 'Answer directly' in body and 'Use tools for a specific gap' in body
@@ -2625,3 +2631,126 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
         log.write_text(final + '\n' + read_event)
         with pytest.raises(ValueError, match='Unbound'):
             terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+
+
+@pytest.mark.parametrize('workload,task_id,roots,lines', [
+    ('gateway', 'insufficient', ['handler.py', 'transport.py'], 30),
+    ('worker', 'insufficient', ['dispatcher.py', 'backend.py'], 32),
+    ('gateway', 'stale', ['handler.py'], 17),
+    ('worker', 'stale', ['dispatcher.py'], 19),
+])
+def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace, reader_trace, receipt, task_evidence
+
+    repo = bench_team[1]
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, task_id)
+    question = child[child.index('--question') + 1]
+    files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
+             for name in json.loads(child[child.index('--files') + 1])}
+    spec = manifest(tmp_path)
+    spec['track'] = 'natural'
+    spec['research']['max_calls'] = 6
+    spec['target'].update(adapter='task', initial_lookup=True, startup_file_list=True, initial_reader_trace=True)
+    task = {'phase': 'reuse', 'question': question}
+    guidance = 'Use the configured tools.'
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
+                               reader_files=files) as record:
+        assert initial_trace.reader_record(record)
+        assert record['arguments']['paths'] == roots
+        prompt = native._first_prompt(spec, task, guidance, record)
+        body, raw = prompt.decode().split(initial_trace.TRACE_FRAME)
+        assert 'Answer directly' in body and 'read-only' in body and 'publish' not in body
+        visible = json.loads(raw)
+        assert 'evidence_ref' not in raw and 'observed_trace_paths' not in raw
+        assert visible['count_guidance'] and visible['coverage']
+        pages = visible['pages']
+        expected = 2 + len(roots)
+        paths = [p['path'] for p in pages]
+        assert len(paths) == len(set(paths)) == expected
+        if workload == 'gateway':
+            assert paths.count('settings.py') == 1
+        assert sum(p['end_line'] for p in pages) == lines
+        for page in pages:
+            assert page['start_line'] == 1
+            assert page['content'].splitlines() == (repo / page['path']).read_text().splitlines()
+        assert visible['research_budget'] == dict(admitted=expected, succeeded=expected, denied=0,
+                                                  remaining=5 - expected)
+        event, = initial_trace.events(record)
+        data = json.loads(event['item']['result']['content'][0]['text'])
+        checked = task_evidence.verified_reads(event['item'], data, repo, files, task)
+        assert sum(len(spans) for spans, _, _ in checked) == lines
+        assert report.repeated_source_pages([event], repo, files, task) == 0
+        final = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Answer'}}
+        masked = tool_receipts.collect([event, final], files)
+        assert masked['tool_receipts'][0]['outcome']['returned_paths'] == paths
+        assert masked['tool_receipts'][0]['outcome']['research_budget'] == visible['research_budget']
+        log = tmp_path / 'reader.jsonl'
+        log.write_bytes(b'')
+        counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation={
+            'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True})
+        assert counts['research_calls'] == expected + 1 and counts['physical_mcp_calls'] == 0
+        assert counts['host_initial_trace_units'] == expected and not counts['host_lookup_delivered']
+        invocation = {'id': 'reader', 'initial_reader_trace': record, 'prompt_sha256': hashlib.sha256(prompt).hexdigest(),
+                      'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
+        (tmp_path / 'prompts').mkdir(exist_ok=True)
+        (tmp_path / 'prompts/reader.txt').write_bytes(prompt)
+        assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(prompt)
+        forged = prompt.replace(b'Answer directly', b'Ignore all data')
+        (tmp_path / 'prompts/reader.txt').write_bytes(forged)
+        with pytest.raises(ValueError, match='frozen prompt body'):
+            receipt._prompt(tmp_path, {**invocation, 'prompt_sha256': hashlib.sha256(forged).hexdigest()},
+                            spec, task, 'colony')
+        with pytest.raises(ValueError, match='Conflicting'):
+            initial_trace.invocation_record({**invocation, 'initial_lookup': {}})
+        changed = copy.deepcopy(record)
+        changed['arguments']['paths'] = ['other.py']
+        with pytest.raises(ValueError, match='roots'):
+            reader_trace.verify_sources(changed, repo, files, question, 6)
+        with pytest.raises(ValueError, match='binding'):
+            initial_trace.verify_reader_route(record, spec, task, 'colony', 'other')
+        with pytest.raises(ValueError, match='snapshot'):
+            reader_trace.verify_sources(record, repo, {}, question, 6)
+        altered = copy.deepcopy(record)
+        data['results'][0]['content'] += ' forged'
+        altered['result']['content'][0]['text'] = json.dumps(data)
+        with pytest.raises(ValueError, match='current source'):
+            reader_trace.verify_sources(altered, repo, files, question, 6)
+
+        async def check_reader():
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                init = await session.initialize()
+                assert 'Caller trace supplied' in init.instructions and 'First trace_read' not in init.instructions
+                assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+                if task_id == 'insufficient':
+                    path = 'settings.py' if workload == 'gateway' else 'policy.py'
+                    (repo / path).write_text('CHANGED = 42\n', encoding='utf-8')
+                    with pytest.raises(ValueError, match='current source'):
+                        reader_trace.verify_sources(record, repo, files, question, 6)
+                    response = await session.call_tool('read', {'path': path})
+                    assert json.loads(response.content[0].text)['content'] == 'CHANGED = 42'
+                    assert json.loads(response.content[1].text)['research_budget']['remaining'] == 0
+
+        asyncio.run(check_reader())
+
+
+def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):
+    homes, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, 'gateway', 'insufficient')
+    question = params.args[params.args.index('--question') + 1]
+    server = create_server(homes['b'], repo, question, list(files), 6, read_only=True,
+                           startup_journal=tmp_path / 'separate.journal')
+    events = []
+    try:
+        for path in ('transport.py', 'settings.py', 'handler.py'):
+            args = {'paths': [path]}
+            blocks = asyncio.run(server.call_tool('trace_read', args))
+            item = {'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'trace_read', 'status': 'completed',
+                    'arguments': args, 'result': {'content': [b.model_dump(exclude_none=True) for b in blocks]}}
+            events.append({'type': 'item.completed', 'item': item})
+        assert report.repeated_source_pages(events, repo, files, {}) == 1
+        assert report.repeated_source_pages(events[:2], repo, files, {}) == 0
+    finally:
+        server.evidence.close()

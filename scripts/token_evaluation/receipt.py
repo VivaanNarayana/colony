@@ -66,15 +66,12 @@ def _prompt(root, invocation, protocol, task, arm):
                  and (record is None) == (protocol['target']['terminal_writer'] == 'tool'),
                  "unexpected terminal writer route")
     pages = cited_answer.batch(protocol["target"], record) if active else None
-    expects_lookup = initial_trace.lookup_enabled(protocol, task, arm)
-    _require(expects_lookup == initial_trace.lookup_record(record), "Missing or unexpected initial lookup")
+    initial_trace.verify_reader_route(record, protocol, task, arm, invocation['id'])
     if not active and arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
         _require(record is None, "handoff writer received a preloaded trace")
     verified = initial_trace.verified_reader(record)
     _require(not verified or protocol['target'].get('compact_initial_lookup'), "Unexpected complete lookup")
     if record is not None:
-        if expects_lookup:
-            initial_trace.verify_lookup(record, invocation["id"], task["question"])
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     if record is not None or active:
         suffix = initial_trace.suffix(record, terminal=active, legacy=protocol['target'].get('legacy_terminal_prompt'))
@@ -83,19 +80,21 @@ def _prompt(root, invocation, protocol, task, arm):
             text = text[:-len(suffix)]
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
+    options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
+                   reader_trace=initial_trace.reader_record(record))
     if arm == "no_colony" or guidance_hash == empty_hash:
         _require(guidance_hash == empty_hash, "unexpected or missing captured guidance")
         guidance = ""
     else:
         # Isolate the captured guidance before the task text. Rebuild the rest
         # from the frozen recipe, never live AGENTS files.
-        prefix, suffix = build_prompt(protocol, task, "\0", terminal_writer=active, cited_pages=pages, verified_reader=verified).split("\0", 1)
+        prefix, suffix = build_prompt(protocol, task, "\0", **options).split("\0", 1)
         _require(text.startswith(prefix) and text.endswith(suffix),
                  "frozen prompt body changed")
         guidance = text[len(prefix):len(text) - len(suffix)]
         _require(bool(guidance) and hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
                  "captured guidance hash changed")
-    _require(text == build_prompt(protocol, task, guidance, terminal_writer=active, cited_pages=pages, verified_reader=verified), "frozen prompt body changed")
+    _require(text == build_prompt(protocol, task, guidance, **options), "frozen prompt body changed")
     return len(raw)
 
 
@@ -162,6 +161,11 @@ def validate_native_receipts(root, run, manifest, rows):
                                          terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
             row["first_prompt_bytes"] = _prompt(root, invocation, selected, task, row["arm"])
+            if 'initial_reader_trace' in invocation:
+                from .reader_trace import verify_sources
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                verify_sources(invocation['initial_reader_trace'], source_root, snapshot['files'],
+                               task['question'], selected['research']['max_calls'])
             record = invocation.get('initial_lookup')
             if record and 'verified_suffix' in record:
                 from .evidence import verify_current_reads

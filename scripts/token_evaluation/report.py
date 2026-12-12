@@ -243,6 +243,26 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     return counts
 
 
+def repeated_source_pages(events, root, files, task):
+    """Count individual verified pages repeated across calls, including imported dependencies."""
+    seen = set()
+    repeated = 0
+    for event in events:
+        item = event.get('item', {})
+        if (event.get('type') != 'item.completed' or item.get('type') != 'mcp_tool_call'
+                or item.get('server') != 'colony' or item.get('tool') not in {'read', 'trace_read'}
+                or item.get('status') != 'completed'):
+            continue
+        for value in _objects(item):
+            for spans, source, page in verified_reads(item, value, root, files, task):
+                if source and spans:
+                    key = (source['ref'], source['content_hash'], page['start_line'], page['end_line'],
+                           page.get('start_offset'), page.get('end_offset'))
+                    repeated += key in seen
+                    seen.add(key)
+    return repeated
+
+
 def _load(run_dir):
     root = Path(run_dir).resolve(strict=True)
     run = _read(root / "run.json")
@@ -335,23 +355,26 @@ def _load(run_dir):
         event_values = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
         host_trace = initial_trace.invocation_record(invocation)
         journal_key = initial_trace.record_key(host_trace) + "_sha256"
-        other_key = "initial_lookup_sha256" if journal_key == "initial_caller_trace_sha256" else "initial_caller_trace_sha256"
-        _require(other_key not in result and result.get(journal_key) == (digest(host_trace) if host_trace is not None else None),
-                 "Host trace journal changed")
-        expects_lookup = initial_trace.lookup_enabled(arm_protocol(manifest, key[0]), task, key[0])
-        _require(expects_lookup == initial_trace.lookup_record(host_trace), "Missing or unexpected initial lookup")
-        if invocation.get('terminal_writer') or expects_lookup:
+        trace_keys = {key + '_sha256' for key in initial_trace.RECORD_KEYS if key + '_sha256' in result}
+        _require(trace_keys == ({journal_key} if host_trace is not None else set())
+                 and (host_trace is None or result[journal_key] == digest(host_trace)), "Host trace journal changed")
+        selected = arm_protocol(manifest, key[0])
+        if (invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
+                or initial_trace.reader_record(host_trace) or initial_trace.lookup_record(host_trace)):
             from .receipt import _prompt
-            _prompt(root, invocation, arm_protocol(manifest, key[0]), task, key[0])
-        if expects_lookup:
-            event_values[:0] = initial_trace.events(host_trace)
-        elif host_trace is not None:
-            host_events = initial_trace.events(host_trace)
-            _require(configured and initial_trace.enabled(arm_protocol(manifest, key[0]), task, key[0])
-                     and current and host_trace['arguments']['paths'][0] in current['files']
-                     and startup_observation['transport_forwarded'] == 1,
+            _prompt(root, invocation, selected, task, key[0])
+        host_events = initial_trace.events(host_trace)
+        if host_trace is not None and not initial_trace.lookup_record(host_trace):
+            _require(configured and initial_trace.enabled(selected, task, key[0])
+                     and current and startup_observation['transport_forwarded'] == 1,
                      "Host caller trace outside admitted task scope")
-            event_values[:0] = host_events
+            if initial_trace.reader_record(host_trace):
+                from .reader_trace import verify_sources
+                verify_sources(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
+                               current['files'], task['question'], maximum)
+            else:
+                _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
+        event_values[:0] = host_events
         receipt_projection = collect_tool_receipts(event_values, current["files"] if current else {})
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
                      "state": state, "seconds": seconds, "phase": task["phase"],
@@ -367,6 +390,10 @@ def _load(run_dir):
                                           startup_observation=startup_observation, host_trace=host_trace,
                                           maximum=maximum if state == 'completed' else None),
                      **native_usage(path)})
+        if current and key[0] != 'no_colony' and selected.get('target', {}).get('adapter') == 'task':
+            source_root = root / 'workspaces' / key[0] / key[1] / current['id']
+            rows[-1]['activity']['repeated_source_pages'] = repeated_source_pages(
+                event_values, source_root, current['files'], task)
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
         if 'terminal_publication' in answer:
@@ -419,7 +446,7 @@ def review_subject(run_dir, run, manifest, row, case):
                       if json.loads(line)["id"] == row["id"])
         events = [json.loads(line) for line in (Path(run_dir) / "logs" / record.get("result", record)["events"])
                   .read_text(encoding="utf-8").splitlines()]
-        if record.get("initial_caller_trace_sha256") or record.get("initial_lookup_sha256"):
+        if any(record.get(key + '_sha256') for key in initial_trace.RECORD_KEYS):
             invocation = _read(Path(run_dir) / "control" / (row["id"] + "-invocation.json"))
             trace = initial_trace.invocation_record(invocation)
             _require(record[initial_trace.record_key(trace) + "_sha256"] == digest(trace), "Host trace journal changed")
@@ -463,7 +490,7 @@ def review_subject(run_dir, run, manifest, row, case):
         receipt_projection = collect_tool_receipts(events, {})
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
-    if record.get("initial_caller_trace_sha256") or record.get("initial_lookup_sha256"):
+    if any(record.get(key + '_sha256') for key in initial_trace.RECORD_KEYS):
         evidence_limit += " Host-prepared data is credited only when present in the retained task input."
     return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
             "observed_current_evidence": observed,

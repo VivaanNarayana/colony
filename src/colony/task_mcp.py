@@ -132,6 +132,15 @@ def _question_prose(question: str) -> str:
     return re.sub(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’", "…", question)
 
 
+def _outer_count_request(prose):
+    return (
+        re.search(r"\b(?:requests?|submissions?|calls?)\b", prose, re.I) is not None
+        and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
+        and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
+                          r"connection|both|each layer)\b", prose, re.I)
+    )
+
+
 def _requests_repository_containment(question: str, *, respect_file_first=True) -> bool:
     prose = _question_prose(question)
     if respect_file_first and _FILE_FIRST.search(prose):
@@ -386,13 +395,7 @@ class TaskMCP(FastMCP):
         independent_reader = ordinary_source and workflow.read_only and not self._followup
         self._followup_source_ready = False
         count_task = ordinary_source and (workflow.read_only or self._may_publish)
-        outer_count = (
-            count_task
-            and re.search(r"\b(?:requests?|submissions?|calls?)\b", prose, re.I) is not None
-            and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
-            and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
-                              r"connection|both|each layer)\b", prose, re.I)
-        )
+        outer_count = count_task and _outer_count_request(prose)
         self._outer_count = outer_count
         self._startup_files = None
         self._prepared_startup = None
@@ -920,6 +923,32 @@ class TaskMCP(FastMCP):
             return "timeout" if attempted else "probe_timeout"
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
+
+    async def prepare_initial_reader_trace(self):
+        """Use the ordinary charged trace once for an independent, read-only count question."""
+        startup = self._startup_files
+        if (not self.workflow.read_only or not self._initial_lookup_supported or not self._empty_memory_routing
+                or not self._caller_read or not self._startup_source_route or self._followup or self._remember
+                or self._stdio_started or startup is None or startup.decided):
+            return None
+        roots = startup.reader_roots(self.question, self._outer_count)
+        if not roots or not startup.fits_reader_trace(self.evidence):
+            return None
+        await self._select_startup_route()
+        if self._recall_first or self._stdio_started or startup.decided:
+            return None
+        preview = await self._prepare_startup_instructions("")
+        if not preview:
+            return None
+        self._prepared_startup = preview
+        if startup.receipt["remaining_units"] < len(startup.paths):
+            return None
+        arguments = {"paths": roots}
+        blocks = await self.call_tool("trace_read", arguments)
+        prefix = preview.partition("First trace_read(")[0]
+        self._prepared_startup = prefix + "Caller trace supplied. Use its remaining budget. Read gaps only."
+        return {"arguments": arguments, "result": {"content": [
+            block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 
     async def prepare_initial_caller_trace(self, *, for_handoff=False, terminal=False):
         """Prepare the caller route. Handoff writers obtain the trace in a tool turn."""

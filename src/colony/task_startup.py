@@ -144,14 +144,43 @@ class StartupFiles:
             r"(?:^|[/_-])(?:main|entrypoint|controller|handler|dispatcher|router)\.py$", p, re.I)]
         return entry_points[0] if len(entry_points) == 1 else None
 
-    def _caller_guidance(self, question, outer_count):
+    def caller_roots(self, question, outer_count):
         root = self.caller_root
-        roots = [root] if root else []
-        if not outer_count:
-            named = [p for p in self.paths if re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", question)]
-            if not roots or not named:
-                return "First trace_read(paths=[outermost caller, named adapter]). Include caller wiring and config."
-            roots = list(dict.fromkeys([*roots, *named])) if roots else []
+        if not root:
+            return []
+        if outer_count:
+            return [root]
+        named = [p for p in self.paths if re.search(r"(?<![\w./-])" + re.escape(p) + r"(?![\w/-])", question)]
+        return list(dict.fromkeys([root, *named])) if named else []
+
+    def reader_roots(self, question, outer_count):
+        """Only automate an unambiguous caller and an explicitly selected implementation."""
+        roots = self.caller_roots(question, outer_count)
+        if outer_count:
+            return roots
+        if len(roots) != 2 or not roots[1].endswith(".py"):
+            return []
+        selection = r"\b(?:using|with)\s+(?:[\w.]+\s+from\s+)?"
+        if not re.search(selection + re.escape(roots[1]) + r"(?![\w/-])", question, re.I):
+            return []
+        if re.search(r"\b(?:not|without|except|unless|instead|either|or)\b", question, re.I):
+            return []
+        return roots
+
+    def fits_reader_trace(self, evidence):
+        """Check the entire authorized scope using metadata before spending any units."""
+        if (not self.paths or type(self.unit_limit) is not int or len(self.paths) >= self.unit_limit
+                or not evidence.path_allowed or not all(_disclosable_name(path) for path in self.paths)):
+            return False
+        try:
+            return sum(target.stat().st_size for target in self._targets(evidence)) <= 8192
+        except (EvidenceError, OSError, ValueError):
+            return False
+
+    def _caller_guidance(self, question, outer_count):
+        roots = self.caller_roots(question, outer_count)
+        if not roots and not outer_count:
+            return "First trace_read(paths=[outermost caller, named adapter]). Include caller wiring and config."
         argument = json.dumps(roots, separators=(",", ":")) if roots else "[outermost caller]"
         return f"First trace_read(paths={argument}). Follow its imports. Cite wiring; stop at the requested layer."
 
