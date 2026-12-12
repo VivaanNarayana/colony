@@ -659,8 +659,10 @@ SQLite journal. Limits are 1–365 retention days and 1–10,000 events; the dat
 8 MiB, with a transient rollback journal potentially adding about another 8 MiB. Oldest events
 are evicted at capacity. Expired events are excluded from reads and removed on the next
 successful write or purge; retention is not a background deletion service. Reports expose
-retention/capacity removals and collection gaps. Short lock waits can drop observations under
-contention; fixed warnings and sticky health markers disclose failures while the original
+retention/capacity removals and collection gaps. Concurrent callers in one process sharing a
+home can commit up to eight pending appends or reviews together. Each event remains separately
+encrypted. Callers never wait to fill a batch. Sustained contention or another process holding
+the lock can still cause gaps. Fixed warnings and sticky health markers disclose failures while the original
 operation result/error is preserved. If the filesystem cannot retain a failure marker, health
 may be unknown. Symlink/reparse paths in the usage area and its ancestors are refused.
 

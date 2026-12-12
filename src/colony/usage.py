@@ -12,11 +12,16 @@ import math
 import os
 import sqlite3
 import stat
+import threading
 import time
 import uuid
 import warnings
+from collections import deque
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from cryptography.fernet import Fernet
 
@@ -77,6 +82,118 @@ def _hex(value, length):
 
 def _eligible(event):
     return event["operation"] == "lookup" and event["outcome"] in {"answer", "evidence"}
+
+
+# Bound admission separately from the work needed to authenticate and commit a
+# claimed batch. External file locks always retain their short timeout.
+_RECORD_WAIT = 0.125
+_BATCH_SIZE = 8
+
+
+@dataclass(eq=False)
+class _Write:
+    kind: str
+    args: tuple = ()
+    result: object = None
+    claimed: bool = False
+    done: bool = False
+    failed: bool = False
+    deadline: float = 0.0
+
+    def remaining(self):
+        return max(0.0, self.deadline - time.monotonic())
+
+
+class _WriteQueue:
+    """One caller does the I/O. Its peers may join until it claims a batch."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.pending = deque()
+        self.active = False
+
+    @contextmanager
+    def turn(self, job):
+        job.deadline = time.monotonic() + (_RECORD_WAIT if job.kind == "record" else 1.0)
+        with self.condition:
+            self.pending.append(job)
+            try:
+                while not job.done:
+                    if job.claimed:
+                        # The transaction owns this request. Never report a timeout
+                        # for an event that could still commit.
+                        self.condition.wait()
+                    elif not job.remaining():
+                        raise ValueError(_SAFE_ERROR)
+                    elif not self.active and self.pending[0] is job:
+                        self.pending.popleft()
+                        self.active = True
+                        break
+                    else:
+                        self.condition.wait(job.remaining())
+            except BaseException:
+                if not job.claimed:
+                    self.pending.remove(job)
+                    self.condition.notify_all()
+                raise
+        if job.done:
+            if job.failed:
+                raise ValueError(_SAFE_ERROR)
+            yield None
+            return
+
+        group = [job]
+        succeeded = False
+        try:
+            yield group
+            succeeded = True
+        finally:
+            with self.condition:
+                for entry in group:
+                    entry.failed = not succeeded
+                    entry.done = True
+                self.active = False
+                self.condition.notify_all()
+
+    def claim(self, group, limit):
+        # Never wait for more work or pass another kind of operation in FIFO order.
+        with self.condition:
+            while self.pending and len(group) < min(limit, _BATCH_SIZE):
+                entry = self.pending[0]
+                if entry.kind != group[0].kind or not entry.remaining():
+                    break
+                entry.claimed = True
+                group.append(self.pending.popleft())
+
+
+_queues = WeakValueDictionary()
+_registry_lock = threading.Lock()
+
+
+def _queue(home):
+    # Keep the exact path spelling. Never resolve through symlinks for batching.
+    key = (os.getpid(), str(home.absolute()))
+    with _registry_lock:
+        queue = _queues.get(key)
+        if queue is None:
+            queue = _queues[key] = _WriteQueue()
+        return queue
+
+
+def _exclusive(method):
+    """Keep management operations between batches, including their status read."""
+
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        try:
+            with _queue(self.home).turn(_Write("manage")):
+                return method(self, *args, **kwargs)
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError(_SAFE_ERROR) from None
+
+    return wrapped
 
 
 class UsageJournal:
@@ -319,9 +436,11 @@ class UsageJournal:
                 try:
                     self._private_file(marker, b"usage-gap-v1\n")
                 except FileExistsError:
-                    if marker.read_bytes() != b"usage-gap-v1\n":
-                        return
-                self._unknown = False
+                    # A concurrent failure may still be writing its marker.
+                    # Keep health unknown in that case, but always warn.
+                    self._unknown = marker.read_bytes() != b"usage-gap-v1\n"
+                else:
+                    self._unknown = False
         except Exception:
             pass
         if not self._warned:
@@ -392,6 +511,7 @@ class UsageJournal:
                 "warning": _SAFE_ERROR,
             }
 
+    @_exclusive
     def enable(self, *, retention_days=30, max_events=10000):
         if not _plain_int(retention_days, 1, 365) or not _plain_int(max_events, 1, 10000):
             raise ValueError("Usage limits must be 1..365 days and 1..10000 events.")
@@ -436,6 +556,7 @@ class UsageJournal:
             self._failure()
             raise ValueError(_SAFE_ERROR) from None
 
+    @_exclusive
     def disable(self):
         try:
             self._guard()
@@ -449,6 +570,7 @@ class UsageJournal:
         except Exception:
             raise ValueError(_SAFE_ERROR) from None
 
+    @_exclusive
     def purge(self):
         try:
             self._guard()
@@ -498,81 +620,122 @@ class UsageJournal:
             self._guard()
             if not self.directory.exists():
                 return None
-            # A disabled recorder reads configuration only, without opening keys,
-            # decrypting records, making lock files or performing any writes.
-            with self._connection(timeout=0.025) as connection:
-                if not self._settings(connection)["enabled"]:
-                    return None
-            if (
-                operation not in OPERATIONS
-                or outcome not in OUTCOMES
-                or not _number(duration_ms)
-                or logical_id is not None
-                and not isinstance(logical_id, str)
-            ):
-                raise ValueError(_SAFE_ERROR)
-            with (
-                self._lock(timeout=0.125),
-                self._connection(write=True, timeout=0.025) as connection,
-            ):
-                settings = self._settings(connection)
-                if not settings["enabled"]:
-                    return None
-                cipher, key = self._cipher()
-                events = self._decoded(connection, cipher)
-                now = time.time()
-                if not _number(now):
+            try:
+                if (
+                    type(operation) is not str
+                    or operation not in OPERATIONS
+                    or type(outcome) is not str
+                    or outcome not in OUTCOMES
+                    or not _number(duration_ms)
+                    or logical_id is not None and type(logical_id) is not str
+                ):
                     raise ValueError(_SAFE_ERROR)
+                args = (
+                    operation,
+                    outcome,
+                    float(duration_ms),
+                    None if logical_id is None else logical_id.encode(),
+                )
+            except (ValueError, OverflowError):
+                # Keep malformed input out of shared transactions. Respect opt-out
+                # even for unencodable IDs and out-of-range durations.
+                self.note_gap()
+                return None
+            job = _Write("record", args)
+            queue = _queue(self.home)
+            with queue.turn(job) as group:
+                if group is not None:
+                    self._append(queue, group)
+            return job.result
+        except Exception:
+            self._failure()
+            return None
+
+    def _append(self, queue, group):
+        first = group[0]
+        # Keep the disabled path metadata-only. Recheck after acquiring the
+        # cross-process lock because another process can change settings.
+        with self._connection(timeout=min(0.025, first.remaining())) as connection:
+            if not self._settings(connection)["enabled"]:
+                return
+        with (
+            self._lock(timeout=min(0.125, first.remaining())),
+            self._connection(write=True, timeout=min(0.025, first.remaining())) as connection,
+        ):
+            settings = self._settings(connection)
+            if not settings["enabled"]:
+                return
+            cipher, key = self._cipher()
+            events = self._decoded(connection, cipher)
+            queue.claim(group, settings["max_events"])
+            now = time.time()
+            if not _number(now):
+                raise ValueError(_SAFE_ERROR)
+            self._prune(connection, settings, events, now, reserve=len(group))
+            for entry in group:
+                operation, outcome, duration_ms, logical_id = entry.args
                 correlation = (
                     None
                     if logical_id is None
                     else hmac.new(
                         base64.urlsafe_b64decode(key),
-                        b"colony-usage-logical-id-v1\x00" + logical_id.encode(),
+                        b"colony-usage-logical-id-v1\x00" + logical_id,
                         hashlib.sha256,
                     ).hexdigest()
                 )
                 event = {
                     "event_id": uuid.uuid4().hex,
-                    "timestamp": now,
+                    "timestamp": time.time(),
                     "operation": operation,
                     "outcome": outcome,
-                    "duration_ms": float(duration_ms),
+                    "duration_ms": duration_ms,
                     "logical_id": correlation,
                     "assessment": None,
                 }
-                self._prune(connection, settings, events, now, reserve=1)
+                if not _number(event["timestamp"]):
+                    raise ValueError(_SAFE_ERROR)
                 connection.execute(
                     "INSERT INTO events(payload) VALUES (?)", (self._encode(cipher, event),)
                 )
-            return event["event_id"]
-        except Exception:
-            self._failure()
-            return None
+                entry.result = event["event_id"]
 
     def review(self, event_id, verdict):
         if not _hex(event_id, 32) or not isinstance(verdict, str) or verdict not in VERDICTS:
             raise ValueError("Invalid usage review.")
         try:
-            with self._lock(), self._connection(write=True) as connection:
-                settings = self._settings(connection)
-                cipher, _ = self._cipher()
-                events = self._decoded(connection, cipher)
-                cutoff = time.time() - settings["retention_days"] * 86400
-                for sequence, event in events:
-                    if (
-                        event["event_id"] == event_id
-                        and event["timestamp"] >= cutoff
-                        and _eligible(event)
-                    ):
-                        event["assessment"] = verdict
-                        connection.execute(
-                            "UPDATE events SET payload=? WHERE sequence=?",
-                            (self._encode(cipher, event), sequence),
-                        )
-                        return event
-            raise ValueError(_SAFE_ERROR)
+            job = _Write("review", (event_id, verdict))
+            queue = _queue(self.home)
+            with queue.turn(job) as group:
+                if group is not None:
+                    self._review(queue, group)
+            if job.result is None:
+                raise ValueError(_SAFE_ERROR)
+            return job.result
         except Exception:
             raise ValueError(
                 "Usage review requires an existing retained lookup answer or evidence event."
             ) from None
+
+    def _review(self, queue, group):
+        with self._lock(timeout=group[0].remaining()), self._connection(write=True) as connection:
+            settings = self._settings(connection)
+            cipher, _ = self._cipher()
+            events = self._decoded(connection, cipher)
+            cutoff = time.time() - settings["retention_days"] * 86400
+            eligible = {
+                event["event_id"]: (sequence, event)
+                for sequence, event in events
+                if event["timestamp"] >= cutoff and _eligible(event)
+            }
+            queue.claim(group, _BATCH_SIZE)
+            for entry in group:
+                event_id, verdict = entry.args
+                if event_id not in eligible:
+                    continue
+                sequence, original = eligible[event_id]
+                event = {**original, "assessment": verdict}
+                connection.execute(
+                    "UPDATE events SET payload=? WHERE sequence=?",
+                    (self._encode(cipher, event), sequence),
+                )
+                entry.result = event
