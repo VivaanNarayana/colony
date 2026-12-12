@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from . import cited_answer
+
 _FORWARDED = {
     "TEMP", "TMP", "HOME", "USERPROFILE", "XDG_CACHE_HOME", "HF_HOME",
     "FASTEMBED_CACHE_PATH", "COLONY_MODEL_CACHE", "PYTHONPYCACHEPREFIX",
@@ -56,27 +58,44 @@ def _prompt(root, invocation, protocol, task, arm):
         text = raw.decode("utf-8")
     except (OSError, UnicodeError):
         raise ValueError("Native receipt retained prompt is missing or invalid") from None
-    record = invocation.get('initial_caller_trace')
+    record = initial_trace.invocation_record(invocation)
+    active = invocation.get('terminal_writer', False)
+    if 'terminal_writer' in invocation:
+        _require(active is True and protocol['target'].get('terminal_writer') in ('tool', 'inline')
+                 and arm != 'no_colony' and task['phase'] == 'learn' and initial_trace.enabled(protocol, task, arm)
+                 and (record is None) == (protocol['target']['terminal_writer'] == 'tool'),
+                 "unexpected terminal writer route")
+    pages = cited_answer.batch(protocol["target"], record) if active else None
+    initial_trace.verify_reader_route(record, protocol, task, arm, invocation['id'])
+    if not active and arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
+        _require(record is None, "handoff writer received a preloaded trace")
+    verified = initial_trace.verified_reader(record)
+    _require(not verified or protocol['target'].get('compact_initial_lookup'), "Unexpected complete lookup")
     if record is not None:
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
-        suffix = initial_trace.suffix(record)
+    if record is not None or active:
+        suffix = initial_trace.suffix(record, terminal=active, legacy=protocol['target'].get('legacy_terminal_prompt'))
         _require(text.endswith(suffix), "initial caller trace delivery changed")
-        text = text[:-len(suffix)]
+        if suffix:
+            text = text[:-len(suffix)]
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
+    options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
+                   reader=record if initial_trace.reader_record(record) else None)
     if arm == "no_colony" or guidance_hash == empty_hash:
         _require(guidance_hash == empty_hash, "unexpected or missing captured guidance")
         guidance = ""
     else:
         # Isolate the captured guidance before the task text. Rebuild the rest
         # from the frozen recipe, never live AGENTS files.
-        prefix, suffix = build_prompt(protocol, task, "\0").split("\0", 1)
+        prefix, suffix = build_prompt(protocol, task, "\0", **options).split("\0", 1)
         _require(text.startswith(prefix) and text.endswith(suffix),
                  "frozen prompt body changed")
         guidance = text[len(prefix):len(text) - len(suffix)]
         _require(bool(guidance) and hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
                  "captured guidance hash changed")
-    _require(text == build_prompt(protocol, task, guidance), "frozen prompt body changed")
+    _require(text == build_prompt(protocol, task, guidance, **options), "frozen prompt body changed")
+    return len(raw)
 
 
 def validate_native_receipts(root, run, manifest, rows):
@@ -134,9 +153,32 @@ def validate_native_receipts(root, run, manifest, rows):
             team = {"homes": {r: str(cohort_root(launch, row["arm"]) / "private" / row["workload"] / "team" / ("agent-" + r))
                               for r in ("a", "b")}}
             env = {"CODEX_HOME": str(launch / "private/client"), **dict.fromkeys(names, "")}
+            selected = arm_protocol(manifest, row["arm"])
+            pages = (cited_answer.batch(selected["target"], invocation.get("initial_caller_trace"))
+                     if invocation.get("terminal_writer") else None)
             expected_args = _client_args(manifest, repo, team, task, launch, row["arm"], env,
-                                         snapshot["files"], client_workspace=workspace)
+                                         snapshot["files"], client_workspace=workspace,
+                                         terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
-            _prompt(root, invocation, arm_protocol(manifest, row["arm"]), task, row["arm"])
+            row["first_prompt_bytes"] = _prompt(root, invocation, selected, task, row["arm"])
+            if 'initial_reader_trace' in invocation:
+                from .reader_trace import verify_sources
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                verify_sources(invocation['initial_reader_trace'], source_root, snapshot['files'],
+                               task['question'], selected['research']['max_calls'])
+            record = invocation.get('initial_lookup')
+            if record and 'verified_suffix' in record:
+                from .evidence import verify_current_reads
+                from .initial_trace import events
+                from .task_evidence import lookup_value
+                event, = events(record, attest_sources=True)
+                value = json.loads(event['item']['result']['content'][0]['text'])
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                reads = lookup_value(value)['current_repository_reads']
+                spans = verify_current_reads(reads, source_root, snapshot['files'])
+                _require(len(spans) == len(reads) and all(
+                    span['end'] == len((source_root / span['path']).read_bytes().decode('utf8').splitlines())
+                    for span in spans), 'Complete lookup differs from frozen source')
+
         except (OSError, KeyError, TypeError, StopIteration):
             raise ValueError("Native receipt is incomplete or malformed") from None

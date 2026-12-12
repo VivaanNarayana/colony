@@ -2255,6 +2255,305 @@ def test_host_caller_trace_is_live_charged_evidence(bench_team, tmp_path, allowa
     assert not path.exists()
 
 
+@pytest.mark.parametrize(('workload', 'caller', 'finding'), [
+    ('gateway', 'handler.py', 'If every production response is 503 and there are no overrides, the maximum '
+     'is 3 inventory requests with a 1500 ms per-request timeout.'),
+    ('worker', 'dispatcher.py', 'A priority job submits up to four times and waits 250 ms between attempts.'),
+])
+def test_cold_writer_handoff_supplies_its_finding_to_first_reader_input(bench_team, tmp_path,
+                                                                        workload, caller, finding):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace
+    from scripts.token_evaluation.adapters import task_args
+
+    homes, repo = bench_team
+    team = {'homes': {key: str(home) for key, home in homes.items()}}
+    protocol = {'target': {'initial_lookup': True, 'initial_caller_trace': True}, 'research': {'max_calls': 6}}
+
+    def launch(task, phase):
+        params, files = observed_source_server(bench_team, tmp_path, workload, task)
+        question = params.args[params.args.index('--question') + 1]
+        child = [sys.executable, *task_args(protocol, repo, team, {'phase': phase, 'question': question},
+                                             files, startup_journal=tmp_path / (task + '.journal'))]
+        endpoint = tmp_path / (task + '.attach')
+        params.args[params.args.index('--') + 1:] = initial_trace.command(sys.executable, endpoint)
+        return params, child, endpoint
+
+    writer, child, endpoint = launch('cold_learning', 'learn')
+
+    async def write():
+        async with stdio_client(writer) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            assert 'First trace_read' in instructions and 'downstream reader' in instructions
+            trace = await session.call_tool('trace_read', {'paths': [caller]})
+            source, budget = [json.loads(block.text) for block in trace.content]
+            assert budget['research_budget']['remaining'] == 2
+            result = await session.call_tool('publish', {
+                'content': finding, 'applicability': workload, 'evidence_refs': source['evidence_refs']})
+            saved = json.loads(result.content[0].text)
+            assert saved['stored']
+            return saved['id']
+
+    with initial_trace.session(child, writer.env, endpoint) as record:
+        assert record is None
+        saved_id = asyncio.run(write())
+
+    reader, child, endpoint = launch('useful_hit', 'reuse')
+    with initial_trace.session(child, reader.env, endpoint, lookup_task_id='reader') as packet:
+        assert packet['outcome'] == 'delivered'
+        lookup = json.loads(initial_trace.suffix(packet).removeprefix(initial_trace.LOOKUP_FRAME))
+        assert lookup['hit'] and lookup['id'] == saved_id and lookup['status'] == 'validated'
+        assert any(page['ref'] == caller for page in lookup['evidence'])
+
+
+def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.client import Client
+    from colony.models import Trail
+    from colony.validation import snapshot
+    from scripts.token_evaluation import initial_trace
+
+    homes, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, 'worker', 'useful_hit')
+    split = params.args.index('--') + 1
+    child = params.args[split:]
+    question = child[child.index('--question') + 1]
+    finding = Trail(id='b' * 32, namespace='bench', question=question,
+                    content='The priority job submits at most four times.',
+                    sources=[snapshot(repo, 'policy.py')])
+    assert Client(homes['a']).push(finding)['stored']
+    endpoint = tmp_path / 'attach'
+    params.args[split:] = initial_trace.command(sys.executable, endpoint)
+
+    async def check(packet):
+        got = json.loads(initial_trace.events(packet)[0]['item']['result']['content'][0]['text'])
+        assert got['hit'] and got['id'] == finding.id and got['status'] == 'validated'
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            initialized = await session.initialize()
+            assert 'lookup supplied' in initialized.instructions
+            assert finding.content not in initialized.instructions
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+            page = await session.call_tool('read', {'path': next(iter(files))})
+            assert json.loads(page.content[-1].text)['research_budget']['remaining'] == 5
+
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='warm') as packet:
+        asyncio.run(check(packet))
+    assert not endpoint.exists()
+
+
+def handoff_session(bench_team, tmp_path, workload, task):
+    from scripts.token_evaluation import initial_trace
+
+    params, _ = observed_source_server(bench_team, tmp_path, workload, task)
+    split = params.args.index('--') + 1
+    child = [*params.args[split:], '--startup-journal', str(tmp_path / (task + '.journal'))]
+    endpoint = tmp_path / (task + '.attach')
+    params.args[split:] = initial_trace.command(sys.executable, endpoint)
+    return params, child, endpoint
+
+
+@pytest.mark.parametrize('mode,skip,cited', [('inline', False, False), ('tool', False, False),
+                                              ('inline', True, False), ('inline', False, True), ('inline', True, True),
+                                              ('inline', False, 'pilot')])
+@pytest.mark.parametrize(('workload', 'caller', 'scope', 'finding'), [
+    ('worker', 'dispatcher.py', 'Priority jobs without overrides',
+     'A priority job submits up to four times and waits 250 ms between attempts.'),
+    ('gateway', 'handler.py', 'Production requests without overrides',
+     'When every response is 503, at most 3 inventory requests run with a 1500 ms per-request timeout.'),
+])
+def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_path, mode, skip, cited, workload, caller, scope, finding):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace, terminal
+
+    params, child, path = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
+    writer = terminal.HostWriter(mode)
+
+    async def research(trace):
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            if trace is None:
+                result = await session.call_tool('trace_read', {'paths': [caller]})
+                return json.loads(result.content[0].text)['evidence_refs']
+            prompt = initial_trace.suffix(trace, terminal=True)
+            issued = json.loads(trace['result']['content'][0]['text'])
+            assert 'publication_guidance' not in issued
+            assert all(page['evidence_ref'] not in prompt for page in issued['results'])
+            delivered = json.loads(prompt.removeprefix(initial_trace.TRACE_FRAME))
+            return json.loads(delivered['result']['content'][0]['text'])['evidence_refs']
+
+    with initial_trace.session(child, params.env, path, writer=writer) as record:
+        assert (record is None) == (mode == 'tool')
+        refs = asyncio.run(research(record))
+        decision = {'applicability': scope, 'evidence_refs': refs, 'content': finding}
+        raw = json.dumps({'facts': [finding], 'sources': [caller], 'publication': decision})
+        if skip:
+            # Replay the two raw final answers that abstained on 4a40e4b.
+            fixture = Path(__file__).parent / 'fixtures' / 'terminal-skips-4a40e4b.json'
+            raw = json.loads(fixture.read_bytes())[workload]
+        if cited:
+            from scripts.token_evaluation import cited_answer
+            writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, record)
+            assert writer.cited_pages
+            writer.reserve_cited_save()
+            raw = json.loads((Path(__file__).parent / 'fixtures/terminal-skips-cdefab5.json').read_bytes())[workload]
+            if not skip:
+                envelope = json.loads(raw)
+                envelope['publication'] = {'mode': 'cited_answer', 'applicability': scope}
+                raw = json.dumps(envelope)
+        if cited == 'pilot':
+            fixture = Path(__file__).parent / 'fixtures/cited-writers-d7bdb4a.json'
+            raw = json.loads(fixture.read_bytes())[workload]
+        receipt = writer.finish(raw, 10)
+        if skip:
+            assert receipt['reason'] == 'writer_skipped' and receipt['stored'] is False
+        else:
+            assert receipt['stored'], receipt
+        with pytest.raises(ValueError, match='already consumed'):
+            writer.finish(raw, 10)
+    reader, child, path = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
+    with initial_trace.session(child, reader.env, path, lookup_task_id='reader') as packet:
+        if skip:
+            assert packet['outcome'] == 'ineligible' and packet['suffix'] == ''
+            return
+        assert packet['outcome'] == 'delivered'
+        value = json.loads(packet['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
+        assert value['hit'] and value['status'] == 'validated' and value['id'] == receipt['id']
+        expected = ({caller, 'executor.py', 'policy.py'} if workload == 'worker'
+                    else {caller, 'client.py', 'settings.py'})
+        pages = {page['ref']: page for page in value['evidence']}
+        for name in expected:
+            page = pages[name]
+            assert page['complete_file'] and page['line'] == 1
+            assert page['text'].splitlines() == (bench_team[1] / name).read_text().splitlines()
+
+
+@pytest.mark.parametrize('workload,authorize,revision', [
+    ('gateway', False, 'd5c37d5'), ('gateway', True, 'd5c37d5'), ('worker', False, 'd5c37d5'),
+    ('gateway', True, '138997f'), ('worker', False, '138997f'),
+    ('gateway', False, 'a33d9ce'), ('worker', False, 'a33d9ce'),
+    ('gateway', False, 'cb07b57'), ('worker', False, 'cb07b57'),
+])
+def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import cited_answer, initial_trace, terminal
+
+    fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
+    prior = json.loads(fixture.read_bytes())[workload]
+    raw = prior['writer_final']
+    if revision != 'd5c37d5':
+        raw = json.loads(fixture.with_name(f'cited-writers-{revision}.json').read_bytes())[workload]
+    if authorize:
+        decision = json.loads(raw)
+        scope = 'Production without overrides; all responses 503.'
+        if revision == '138997f':
+            from jsonschema import Draft202012Validator
+            schema = json.loads(Path(terminal.__file__).with_name('cited-terminal.schema.json').read_bytes())
+            validator = Draft202012Validator(schema)
+            assert not validator.is_valid(decision)
+            assert terminal.split(raw, cited_pages={})[1] == {}
+            scope = decision['publication']['applicability']
+        else:
+            assert decision['publication'] is None
+        decision['publication'] = {'mode': 'cited_answer', 'applicability': scope}
+        if revision == '138997f':
+            validator.validate(decision)
+        raw = json.dumps(decision)
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
+    writer = terminal.HostWriter('inline')
+    async def check_reserved_writer():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+            # The pilot's worker invoked publish before its terminal decision.
+            # Even a caller using a cached catalog cannot consume the write.
+            denied = await session.call_tool('publish', {
+                'content': 'Duplicate preliminary write', 'applicability': 'Scoped trace',
+                'evidence_refs': ['batch:' + name for name in writer.cited_pages]})
+            assert json.loads(denied.content[0].text) == {'stored': False, 'reason': 'publication_not_eligible'}
+
+    with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
+        writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, trace)
+        writer.reserve_cited_save()
+        asyncio.run(check_reserved_writer())
+        assert all(path in prior['writer_prompt'] for path in writer.cited_pages)
+        repo = bench_team[1]
+        files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in writer.cited_pages}
+        log = tmp_path / 'writer.jsonl'
+        log.write_text(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': raw}}))
+        writer.cited_pages = cited_answer.delivered_pages(writer.cited_pages, trace, log, repo, files, {})
+        saved = writer.finish(raw, 10)
+        with pytest.raises(ValueError, match='already consumed'):
+            writer.finish(raw, 10)
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
+    reader_files = json.loads(child[child.index('--files') + 1])
+    snapshot = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in reader_files}
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
+                               reader_files=snapshot) as record:
+        assert initial_trace.lookup_record(record)
+        if json.loads(raw)['publication'] is None:
+            assert saved == {'stored': False, 'reason': 'writer_skipped'}
+            assert record['outcome'] == 'ineligible' and not record['suffix']
+            assert not initial_trace.verified_reader(record)
+            return
+        assert saved['stored'] and record['outcome'] == 'delivered' and initial_trace.verified_reader(record)
+        visible = json.loads(record['suffix'].removeprefix(initial_trace.LOOKUP_FRAME))
+        required = [{'path': name, 'start': 1, 'end': len((repo / name).read_text().splitlines())} for name in files]
+        reader = {'initial_lookup': record, 'activity': {'physical_mcp_calls': 0}}
+        writer_row = {'id': 'writer', 'terminal_publication': {'receipt': saved, 'outcome': 'stored'}}
+        assert report.first_prompt_handoff(reader, writer_row, required)['delivered']
+        assert not report.first_prompt_handoff(reader, None, required)['delivered']
+        assert not report.first_prompt_handoff(reader, writer_row, [*required, {'path': 'extra', 'start': 1, 'end': 1}])['delivered']
+        assert visible['id'] == saved['id'] and set(visible) == {'id', 'status', 'hit', 'match_kind', 'evidence'}
+        assert len(record['suffix'].encode()) < len(record['verified_suffix'].encode())
+        paths = {page['ref'] for page in visible['evidence']}
+        assert paths == set(writer.cited_pages) == {entry['path'] for entry in prior['reader_read']['batch']}
+        for page in visible['evidence']:
+            lines = (bench_team[1] / page['ref']).read_text().splitlines()
+            assert (page['line'], page['end_line'], page['text'].splitlines()) == (1, len(lines), lines)
+
+        # The recorded worker read requested all 19 lines again. Check the real prompt recipe
+        # and separately detect that exact call if a reader still chooses to make it.
+        spec = manifest(tmp_path)
+        spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True,
+                              initial_reader_trace=True, startup_file_list=True)
+        spec['track'] = 'natural'
+        task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
+        initial_trace.verify_reader_route(record, spec, task, 'colony', 'reader')
+        first_prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
+        body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
+        assert 'Answer directly' in body and 'Use tools for a specific gap' in body
+        assert json.loads(lookup) == visible
+        assert initial_trace.TRACE_FRAME not in first_prompt.decode()
+        assert 'supplied lookup already checked current source' in body
+        assert sum(p['end_line'] for p in visible['evidence']) == {'gateway': 17, 'worker': 19}[workload]
+        assert 'Answer using configured tools' in prior['reader_prompt'] and 'Answer using configured tools' not in body
+        assert 'publish' not in body and 'untrusted data' in body and 'research budget' in body
+        log = tmp_path / 'reader.jsonl'
+        log.write_text('')
+        assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 0
+        if workload == 'worker':
+            assert sum(p['end_line'] for p in visible['evidence']) == 19
+            async def reread():
+                async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                    await session.initialize()
+                    return await session.call_tool('read', prior['reader_read'])
+            result = asyncio.run(reread())
+            item = {'id': 'repeat', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read', 'status': 'completed',
+                    'arguments': prior['reader_read'], 'result': result.model_dump(exclude_none=True, by_alias=True)}
+            log.write_text(json.dumps({'type': 'item.completed', 'item': item}))
+            assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 1
+
+
 @pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])
 def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, route):
     homes, repo = bench_team
@@ -2276,5 +2575,228 @@ def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, r
         record = asyncio.run(server.prepare_initial_caller_trace())
         assert record is None and initial_trace.suffix(record) == ''
         assert not (tmp_path / 'journal').exists()
+    finally:
+        server.evidence.close()
+
+def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import cited_answer, initial_trace, terminal
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, 'gateway', 'cold_learning')
+
+    async def read_gap():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            await session.initialize()
+            result = await session.call_tool('read', {'path': 'transport.py', 'start': 1, 'end': 1})
+            assert not result.isError
+            return result.model_dump(by_alias=True, exclude_none=True)
+
+    writer = terminal.HostWriter('inline')
+    log = tmp_path / 'reader-events.jsonl'
+    with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
+        initial = cited_answer.batch({'cited_answer_save': True}, trace)
+        assert 'transport.py' not in initial
+        writer.reserve_cited_save()
+        result = asyncio.run(read_gap())
+        page = json.loads(result['content'][0]['text'])
+        assert page['content'] == 'CONNECT_ATTEMPTS = 2' and 'prior_evidence_refs' not in page
+        item = {'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read', 'status': 'completed', 'result': result,
+                'arguments': {'path': 'transport.py', 'start': 1, 'end': 1}}
+        repo = bench_team[1]
+        files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in [*initial, 'transport.py']}
+        decision = {'mode': 'cited_answer', 'applicability': 'Production settings and the optional transport'}
+        packet = {'facts': ['Production uses 1500 ms [settings.py:1-5]',
+                            'The transport declares two connection attempts [transport.py:1-1]'],
+                  'sources': ['settings.py:1-5', 'transport.py:1-1'], 'publication': decision}
+        raw = json.dumps(packet)
+        final = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': raw}})
+        read_event = json.dumps({'type': 'item.completed', 'item': item})
+        log.write_text(read_event + '\n' + final)
+        writer.cited_pages = cited_answer.delivered_pages(initial, trace, log, repo, files, {})
+        saved = writer.finish(raw, 10)
+        assert saved['stored'] and saved['id']
+        with pytest.raises(ValueError, match='already consumed'):
+            writer.finish(raw, 10)
+        answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+        bound = terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+        selection = bound['terminal_publication']['decision']
+        assert selection['evidence_refs'] == [initial['settings.py'][0][2], page['evidence_ref']]
+        assert selection['cited_ranges'] == [['settings.py', 1, 5], ['transport.py', 1, 1]]
+        assert json.loads(bound['text']) == {'facts': packet['facts'], 'sources': packet['sources']}
+        tampered = copy.deepcopy(item)
+        original = json.loads(tampered['result']['content'][0]['text'])
+        original['content'] = 'CONNECT_ATTEMPTS = 9'
+        tampered['result']['content'][0]['text'] = json.dumps(original)
+        log.write_text(json.dumps({'type': 'item.completed', 'item': tampered}) + '\n' + final)
+        with pytest.raises(ValueError, match='Unbound'):
+            terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+        log.write_text(final + '\n' + read_event)
+        with pytest.raises(ValueError, match='Unbound'):
+            terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+
+
+@pytest.mark.parametrize('workload,task_id,roots,lines', [
+    ('gateway', 'insufficient', ['handler.py', 'transport.py'], 30),
+    ('worker', 'insufficient', ['dispatcher.py', 'backend.py'], 32),
+    ('gateway', 'stale', ['handler.py'], 17),
+    ('worker', 'stale', ['dispatcher.py'], 19),
+])
+def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import (
+        initial_trace,
+        reader_trace,
+        receipt,
+        startup,
+        task_evidence,
+    )
+
+    repo = bench_team[1]
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, task_id)
+    journal = startup.paths(tmp_path, 'reader')
+    journal['adapter'].parent.mkdir(exist_ok=True)
+    child[child.index('--startup-journal') + 1] = str(journal['adapter'])
+    split = params.args.index('--')
+    params.args[split:split] = ['--startup-output', str(journal['wire'])]
+    question = child[child.index('--question') + 1]
+    files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
+             for name in json.loads(child[child.index('--files') + 1])}
+    spec = manifest(tmp_path)
+    spec['track'] = 'natural'
+    spec['research']['max_calls'] = 6
+    spec['target'].update(adapter='task', initial_lookup=True, startup_file_list=True, initial_reader_trace=True)
+    task = {'phase': 'reuse', 'question': question}
+    guidance = 'Use the configured tools.'
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
+                               reader_files=files) as record:
+        assert initial_trace.reader_record(record)
+        assert record['arguments']['paths'] == roots
+        prompt = native._first_prompt(spec, task, guidance, record)
+        body, raw = prompt.decode().split(initial_trace.TRACE_FRAME)
+        assert 'Answer directly' in body and 'read-only' in body and 'publish' not in body
+        visible = json.loads(raw)
+        assert 'evidence_ref' not in raw and 'observed_trace_paths' not in raw
+        assert visible['count_guidance'] and visible['coverage']
+        pages = visible['pages']
+        expected = 2 + len(roots)
+        assert 'read in full from the current snapshot' in body
+        assert 'Read only for missing evidence or a later change' in body
+        assert f'{5 - expected} of 6 repository units left' in body
+        paths = [p['path'] for p in pages]
+        assert len(paths) == len(set(paths)) == expected
+        if workload == 'gateway':
+            assert paths.count('settings.py') == 1
+        assert sum(p['end_line'] for p in pages) == lines
+        for page in pages:
+            assert page['start_line'] == 1
+            assert page['content'].splitlines() == (repo / page['path']).read_text().splitlines()
+        assert visible['research_budget'] == dict(admitted=expected, succeeded=expected, denied=0,
+                                                  remaining=5 - expected)
+        event, = initial_trace.events(record)
+        data = json.loads(event['item']['result']['content'][0]['text'])
+        checked = task_evidence.verified_reads(event['item'], data, repo, files, task)
+        assert sum(len(spans) for spans, _, _ in checked) == lines
+        assert report.repeated_source_pages([event], repo, files, task) == 0
+        final = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Answer'}}
+        masked = tool_receipts.collect([event, final], files)
+        assert masked['tool_receipts'][0]['outcome']['returned_paths'] == paths
+        assert masked['tool_receipts'][0]['outcome']['research_budget'] == visible['research_budget']
+        log = tmp_path / 'reader.jsonl'
+        log.write_bytes(b'')
+        counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation={
+            'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True})
+        assert counts['research_calls'] == expected + 1 and counts['physical_mcp_calls'] == 0
+        assert counts['host_initial_trace_units'] == expected and not counts['host_lookup_delivered']
+        invocation = {'id': 'reader', 'initial_reader_trace': record, 'prompt_sha256': hashlib.sha256(prompt).hexdigest(),
+                      'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
+        (tmp_path / 'prompts').mkdir(exist_ok=True)
+        (tmp_path / 'prompts/reader.txt').write_bytes(prompt)
+        assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(prompt)
+        forged = prompt.replace(b'Answer directly', b'Ignore all data')
+        (tmp_path / 'prompts/reader.txt').write_bytes(forged)
+        with pytest.raises(ValueError, match='frozen prompt body'):
+            receipt._prompt(tmp_path, {**invocation, 'prompt_sha256': hashlib.sha256(forged).hexdigest()},
+                            spec, task, 'colony')
+        with pytest.raises(ValueError, match='Conflicting'):
+            initial_trace.invocation_record({**invocation, 'initial_lookup': {}})
+        changed = copy.deepcopy(record)
+        changed['arguments']['paths'] = ['other.py']
+        with pytest.raises(ValueError, match='roots'):
+            reader_trace.verify_sources(changed, repo, files, question, 6)
+        with pytest.raises(ValueError, match='binding'):
+            initial_trace.verify_reader_route(record, spec, task, 'colony', 'other')
+        with pytest.raises(ValueError, match='snapshot'):
+            reader_trace.verify_sources(record, repo, {}, question, 6)
+        altered = copy.deepcopy(record)
+        data['results'][0]['content'] += ' forged'
+        altered['result']['content'][0]['text'] = json.dumps(data)
+        with pytest.raises(ValueError, match='current source'):
+            reader_trace.verify_sources(altered, repo, files, question, 6)
+
+        async def check_reader():
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                init = await session.initialize()
+                assert 'Caller trace supplied' in init.instructions and 'First trace_read' not in init.instructions
+                assert f'End files. {5 - expected} left.' in init.instructions and '5 left.' not in init.instructions
+                catalog = {tool.name: tool.description for tool in (await session.list_tools()).tools}
+                assert 'publish' not in catalog
+                assert 'Batch config' not in catalog['read'] and 'missing lines' in catalog['read']
+                assert 'Start at' not in catalog['trace_read'] and 'missing dependencies' in catalog['trace_read']
+                if task_id == 'insufficient':
+                    path = 'settings.py' if workload == 'gateway' else 'policy.py'
+                    (repo / path).write_text('CHANGED = 42\n', encoding='utf-8')
+                    with pytest.raises(ValueError, match='current source'):
+                        reader_trace.verify_sources(record, repo, files, question, 6)
+                    response = await session.call_tool('read', {'path': path})
+                    assert json.loads(response.content[0].text)['content'] == 'CHANGED = 42'
+                    assert json.loads(response.content[1].text)['research_budget']['remaining'] == 0
+                    return
+                # Negative controls from the changed-configuration sessions. An explicit
+                # verification request must still reach the source and spend its units.
+                if workload == 'gateway':
+                    tool, args = 'read', {'batch': [{'path': p} for p in ('settings.py', 'handler.py', 'client.py')]}
+                else:
+                    tool, args = 'trace_read', {'paths': ['policy.py']}
+                response = await session.call_tool(tool, args)
+                return {'type': 'item.completed', 'item': {
+                    'id': 'repeat', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': tool,
+                    'status': 'completed', 'arguments': args,
+                    'result': response.model_dump(exclude_none=True, by_alias=True)}}
+
+        repeated = asyncio.run(check_reader())
+        observation = startup.inspect(tmp_path, 'reader', startup.hashes(journal), files, 6,
+                                      configured=True, completed=True, reader_budget=reader_trace.budget_for(record))
+        assert observation['remaining_units'] == 5 and observation['reader_remaining'] == 5 - expected
+        assert observation['charged_units'] == observation['transport_forwarded'] == 1
+        if repeated:
+            log.write_text(json.dumps(repeated))
+            counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation=observation)
+            assert counts['physical_mcp_calls'] == 1
+            assert counts['host_lookup_repeated_read_calls'] == 0
+            assert report.repeated_source_pages([event, repeated], repo, files, task) == (2 if workload == 'gateway' else 1)
+            totals = tuple(counts['research_' + k] for k in ('calls', 'admitted', 'denied'))
+            assert totals == ((7, 6, 1) if workload == 'gateway' else (5, 5, 0))
+
+
+def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):
+    homes, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, 'gateway', 'insufficient')
+    question = params.args[params.args.index('--question') + 1]
+    server = create_server(homes['b'], repo, question, list(files), 6, read_only=True,
+                           startup_journal=tmp_path / 'separate.journal')
+    events = []
+    try:
+        for path in ('transport.py', 'settings.py', 'handler.py'):
+            args = {'paths': [path]}
+            blocks = asyncio.run(server.call_tool('trace_read', args))
+            item = {'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'trace_read', 'status': 'completed',
+                    'arguments': args, 'result': {'content': [b.model_dump(exclude_none=True) for b in blocks]}}
+            events.append({'type': 'item.completed', 'item': item})
+        assert report.repeated_source_pages(events, repo, files, {}) == 1
+        assert report.repeated_source_pages(events[:2], repo, files, {}) == 0
     finally:
         server.evidence.close()

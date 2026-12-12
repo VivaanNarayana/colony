@@ -10,6 +10,30 @@ from .publication_diagnostics import observer_path
 
 
 async def check(team, protocol, repo, env):
+    if protocol['target'].get('terminal_writer'):
+        import subprocess
+        subprocess.run([protocol['target']['python'], '-I', '-c',
+                        'import inspect; from colony.task_mcp import TaskMCP; '
+                        'inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, terminal=True); '
+                        'assert callable(TaskMCP.finish_terminal_writer)' + (
+                            '; inspect.signature(TaskMCP.finish_terminal_writer).bind(None, {}, after_read=True); '
+                            'assert callable(TaskMCP.reserve_terminal_publication); '
+                            'from colony.evidence_refs import EvidenceSession; assert callable(EvidenceSession.verify_cited_refs)'
+                            if protocol['target'].get('cited_answer_save') else '')],
+                       env=env, check=True, timeout=15, capture_output=True)
+    if protocol['target'].get('initial_lookup'):
+        import subprocess
+        probe = 'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'
+        if protocol['target'].get('initial_reader_trace'):
+            probe += ('; assert callable(TaskMCP.prepare_initial_reader_trace)'
+                      '; from colony.task_startup import StartupFiles; assert callable(StartupFiles.reader_instructions)')
+        if protocol['target'].get('compact_initial_lookup'):
+            probe += '; import inspect; inspect.signature(TaskMCP.prepare_initial_lookup).bind(None, None, deliver_complete=None)'
+        if protocol['target'].get('initial_caller_trace'):
+            probe += '; import inspect; inspect.signature(TaskMCP.prepare_initial_caller_trace).bind(None, for_handoff=True)'
+        subprocess.run([protocol['target']['python'], '-I', '-c',
+                        probe],
+                       env=env, check=True, timeout=15, capture_output=True)
     if startup.enabled(protocol):
         with TemporaryDirectory(prefix='startup-preflight-', dir=Path(repo).parent) as directory:
             return await _check(team, protocol, repo, env, startup_root=Path(directory))

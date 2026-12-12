@@ -4,6 +4,7 @@ One process per task. No model invocation; no alternative product implementation
 """
 import argparse
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from colony.task_mcp import TaskMCP
 from colony.workflow import Workflow
 
 try:
+    from . import terminal
     from .read_contract import arguments as read_arguments
     from .read_contract import read_units
     from .research import Research, register_discovery_tools
@@ -38,10 +40,14 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     StartupJournal = module.StartupJournal
+    spec = importlib.util.spec_from_file_location('evaluation_terminal', Path(__file__).with_name('terminal.py'))
+    terminal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(terminal)
 
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
-                  direct_path=None, remember=False, context_budget=None, startup_journal=None):
+                  direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
+                  trace_answer_guidance=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -74,14 +80,23 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             except Exception as exc:
                 if research.calls == before and not trace_denied:
                     admit_read()  # Malformed calls also cost one attempt.
-                research.failure(research.calls - before, trace_denied, tool_error=isinstance(exc, ToolError))
+                research.failure(research.calls - before, trace_denied, tool_error=isinstance(exc, ToolError),
+                                 prior_refs=getattr(exc, "prior_evidence_refs", None))
             finally:
                 trace_paths = None
+
+        _reader_remaining = None
+
+        async def prepare_initial_reader_trace(self):
+            trace = await super().prepare_initial_reader_trace()
+            if trace is not None:
+                self._reader_remaining = research.max_calls - research.calls
+            return trace
 
         async def _initialization_instructions(self, fallback):
             instructions = await super()._initialization_instructions(fallback)
             if startup is not None:
-                startup.initialize(instructions)
+                startup.initialize(instructions, reader_remaining=self._reader_remaining)
             return instructions
 
         async def call_tool(self, name, arguments):
@@ -114,7 +129,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                 except Exception as exc:
                     # Preserve the installed target's static usage hint, never rejected argument text.
                     hint = getattr(self, 'read_error_hint', None) if name == 'read' else None
-                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError), hint=hint)
+                    research.failure(admitted, denied, tool_error=isinstance(exc, ToolError), hint=hint,
+                                     prior_refs=getattr(exc, "prior_evidence_refs", None))
                 finally:
                     research.external_charge.reset(token)
                 return research.annotate(result, admitted, denied)
@@ -130,6 +146,10 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         return research.max_calls - research.calls if research.reserve(1) == 1 else None
 
     options = {} if context_budget is None else {'context_budget': context_budget}
+    if trace_answer_guidance:
+        options['trace_answer_guidance'] = True
+    if initial_lookup:
+        options['read_path_allowed'] = read_path_allowed
     if startup is not None:
         options.update(startup_files=files, startup_file_unit_limit=max_calls,
                        startup_file_admission=admit_startup, startup_file_receipt=startup.charge,
@@ -166,6 +186,12 @@ def main():
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
     parser.add_argument('--prepare-initial-trace', action='store_true')
+    parser.add_argument('--terminal-writer', choices=('inline', 'tool'))
+    parser.add_argument('--trace-answer-guidance', action='store_true')
+    parser.add_argument('--writer-handoff', action='store_true')
+    parser.add_argument('--initial-reader-trace', action='store_true')
+    parser.add_argument('--compact-initial-lookup', action='store_true')
+    parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
     args = parser.parse_args()
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
@@ -175,12 +201,51 @@ def main():
     server = create_server(args.home, args.repo, args.question, args.files, args.max_calls,
                            direct_path=args.direct_path, remember=args.remember,
                            read_only=args.read_only, context_budget=budget,
-                           startup_journal=args.startup_journal)
+                           startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup),
+                           trace_answer_guidance=args.trace_answer_guidance)
     try:
-        if args.prepare_initial_trace:
+        if args.prepare_initial_lookup:
+            async def serve_lookup():
+                packet = {'kind': 'lookup', 'task_id': args.prepare_initial_lookup,
+                          'question_sha256': hashlib.sha256(args.question.encode()).hexdigest(), 'suffix': ''}
+
+                def deliver(text):
+                    packet['suffix'] = text
+                    return True
+
+                def deliver_complete(visible, full):
+                    packet['verified_suffix'] = full
+                    return deliver(visible)
+
+                options = {'deliver_complete': deliver_complete} if args.compact_initial_lookup else {}
+                packet['outcome'] = await server.prepare_initial_lookup(deliver, **options)
+                if args.initial_reader_trace and packet['outcome'] == 'ineligible':
+                    trace = await server.prepare_initial_reader_trace()
+                    if trace is not None:
+                        packet = {'kind': 'reader_trace', 'task_id': args.prepare_initial_lookup,
+                                  'question_sha256': packet['question_sha256'], **trace}
+                print(json.dumps(packet, separators=(',', ':')), flush=True)
+                await server.run_stdio_async()
+
+            asyncio.run(serve_lookup())
+        elif args.prepare_initial_trace:
             async def serve():
                 prepare = getattr(server, 'prepare_initial_caller_trace', None)
-                record = await prepare() if prepare else None
+                if args.terminal_writer:
+                    record = await server.prepare_initial_caller_trace(
+                        terminal=True, for_handoff=args.terminal_writer == 'tool')
+                    if server.terminal_writer_ready:
+                        with terminal.adapter_channel(server) as endpoint:
+                            print(json.dumps({'trace': record, 'channel': endpoint}), flush=True)
+                            await server.run_stdio_async()
+                        return
+                    print(json.dumps({'trace': record, 'channel': None}), flush=True)
+                    await server.run_stdio_async()
+                    return
+                if args.writer_handoff:
+                    record = await server.prepare_initial_caller_trace(for_handoff=True)
+                else:
+                    record = await prepare() if prepare else None
                 print(json.dumps(record, separators=(',', ':')), flush=True)
                 await server.run_stdio_async()
             asyncio.run(serve())

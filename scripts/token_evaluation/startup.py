@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 RECORD_SUFFIXES = {'adapter': '.startup.adapter.jsonl', 'wire': '.startup.wire.json'}
-STARTUP_RECEIPT = 'colony.startup-file-evaluation/1'
+STARTUP_RECEIPT = 'colony.startup-file-evaluation/2'
 # The older label remains in use on previously released targets.
 HINT_PREFIXES = ('Task paths: ', 'read(batch): ')
 
@@ -28,6 +28,11 @@ def sha256(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
+def _reader_instructions(scope, remaining):
+    # Independently reconstruct the complete, one-use prepared-reader wire message.
+    return f'Task paths: {scope} End files. {remaining} left. Caller trace supplied. Read only gaps or later changes.'
+
+
 class StartupJournal:
     def __init__(self, path, files):
         self.path = path
@@ -47,17 +52,23 @@ class StartupJournal:
         self.charged = True
         self.remaining = receipt['remaining_units']
 
-    def initialize(self, instructions):
+    def initialize(self, instructions, *, reader_remaining=None):
         if not self.initialized:
             hint_present = instructions.startswith(HINT_PREFIXES)
-            if hint_present:
+            extra = {}
+            if reader_remaining is not None:
+                if (not self.charged or type(reader_remaining) is not int or not 0 <= reader_remaining < self.remaining
+                        or instructions != _reader_instructions(self.scope, reader_remaining)):
+                    raise ValueError('Reader startup does not match the charged scope and remaining budget')
+                extra['reader_remaining'] = reader_remaining
+            elif hint_present:
                 if not self.charged:
                     raise ValueError('Startup instructions have no charge')
                 listing = f'{self.scope} End files. {self.remaining} left.'
                 if not instructions.startswith(tuple(prefix + listing for prefix in HINT_PREFIXES)):
                     raise ValueError('Startup instructions do not match the charged scope and budget')
             self._record({'event': 'initialize', 'instructions_sha256': sha256(instructions),
-                          'hint_present': hint_present})
+                          'hint_present': hint_present, **extra})
             self.initialized = True
 
 
@@ -106,7 +117,7 @@ def _is_hex(value, size):
     return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{%d}' % size, value) is not None
 
 
-def inspect(root, identity, expected_hashes, files, maximum, *, configured, completed):
+def inspect(root, identity, expected_hashes, files, maximum, *, configured, completed, reader_budget=None):
     raw = {kind: _read(path) for kind, path in paths(root, identity).items()}
     if not configured:
         _require(expected_hashes is None and not any(raw.values()), 'trace on a disabled arm')
@@ -124,9 +135,19 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
                  and type(receipt['remaining_units']) is int and receipt['remaining_units'] == maximum - 1,
                  'invalid or unmatched charge receipt')
     if values:
-        _require(len(values) == 1 and _record(values[0], 'initialize', identity,
-                 {'instructions_sha256', 'hint_present'}), 'duplicate or invalid initialization record')
+        fields = {'instructions_sha256', 'hint_present'}
+        if reader_budget is not None:
+            fields.add('reader_remaining')
+        _require(len(values) == 1 and _record(values[0], 'initialize', identity, fields),
+                 'duplicate or invalid initialization record')
         initialization = values[0]
+        if reader_budget is not None:
+            left = initialization['reader_remaining']
+            _require(receipt and initialization['hint_present'] and type(left) is int
+                     and 0 <= left < receipt['remaining_units']
+                     and left == reader_budget['remaining'] == receipt['remaining_units'] - reader_budget['admitted']
+                     and initialization['instructions_sha256'] == sha256(_reader_instructions(scope_json(files), left)),
+                     'prepared reader balance or instructions changed')
         _require(type(initialization['hint_present']) is bool
                  and (not initialization['hint_present'] or receipt is not None)
                  and _is_hex(initialization['instructions_sha256'], 64),
@@ -146,6 +167,7 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
         status = 'ineligible' if forwarded else 'initialization_unobserved'
     return {
         **(receipt or {}),
+        **({'reader_remaining': initialization['reader_remaining']} if delivered and reader_budget is not None else {}),
         'status': status,
         'charged_units': int(receipt is not None),
         'transport_forwarded': delivered,

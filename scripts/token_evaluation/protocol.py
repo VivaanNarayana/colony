@@ -6,10 +6,10 @@ import json
 import re
 from pathlib import Path
 
-from .output import validate_output
+from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/20"
+CONTRACT = "colony.token-evaluation/33"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -25,7 +25,7 @@ def arm_protocol(manifest, arm):
 
 def arm_order(manifest, workload_index, task_index):
     arms = evaluation_arms(manifest)
-    offset = workload_index + task_index
+    offset = workload_index + task_index + manifest.get("arm_order_offset", 0)
     if len(arms) == 2:
         return arms if offset % 2 == 0 else tuple(reversed(arms))
     offset %= len(arms)
@@ -61,7 +61,7 @@ def validate_contract(manifest):
 def collector_hashes():
     collector = Path(__file__).resolve().parent
     files = [*sorted(collector.glob("*.py")), collector.parent / "token_evaluation.py",
-             collector.parent / "native_host_trace.py", collector / "answer.schema.json"]
+             collector.parent / "native_host_trace.py", *sorted(collector.glob("*.schema.json"))]
     return {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
 
 
@@ -159,12 +159,43 @@ def validate_evidence_policy(oracle, files):
 
 def _validate_manifest(manifest):
     verify_active_collector(manifest)
+    offset = manifest.get("arm_order_offset", 0)
+    require(type(offset) is int and 0 <= offset < len(evaluation_arms(manifest)), "Invalid arm order offset")
     require(manifest.get("track") in {"natural", "controlled"}, "Unknown evaluation track")
     for key in ("target", "client", "limits", "research", "output"):
         require(isinstance(manifest.get(key), dict), "Missing " + key)
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
+        if "trace_answer_guidance" in target:
+            require(target["trace_answer_guidance"] is True and target.get("adapter") == "task",
+                    "Independent trace guidance requires the task adapter")
+        if "cited_answer_save" in target:
+            require(target["cited_answer_save"] is True and target.get("terminal_writer") == "inline"
+                    and not target.get("legacy_terminal_prompt") and not target.get("indexed_terminal_save"),
+                    "Cited-answer save requires the scoped inline terminal writer")
+        if "indexed_terminal_save" in target:
+            require(target["indexed_terminal_save"] is True and "terminal_writer" in target
+                    and not target.get("legacy_terminal_prompt"), "Indexed save requires the scoped terminal writer")
+        if "legacy_terminal_prompt" in target:
+            require(target["legacy_terminal_prompt"] is True and "terminal_writer" in target,
+                    "Legacy prompt comparison requires a terminal writer")
+        if "terminal_writer" in target:
+            require(target["terminal_writer"] in ("inline", "tool") and target.get("initial_caller_trace") is True
+                    and target.get("adapter") == "task" and not target.get("mcp_args")
+                    and uses_host_schema(manifest["output"])
+                    and manifest["output"].get("answer_policy") == "last_agent_message",
+                    "Terminal writer requires an unbudgeted task caller trace and final JSON answer")
+        if "initial_reader_trace" in target:
+            require(target["initial_reader_trace"] is True and target.get("initial_lookup") is True
+                    and target.get("startup_file_list") is True and not target.get("mcp_args"),
+                    "Reader traces require unbudgeted task startup and initial lookup")
+        if "compact_initial_lookup" in target:
+            require(target["compact_initial_lookup"] is True and target.get("initial_lookup") is True,
+                    "Compact delivery requires initial lookup")
+        if "initial_lookup" in target:
+            require(target["initial_lookup"] is True and target.get("adapter") == "task",
+                    "Initial lookup requires the task adapter")
         if "initial_caller_trace" in target:
             require(target["initial_caller_trace"] is True and target.get("startup_file_list") is True,
                     "Host caller trace requires startup file lists")

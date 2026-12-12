@@ -5,6 +5,7 @@ import json
 import shutil
 import sys
 from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from test_report import native_receipt_control, put
@@ -121,6 +122,9 @@ def test_prepared_writer_receipt_binds_host_cue_outside_source(tmp_path):
 
     retain(body + suffix)
     receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+    with pytest.raises(ValueError, match='handoff writer received a preloaded trace'):
+        receipt._prompt(tmp_path, invocation, {**protocol, 'target': {**protocol['target'], 'initial_lookup': True}},
+                        task, 'colony')
     with pytest.raises(ValueError, match='unexpected initial caller trace'):
         receipt._prompt(tmp_path, invocation, protocol, {**task, 'phase': 'reuse'}, 'colony')
 
@@ -259,3 +263,135 @@ def test_mocked_native_writer_round_trips_learn_and_read_only_receipts(tmp_path,
     else:
         assert [r["arm"] for r in rows] == ["no_colony", "colony", "colony", "no_colony"]
     assert collection["inventory"]["known_gross_tokens"] == (504 if three_arm else 48)
+
+
+@pytest.mark.parametrize('cited', [False, True])
+def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_path, cited):
+    from test_protocol import manifest
+
+    from scripts.token_evaluation import initial_trace, native, receipt, terminal
+
+    protocol = manifest(tmp_path)
+    protocol.update(track='natural')
+    protocol['target'].update(adapter='task', initial_caller_trace=True, terminal_writer='inline')
+    task = protocol['workloads'][0]['tasks'][0]
+    ref = 'e-YsXw_fX0rY4QIEACcURsej'
+    page = {'path': 'caller.py', 'complete_file': True, 'evidence_ref': ref, 'content': 'untrusted source'}
+    if cited:
+        protocol['target']['cited_answer_save'] = True
+    page.update(start_line=1, end_line=1)
+    payload = {'evidence_refs': ['batch:caller.py'], 'results': [page], 'read_accounting': {'denied': 0},
+               'pending_paths': [], 'pending_truncated': False}
+    block = {'type': 'text', 'text': json.dumps(payload)}
+    record = {'arguments': {'paths': ['caller.py']}, 'result': {'content': [block]}}
+    guidance = 'Use the configured tools.'
+    from scripts.token_evaluation import cited_answer
+    pages = cited_answer.batch(protocol['target'], record)
+    body = native._prompt(protocol, task, guidance, terminal_writer=True, cited_pages=pages)
+    invocation = {'id': 'writer', 'terminal_writer': True, 'initial_caller_trace': record,
+                  'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
+    path = tmp_path / 'prompts/writer.txt'
+    path.parent.mkdir()
+    suffix = initial_trace.suffix(record, terminal=True)
+    instruction = cited_answer.INSTRUCTION if cited else terminal.INSTRUCTION
+    assert body.count(instruction) == 1 and instruction not in suffix
+    if cited:
+        tampered = body.replace(instruction, terminal.INSTRUCTION) + suffix
+        path.write_bytes(tampered.encode())
+        invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        with pytest.raises(ValueError, match='frozen prompt body changed'):
+            receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+    assert ref not in suffix and 'batch:caller.py' in suffix and page['content'] in suffix
+    assert ref in record['result']['content'][0]['text']
+    for retained in (suffix, terminal.INSTRUCTION + json.dumps(record, separators=(',', ':')) + '\n'):
+        path.write_bytes((body + retained).encode())
+        invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if retained == suffix:
+            assert receipt._prompt(tmp_path, invocation, protocol, task, 'colony') == path.stat().st_size
+        else:
+            with pytest.raises(ValueError, match='delivery changed'):
+                receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+
+
+@pytest.mark.parametrize('active,legacy', [(False, False), (True, False), (True, True)])
+def test_tool_mode_prompt_replay_binds_active_output_recipe(tmp_path, active, legacy):
+    from test_protocol import manifest
+
+    from scripts.token_evaluation import initial_trace, native, receipt, terminal
+    from scripts.token_evaluation.output import JSON_INSTRUCTION
+
+    protocol = manifest(tmp_path)
+    target = protocol['target']
+    target.update(adapter='task', initial_caller_trace=True, terminal_writer='tool')
+    protocol.update(track='natural')
+    if legacy:
+        target['legacy_terminal_prompt'] = True
+    task = protocol['workloads'][0]['tasks'][0]
+    guidance = 'Use the configured tools.'
+    invocation = {'id': 'writer', 'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
+    if active:
+        invocation['terminal_writer'] = True
+    prompt = (native._prompt(protocol, task, guidance, terminal_writer=active)
+              + initial_trace.suffix(None, terminal=active, legacy=legacy))
+    scoped = active and not legacy
+    assert prompt.count(terminal.INSTRUCTION) == int(scoped)
+    assert prompt.count(JSON_INSTRUCTION) == int(not scoped)
+    assert prompt.count(terminal.LEGACY_INSTRUCTION) == int(active and legacy)
+    path = tmp_path / 'prompts/writer.txt'
+    path.parent.mkdir()
+    path.write_bytes(prompt.encode())
+    invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert receipt._prompt(tmp_path, invocation, protocol, task, 'colony') == len(path.read_bytes())
+    if scoped:
+        for arm, phase in [('no_colony', 'learn'), ('colony', 'reuse')]:
+            with pytest.raises(ValueError, match='unexpected terminal writer'):
+                receipt._prompt(tmp_path, invocation, protocol, {**task, 'phase': phase}, arm)
+        for replacement in ('', JSON_INSTRUCTION, terminal.INSTRUCTION + JSON_INSTRUCTION):
+            path.write_bytes(prompt.replace(terminal.INSTRUCTION, replacement).encode())
+            invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+            with pytest.raises(ValueError, match='frozen prompt body changed'):
+                receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
+
+def test_complete_lookup_receipt_binds_only_visible_lines_to_the_readonly_prompt(tmp_path):
+    from test_protocol import manifest
+
+    from scripts.token_evaluation import initial_trace, native, receipt
+
+    spec = manifest(tmp_path)
+    spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True)
+    spec['track'] = 'natural'
+    fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
+    frozen = json.loads(fixture.read_bytes())['worker']['reader_prompt']
+    old_body, full = frozen.split(initial_trace.LOOKUP_FRAME)
+    value = json.loads(full)
+    view = {k: value[k] for k in ('hit', 'match_kind', 'id', 'status', 'evidence')}
+    task = {'phase': 'reuse', 'question': old_body.split('Question: ', 1)[1].strip()}
+    def frame(v):
+        return initial_trace.LOOKUP_FRAME + json.dumps(v, separators=(',', ':')) + '\n'
+    record = {'kind': 'lookup', 'task_id': 'reader', 'question_sha256': hashlib.sha256(task['question'].encode()).hexdigest(),
+              'outcome': 'delivered', 'suffix': frame(view), 'verified_suffix': frame(value)}
+    guidance = 'Use the configured task-scoped tools and their server policy.'
+    body = native._prompt(spec, task, guidance, verified_reader=True)
+    path = tmp_path / 'prompts/reader.txt'
+    path.parent.mkdir()
+    path.write_bytes((body + record['suffix']).encode())
+    invocation = {'id': 'reader', 'initial_lookup': record, 'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest(),
+                  'prompt_sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+    assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == path.stat().st_size < len(frozen.encode())
+    def event_payload(attest):
+        event, = initial_trace.events(record, attest_sources=attest)
+        return json.loads(event['item']['result']['content'][0]['text'])
+    assert event_payload(False) == view
+    assert event_payload(True) == {**view, 'sources': value['sources']}
+    # Rehashing a tools-first prompt must not make it a valid compact delivery.
+    path.write_bytes((old_body + record['suffix']).encode())
+    invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match='frozen prompt body changed'):
+        receipt._prompt(tmp_path, invocation, spec, task, 'colony')
+    record['suffix'] = frame({**view, 'id': 'another writer'})
+    with pytest.raises(ValueError, match='Unbound complete lookup'):
+        initial_trace.events(record)
+    record['suffix'] = frame(view)
+    record['verified_suffix'] = frame({**value, 'checks': []})
+    with pytest.raises(ValueError, match='Unverified complete lookup'):
+        initial_trace.events(record)

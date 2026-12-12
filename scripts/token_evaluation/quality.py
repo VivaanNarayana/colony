@@ -242,39 +242,43 @@ def _judgments(subject, case):
     require(isinstance(judgments, dict) and set(judgments) == set(DIMENSIONS),
             "Each reviewer must explicitly judge completion, correctness and grounding")
     for obligation, judgment in judgments.items():
-        require(set(judgment) == {"verdict", "rationale", "evidence"}
-                and judgment["verdict"] in {"passed", "failed", "unresolved"}
-                and isinstance(judgment["rationale"], str) and bool(judgment["rationale"].strip()),
-                "Explicit semantic verdict and rationale required")
-        refs = judgment["evidence"]
-        require(isinstance(refs, list) and all(type(n) is int and 0 <= n < len(case["findings"]) for n in refs)
-                and len(set(refs)) == len(refs), "Invalid judgment finding references")
-        findings = [case["findings"][n] for n in refs]
-        require(all(f["obligation"] == obligation for f in findings), "Finding obligation mismatch")
-        verdict = judgment["verdict"]
-        if verdict == "unresolved":
-            continue
-        require(bool(findings), "Resolved judgments require supporting findings")
-        if verdict == "failed":
-            require(any(f["kind"] in {"concern", "omission", "counterexample"} for f in findings),
-                    "Failure requires a specific concern or omission")
-            continue
-        require(all(f["kind"] == "support" for f in findings), "Pass requires supporting findings")
+        _judgment(subject, case, obligation, judgment)
+
+
+def _judgment(subject, case, obligation, judgment):
+    require(set(judgment) == {"verdict", "rationale", "evidence"}
+            and judgment["verdict"] in {"passed", "failed", "unresolved"}
+            and isinstance(judgment["rationale"], str) and bool(judgment["rationale"].strip()),
+            "Explicit semantic verdict and rationale required")
+    refs = judgment["evidence"]
+    require(isinstance(refs, list) and all(type(n) is int and 0 <= n < len(case["findings"]) for n in refs)
+            and len(set(refs)) == len(refs), "Invalid judgment finding references")
+    findings = [case["findings"][n] for n in refs]
+    require(all(f["obligation"] == obligation for f in findings), "Finding obligation mismatch")
+    verdict = judgment["verdict"]
+    if verdict == "unresolved":
+        return
+    require(bool(findings), "Resolved judgments require supporting findings")
+    if verdict == "failed":
+        require(any(f["kind"] in {"concern", "omission", "counterexample"} for f in findings),
+                "Failure requires a specific concern or omission")
+        return
+    require(all(f["kind"] == "support" for f in findings), "Pass requires supporting findings")
+    for finding in findings:
+        if finding["claim_type"] == "source":
+            require(bool(finding["sources"]), "Source claims require exact source support, not tool outcomes")
+        elif finding["claim_type"] == "tool":
+            require(bool(finding["tool_receipts"]), "Tool claims require recorded tool receipt support")
+    require(not any(f["obligation"] == obligation and f["kind"] != "support" for f in case["findings"]),
+            "A pass cannot conceal contradictory findings")
+    if obligation == "grounded":
         for finding in findings:
-            if finding["claim_type"] == "source":
-                require(bool(finding["sources"]), "Source claims require exact source support, not tool outcomes")
-            elif finding["claim_type"] == "tool":
-                require(bool(finding["tool_receipts"]), "Tool claims require recorded tool receipt support")
-        require(not any(f["obligation"] == obligation and f["kind"] != "support" for f in case["findings"]),
-                "A pass cannot conceal contradictory findings")
-        if obligation == "grounded":
-            for finding in findings:
-                for citation in finding["sources"]:
-                    require(all(any(e["path"] == citation["path"] and e["sha256"] == citation["sha256"]
-                                    and e["start"] <= line <= e["end"]
-                                    for e in subject["observed_current_evidence"])
-                                for line in range(citation["start"], citation["end"] + 1)),
-                            "Grounding pass cites evidence not observed by the answerer")
+            for citation in finding["sources"]:
+                require(all(any(e["path"] == citation["path"] and e["sha256"] == citation["sha256"]
+                                and e["start"] <= line <= e["end"]
+                                for e in subject["observed_current_evidence"])
+                            for line in range(citation["start"], citation["end"] + 1)),
+                        "Grounding pass cites evidence not observed by the answerer")
 
 
 def assess(answer, output, cases=()):

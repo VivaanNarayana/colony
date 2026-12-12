@@ -55,7 +55,8 @@ class MetadataSink:
 
 
 class Trace:
-    def __init__(self, stream, eligible, limit=EVENT_LIMIT):
+    def __init__(self, stream, eligible, limit=EVENT_LIMIT, *, prefix_metrics=False):
+        self.prefix_metrics = prefix_metrics
         self.stream, self.eligible, self.limit = stream, eligible, limit
         self.pending = {}
         self.events = self.dropped = self.attempts = self.outcomes = 0
@@ -120,10 +121,24 @@ class Trace:
                 if operation == 'initialize' and 'error' not in msg:
                     instructions = result.get('instructions')
                     if isinstance(instructions, str):
-                        return hashlib.sha256(instructions.encode('utf-8')).hexdigest()
+                        raw_instructions = instructions.encode('utf-8')
+                        checksum = hashlib.sha256(raw_instructions).hexdigest()
+                        if self.prefix_metrics:
+                            self.emit({'event': 'initialization_size', 'bytes': len(raw_instructions),
+                                       'sha256': checksum})
+                        return checksum
                 elif operation == 'tools/list':
                     names = {t.get('name') for t in result.get('tools', []) if isinstance(t, dict)
                              and isinstance(t.get('name'), str)}
+                    if self.prefix_metrics and isinstance(result.get('tools'), list):
+                        catalog = result['tools']
+                        for event, value in (
+                            ('catalog_size', catalog),
+                            ('schema_size', [{'name': t.get('name'), 'inputSchema': t.get('inputSchema')}
+                                             for t in catalog if isinstance(t, dict)]),
+                        ):
+                            encoded = json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()
+                            self.emit({'event': event, 'bytes': len(encoded), 'sha256': hashlib.sha256(encoded).hexdigest()})
                     present = 'publish' in names
                     after_notification = generation > 0 and generation == self.generation
                     self.refreshed |= after_notification and present and 'error' not in msg
@@ -179,7 +194,7 @@ class Trace:
 
 def relay(command, output, eligible, startup_output=None):
     stream = MetadataSink(output)
-    trace = Trace(stream, eligible)
+    trace = Trace(stream, eligible, prefix_metrics=startup_output is not None)
     try:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=sys.stderr, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

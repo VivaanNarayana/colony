@@ -185,3 +185,20 @@ def test_natural_track_keeps_same_frozen_optional_path_hints(tmp_path):
     assert validate_manifest(value) is value
     task = next(t for t in value['workloads'][0]['tasks'] if t['id'] == 'direct_read')
     assert task['research_hints'] == ['settings.py']
+
+
+def test_repeat_rotates_each_matched_task_without_reordering_workload_tasks(tmp_path):
+    from scripts.token_evaluation.protocol import arm_order, evaluation_arms, validate_manifest
+
+    spec = manifest(tmp_path)
+    for three_arms in (False, True):
+        if three_arms:
+            spec["main_target"] = dict(spec["target"])
+        n = len(evaluation_arms(spec))
+        base = arm_order(spec, 1, 2)
+        for offset in range(n):
+            rotated = {**spec, "arm_order_offset": offset}
+            assert arm_order(rotated, 1, 2) == base[offset:] + base[:offset]
+        for invalid in (-1, n, True):
+            with pytest.raises(ValueError, match="arm order offset"):
+                validate_manifest({**spec, "arm_order_offset": invalid})

@@ -25,6 +25,17 @@ def call(server, name="trace_read", **kwargs):
     return json.loads(asyncio.run(server.call_tool(name, kwargs))[0].text)
 
 
+def test_trace_serializes_as_one_compact_text_block(identity):
+    _, repo, _ = identity
+    fixture_sources(repo)
+    blocks = asyncio.run(make(identity).call_tool("trace_read", {"paths": ["handler.py"]}))
+    assert len(blocks) == 1
+    text = blocks[0].text
+    value = json.loads(text)
+    assert len(value["results"]) == 3
+    assert text == json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def fixture_sources(repo):
     for name, content in {
         "handler.py": "from policy import value\nfrom executor import run\ndef handle(backend):\n    return run(backend,value)\n",
@@ -480,3 +491,34 @@ def test_inferred_file_disappearing_after_metadata_is_still_charged(identity, mo
     assert result["read_accounting"] == {"admitted": 2, "denied": 0, "succeeded": 1}
     assert result["results"][1]["evidence_ref"] is None
     assert len(server.evidence._observations) == 1
+
+
+@pytest.mark.parametrize('case', [
+    'writer', 'direct', 'followup', 'unbound', 'ambiguous', 'multiple', 'oversize', 'low_budget', 'revoked',
+])
+def test_initial_reader_trace_skips_ineligible_scope_before_charging(identity, case):
+    client, repo, _ = identity
+    fixture_sources(repo)
+    files = ['handler.py', 'executor.py', 'policy.py', 'backend.py']
+    question = 'How many attempts occur using Backend from backend.py when send raises?'
+    if case == 'followup':
+        question = 'For the same setup, how many requests occur?'
+    if case == 'unbound':
+        question = 'How many wire attempts occur? A file mentions backend.py.'
+    if case == 'multiple':
+        question = 'How many wire attempts occur using backend.py or executor.py?'
+    if case == 'ambiguous':
+        files.append('router.py')
+        (repo / 'router.py').write_text('pass')
+    if case == 'oversize':
+        (repo / 'executor.py').write_text('a' * 8193)
+    server = TaskMCP(
+        Workflow(client, 'team', repo, read_only=case != 'writer'), question,
+        direct_path='policy.py' if case == 'direct' else None, startup_files=files,
+        startup_file_unit_limit=4 if case == 'low_budget' else 6,
+        startup_file_admission=lambda: pytest.fail('Unexpected startup charge'),
+        read_path_allowed=lambda path: path in files and case != 'revoked',
+        read_admission=lambda: pytest.fail('Unexpected source charge'),
+    )
+    assert asyncio.run(server.prepare_initial_reader_trace()) is None
+    assert not server.evidence._observations

@@ -83,6 +83,15 @@ def _path(value, files):
     return normalized if normalized in files and len(normalized) <= MAX_TEXT else None
 
 
+def _trace_path(value, files):
+    # The receipt describes exactly what was requested. Never normalize a
+    # private or traversal path into an apparent request for a fixture path.
+    return (isinstance(value, str) and value in files and value == _path(value, files)
+            and not value.startswith('/') and not re.match(r'^[A-Za-z]:', value)
+            and not any(part in ('', '.', '..') for part in value.split('/'))
+            and scrub(value) == value)
+
+
 def _raw_arguments(item):
     raw = item.get("arguments")
     if isinstance(raw, str):
@@ -96,6 +105,12 @@ def _raw_arguments(item):
 def _arguments(tool, raw, files):
     if not isinstance(raw, dict):
         return {}, False, False
+    if tool == 'trace_read':
+        paths = raw.get('paths')
+        if not isinstance(paths, list):
+            return {}, True, True
+        retained = [path for path in paths[:MAX_PATHS] if _trace_path(path, files)]
+        return {'paths': retained}, True, len(retained) != len(paths) or set(raw) != {'paths'}
     args, truncated = {}, False
     for key in (("question",) if tool in {"ask", "push"} else
                 ("query",) if tool == "fixture_search" else
@@ -334,10 +349,13 @@ def validate(receipts, limits, files):
         tool = receipt["tool"].split(".")[1]
         allowed_args = ({"question"} if tool in {"ask", "push"} else {"query"} if tool == "fixture_search"
                         else {"path", "start", "lines"} if tool == "fixture_read"
-                        else {"path", "start", "end", "offset"} if tool == "read" else set())
+                        else {"path", "start", "end", "offset"} if tool == "read" else {"paths"} if tool == "trace_read" else set())
         require(set(args) <= allowed_args)
         for key, value in args.items():
-            if key in {"start", "lines", "end", "offset"}:
+            if key == "paths":
+                require(isinstance(value, list) and len(value) <= MAX_PATHS
+                        and all(_trace_path(path, files) for path in value))
+            elif key in {"start", "lines", "end", "offset"}:
                 require(type(value) is int and (0 if key == "offset" else 1) <= value <= 1_000_000)
             else:
                 require(isinstance(value, str) and scrub(value) == value)

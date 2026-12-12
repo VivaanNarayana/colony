@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "publication": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "cited_answer"
+              ]
+            },
+            "applicability": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "applicability"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "string",
+          "enum": [
+            "standalone_value",
+            "unsupported_or_mixed",
+            "sensitive",
+            "already_saved",
+            "not_reusable"
+          ]
+        }
+      ]
+    }
+  },
+  "required": [
+    "facts",
+    "sources",
+    "publication"
+  ],
+  "additionalProperties": false
+}

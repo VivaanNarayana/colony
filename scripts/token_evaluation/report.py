@@ -9,11 +9,12 @@ import json
 import math
 import re
 import secrets
+from collections import Counter
 from pathlib import Path
 
-from . import initial_trace, startup
+from . import initial_trace, reader_trace, startup
 from .adapters import allowed_tool, research_call, research_units
-from .evidence import _objects, _research, evaluate_mechanisms, verify_current_reads
+from .evidence import _objects, _research, covers, evaluate_mechanisms, verify_current_reads
 from .output import instruction
 from .protocol import (
     ATTEMPT_ID_PATTERN,
@@ -25,7 +26,7 @@ from .protocol import (
 )
 from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
 from .quality import CONTRACT as QUALITY_CONTRACT
-from .read_contract import split_reads, trace_batch
+from .read_contract import arguments, split_reads, trace_batch
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
@@ -55,6 +56,22 @@ def _require(condition, message):
         raise ValueError(message)
 
 
+def first_prompt_handoff(reader, writer, required):
+    """Measure the reserved writer's terminal save and this reader's actual first input."""
+    publication = (writer or {}).get("terminal_publication", {})
+    receipt = publication.get("receipt", {})
+    lookup = reader.get("initial_lookup")
+    visible = {}
+    if initial_trace.verified_reader(lookup):
+        visible = initial_trace._lookup_payload(lookup["suffix"])
+    matches = bool(receipt.get("stored") and receipt.get("id") and receipt["id"] == visible.get("id"))
+    spans = [{"path": e["ref"], "start": e["line"], "end": e["end_line"]} for e in visible.get("evidence", [])]
+    complete = matches and covers(spans, required)
+    return {"writer": (writer or {}).get("id"), "publication": publication.get("outcome"),
+            "matched_id": matches, "required_lines_delivered": complete,
+            "reader_tool_calls": reader["activity"]["physical_mcp_calls"], "delivered": complete}
+
+
 def extract_answer(events_path, policy):
     _require(policy in ("last_agent_message", "all_agent_messages"), "Unknown answer policy")
     messages, phases = [], []
@@ -81,10 +98,23 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                             "research_receipt_calls", "research_unresolved_units", "startup_research_units",
                             "physical_mcp_calls", "research_tool_calls"), 0)
     counts['first_mcp_action'] = None
+    lookup = initial_trace.lookup_record(host_trace)
+    counts['host_lookup_attempts'] = int(lookup and host_trace['outcome'] not in {'ineligible', 'probe_timeout'})
+    counts['host_lookup_delivered'] = int(lookup and host_trace['outcome'] == 'delivered')
+    counts['host_lookup_input_bytes'] = len(host_trace['suffix'].encode()) if lookup else 0
+    host_events = initial_trace.events(host_trace)
+    counts['host_lookup_repeated_read_calls'] = 0
+    supplied_pages = {}
+    if lookup and host_trace['outcome'] == 'delivered':
+        visible = json.loads(host_trace['suffix'][len(initial_trace.LOOKUP_FRAME):])
+        if visible.get('status') == 'validated' and visible.get('hit') is True and isinstance(visible.get('evidence'), list):
+            supplied_pages = {p['ref']: p['text'] for p in visible.get('evidence', [])
+                              if isinstance(p, dict) and p.get('complete_file') is True and p.get('line') == 1
+                              and isinstance(p.get('ref'), str) and isinstance(p.get('text'), str)}
     reservations = []
     seen, completed, charged = {}, set(), {}
     lines = Path(events_path).read_text(encoding="utf-8").splitlines()
-    for number, event in enumerate([*initial_trace.events(host_trace), *map(json.loads, lines)]):
+    for number, event in enumerate([*host_events, *map(json.loads, lines)]):
         if event.get("type") == "turn.started":
             # Item IDs are scoped to a turn; a later turn still incurs new calls.
             seen, completed, charged = {}, set(), {}
@@ -107,7 +137,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         server, tool = str(item.get("server", "")).lower(), item.get("tool")
         colony = server == "colony"
         allowed = allowed_tool(server, tool, adapter)
-        if first and not (host_trace is not None and number == 0):
+        if first and number >= len(host_events):
             counts['physical_mcp_calls'] += 1
             counts['research_tool_calls'] += research_call(server, tool)
             if allowed and counts['first_mcp_action'] is None:
@@ -120,7 +150,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         increment = max(0, units - charged.get(identity, 0))
         charged[identity] = max(units, charged.get(identity, 0))
         counts['research_calls'] += increment
-        if host_trace is not None and number == 0:
+        if number < len(host_events) and not lookup:
             counts["host_initial_trace_units"] = increment
         if colony and tool in {'read', 'trace_read'}:
             counts['task_read_attempts'] += increment
@@ -147,6 +177,14 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
             continue
         if item.get("status") != "completed" or result.get("isError"):
             continue
+        if supplied_pages and server == 'colony' and tool == 'read':
+            pages = [(request, page) for value in _objects(item) for request, page in split_reads(item, value)
+                     if 'research_budget' not in value]
+            if pages and all(page.get('complete_file') is True and page.get('start_line') == 1
+                             and isinstance(page.get('path'), str) and page['path'] in supplied_pages
+                             and arguments(request).path == page['path']
+                             and page.get('content') == supplied_pages[page['path']] for request, page in pages):
+                counts['host_lookup_repeated_read_calls'] += 1
         for block in result.get("content", []):
             if block.get("type") != "text":
                 continue
@@ -205,6 +243,26 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     return counts
 
 
+def repeated_source_pages(events, root, files, task):
+    """Count individual verified pages repeated across calls, including imported dependencies."""
+    seen = set()
+    repeated = 0
+    for event in events:
+        item = event.get('item', {})
+        if (event.get('type') != 'item.completed' or item.get('type') != 'mcp_tool_call'
+                or item.get('server') != 'colony' or item.get('tool') not in {'read', 'trace_read'}
+                or item.get('status') != 'completed'):
+            continue
+        for value in _objects(item):
+            for spans, source, page in verified_reads(item, value, root, files, task):
+                if source and spans:
+                    key = (source['ref'], source['content_hash'], page['start_line'], page['end_line'],
+                           page.get('start_offset'), page.get('end_offset'))
+                    repeated += key in seen
+                    seen.add(key)
+    return repeated
+
+
 def _load(run_dir):
     root = Path(run_dir).resolve(strict=True)
     run = _read(root / "run.json")
@@ -260,13 +318,35 @@ def _load(run_dir):
         _require(seconds is None or (type(seconds) in (int, float) and math.isfinite(seconds)
                                     and seconds >= 0), "Invalid duration")
         task = tasks[key[1:]]
-        answer = extract_answer(path, manifest["output"]["answer_policy"])
         workload = next(w for w in manifest["workloads"] if w["id"] == key[1])
         current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
+        answer = extract_answer(path, manifest["output"]["answer_policy"])
+        terminal_path = root / 'control' / (identity + '.terminal.json')
+        if terminal_path.exists() or 'terminal_sha256' in result:
+            terminal_record = _read(terminal_path)
+            _require(terminal_record.get('id') == identity and digest(terminal_record) == result.get('terminal_sha256')
+                     and terminal_record.get('mode') == arm_protocol(manifest, key[0])['target'].get('terminal_writer'),
+                     "Terminal receipt binding changed")
+            from .terminal import bind
+            _require(invocation.get('terminal_writer') is True and state == 'completed' and native_usage(path)['usage_complete'],
+                     "Unexpected terminal publication")
+            from . import cited_answer
+            target = arm_protocol(manifest, key[0])['target']
+            answer = bind(answer, terminal_record['receipt'], indexed=target.get('indexed_terminal_save', False),
+                          cited_pages=cited_answer.delivered_pages(
+                              cited_answer.batch(target, invocation.get('initial_caller_trace')),
+                              invocation.get('initial_caller_trace'), path,
+                              root / 'workspaces' / key[0] / key[1] / task['snapshot'], current['files'], task))
+            _require({'id': identity, 'mode': terminal_record['mode'], **answer['terminal_publication']} == terminal_record
+                     and result.get('answer_sha256') == answer['answer_sha256'], "Terminal decision or raw answer changed")
+        elif invocation.get('terminal_writer') and state == 'completed' and native_usage(path)['usage_complete']:
+            raise ValueError("Missing terminal publication receipt")
         configured = startup.enabled(manifest, key[0])
+        host_trace = initial_trace.invocation_record(invocation)
+        reader_budget = reader_trace.budget_for(host_trace) if initial_trace.reader_record(host_trace) else None
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
-            completed=state == 'completed')
+            completed=state == 'completed', reader_budget=reader_budget)
         if configured:
             startup_files.update(p.name for p in startup.paths(root, identity).values() if p.is_file())
         if startup_observation['charged_units']:
@@ -275,16 +355,26 @@ def _load(run_dir):
             startup_sessions.add(session)
         _require(isinstance(task.get("question"), str), "Missing frozen review question")
         event_values = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        host_trace = invocation.get("initial_caller_trace")
-        _require(result.get("initial_caller_trace_sha256") == (digest(host_trace) if host_trace is not None else None),
-                 "Host trace journal changed")
-        if host_trace is not None:
-            host_events = initial_trace.events(host_trace)
-            _require(configured and initial_trace.enabled(arm_protocol(manifest, key[0]), task, key[0])
-                     and current and host_trace['arguments']['paths'][0] in current['files']
-                     and startup_observation['transport_forwarded'] == 1,
+        journal_key = initial_trace.record_key(host_trace) + "_sha256"
+        trace_keys = {key + '_sha256' for key in initial_trace.RECORD_KEYS if key + '_sha256' in result}
+        _require(trace_keys == ({journal_key} if host_trace is not None else set())
+                 and (host_trace is None or result[journal_key] == digest(host_trace)), "Host trace journal changed")
+        selected = arm_protocol(manifest, key[0])
+        if (invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
+                or initial_trace.reader_record(host_trace) or initial_trace.lookup_record(host_trace)):
+            from .receipt import _prompt
+            _prompt(root, invocation, selected, task, key[0])
+        host_events = initial_trace.events(host_trace)
+        if host_trace is not None and not initial_trace.lookup_record(host_trace):
+            _require(configured and initial_trace.enabled(selected, task, key[0])
+                     and current and startup_observation['transport_forwarded'] == 1,
                      "Host caller trace outside admitted task scope")
-            event_values[:0] = host_events
+            if initial_trace.reader_record(host_trace):
+                reader_trace.verify_sources(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
+                                            current['files'], task['question'], maximum)
+            else:
+                _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
+        event_values[:0] = host_events
         receipt_projection = collect_tool_receipts(event_values, current["files"] if current else {})
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
                      "state": state, "seconds": seconds, "phase": task["phase"],
@@ -300,13 +390,23 @@ def _load(run_dir):
                                           startup_observation=startup_observation, host_trace=host_trace,
                                           maximum=maximum if state == 'completed' else None),
                      **native_usage(path)})
+        if current and key[0] != 'no_colony' and selected.get('target', {}).get('adapter') == 'task':
+            source_root = root / 'workspaces' / key[0] / key[1] / current['id']
+            rows[-1]['activity']['repeated_source_pages'] = repeated_source_pages(
+                event_values, source_root, current['files'], task)
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
+        if 'terminal_publication' in answer:
+            receipt = answer['terminal_publication']['receipt']
+            rows[-1]['activity']['host_terminal_stored'] = int(receipt.get('stored') is True)
+            rows[-1]['activity']['host_terminal_save_decisions'] = int(answer['terminal_publication']['decision'] is not None)
         if host_trace is not None:
-            rows[-1]["initial_caller_trace"] = host_trace
-        from .publication_diagnostics import observation
+            rows[-1][initial_trace.record_key(host_trace)] = host_trace
+        from .publication_diagnostics import host_publication, observation
         rows[-1]['publication_diagnostics'] = observation(
             root, identity, result.get('publication_trace_sha256'))
+        if 'terminal_publication' in answer:
+            rows[-1]['publication_diagnostics']['host_terminal'] = host_publication(answer['terminal_publication'])
         rows[-1]['task_scenario'] = task.get('scenario')
         _require(_sha(path) == result["events_sha256"], "Events changed while reading")
     _require(seen == expected, "Missing scheduled tasks")
@@ -320,6 +420,8 @@ def _load(run_dir):
     _require(actual == logs, "Unlisted/missing log files")
     _require({p.name for suffix in startup.RECORD_SUFFIXES.values()
               for p in (root / 'control').glob('*' + suffix)} == startup_files, 'Unlisted startup trace')
+    _require({p.name for p in (root / "control").glob("*.terminal.json")} ==
+             {r["id"] + ".terminal.json" for r in rows if 'terminal_publication' in r}, "Unlisted terminal receipt")
     return run, manifest, rows
 
 
@@ -344,15 +446,17 @@ def review_subject(run_dir, run, manifest, row, case):
                       if json.loads(line)["id"] == row["id"])
         events = [json.loads(line) for line in (Path(run_dir) / "logs" / record.get("result", record)["events"])
                   .read_text(encoding="utf-8").splitlines()]
-        if record.get("initial_caller_trace_sha256"):
+        if any(record.get(key + '_sha256') for key in initial_trace.RECORD_KEYS):
             invocation = _read(Path(run_dir) / "control" / (row["id"] + "-invocation.json"))
-            trace = invocation["initial_caller_trace"]
-            _require(record["initial_caller_trace_sha256"] == digest(trace), "Host trace journal changed")
+            trace = initial_trace.invocation_record(invocation)
+            _require(record[initial_trace.record_key(trace) + "_sha256"] == digest(trace), "Host trace journal changed")
             events[:0] = initial_trace.events(trace)
         receipt_projection = collect_tool_receipts(events, current["files"])
         # Only evidence delivered before the selected final answer is available.
         final = max((n for n, event in enumerate(events) if event.get("type") == "item.completed"
                      and event.get("item", {}).get("type") == "agent_message"), default=0)
+        if record.get('initial_lookup_sha256') and initial_trace.verified_reader(trace):
+            events[0], = initial_trace.events(trace, attest_sources=True)
         spans = []
         task_pages = {}
         for event in events[:final]:
@@ -386,8 +490,8 @@ def review_subject(run_dir, run, manifest, row, case):
         receipt_projection = collect_tool_receipts(events, {})
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
-    if record.get("initial_caller_trace_sha256"):
-        evidence_limit += " The first trace receipt came from the host and was delivered with the question."
+    if any(record.get(key + '_sha256') for key in initial_trace.RECORD_KEYS):
+        evidence_limit += " Host-prepared data is credited only when present in the retained task input."
     return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
             "observed_current_evidence": observed,
             "evidence_limit": evidence_limit,
@@ -398,15 +502,47 @@ def review_subject(run_dir, run, manifest, row, case):
             "protocol_sha256": run["protocol_sha256"], **binding}
 
 
-def mask(run_dir, output_dir):
+def _finding_subject(subject, finding):
+    """Use only the submitted finding and source spans bound to its storage receipt."""
+    from colony.security import scrub
+    subject['answer'] = scrub(finding['content'])
+    subject['question'] = 'Assess the saved behavior and its applicability for this task. ' + subject['question']
+    subject['rubric'] = {**subject['rubric'],
+                         'complete': ('Does the saved finding state its scope, the requested result and mechanism, '
+                                      'and cite paths and lines in its text when citations are requested?')}
+    files = {f['path']: f for f in subject['current_sources']}
+    subject['observed_current_evidence'] = [
+        {'path': name, 'sha256': files[name]['sha256'], 'start': start, 'end': end,
+         'content': '\n'.join(files[name]['content'].splitlines()[start - 1:end])}
+        for name, start, end in sorted({(s['path'], s['start'], s['end']) for s in finding['spans']})]
+    subject['evidence_limit'] = 'Only current lines selected by the writer before storage support the finding.'
+    subject.update(collect_tool_receipts([], {k: v['sha256'] for k, v in files.items()}))
+    subject['output'] = {**subject['output'], 'format': 'free_text'}
+    subject['output_instruction'] = instruction(subject['output'])
+    subject.update(answer_sha256=hashlib.sha256(subject['answer'].encode()).hexdigest(),
+                   question_sha256=hashlib.sha256(subject['question'].encode()).hexdigest(),
+                   label_sha256=digest(subject['rubric']),
+                   output_sha256=digest({k: subject[k] for k in ('output', 'output_instruction')}),
+                   tool_receipts_sha256=receipt_digest({k: subject[k] for k in ('tool_receipts', 'tool_receipt_limits')}))
+
+
+def mask(run_dir, output_dir, *, saved_findings=False):
     run, manifest, rows = _load(run_dir)
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=False)
     public, private = [], []
+    findings = {}
+    if saved_findings:
+        evaluate_mechanisms(Path(run_dir), manifest, rows, findings=findings)
     for row in rows:
+        if saved_findings and row['id'] not in findings:
+            continue
         case = secrets.token_hex(16)
-        public.append(review_subject(run_dir, run, manifest, row, case))
-        private.append({"case": case, "id": row["id"], **{key: row[key] for key in BINDINGS}})
+        subject = review_subject(run_dir, run, manifest, row, case)
+        if saved_findings:
+            _finding_subject(subject, findings[row['id']])
+        public.append(subject)
+        private.append({"case": case, "id": row["id"], **{key: subject[key] for key in BINDINGS}})
     secrets.SystemRandom().shuffle(public)
     (output / "answers.json").write_text(json.dumps(public, indent=2), encoding="utf-8")
     (output / "private-map.json").write_text(json.dumps(private, indent=2), encoding="utf-8")
@@ -478,9 +614,14 @@ def report(run_dir, quality_path, output_path):
         row["answer_quality_successful"] &= row["state"] == "completed" and row["native_finished"]
         row["successful"] = row["answer_quality_successful"]
     proofs = evaluate_mechanisms(root, manifest, rows)
+    writers = {(r["arm"], r["workload"]): r for r in rows if r["task"] == "cold_learning"}
     for row in rows:
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
+        if (row["task"] == "useful_hit" and row.get("initial_lookup")
+                and arm_protocol(manifest, row["arm"])["target"].get("cited_answer_save")):
+            row["first_prompt_handoff"] = first_prompt_handoff(
+                row, writers.get((row["arm"], row["workload"])), task.get("oracle", {}).get("citations"))
         proof = proofs[row["id"]]
         row["mechanism_proof"] = proof
         field = {"required_publication": "publication", "required_hit": "hit",
@@ -514,7 +655,8 @@ def report(run_dir, quality_path, output_path):
                                                     for f in FIELDS} for phase in ("learn", "reuse")},
                      "session_seconds_sum": sum(r["seconds"] for r in selected)
                      if all(r["seconds"] is not None for r in selected) else None}
-    adoption = any(r["activity"]["colony_calls"] for r in rows if r["arm"] == "colony")
+    adoption = any(r["activity"]["colony_calls"] or r["activity"].get("host_lookup_delivered") or r["activity"].get("host_terminal_stored")
+                   for r in rows if r["arm"] == "colony")
     policy_compliant = all((r["arm"] != "no_colony" or r["activity"]["colony_calls"] == 0) and
                           r["activity"]["unapproved_calls"] == 0 and
                           r["activity"]["research_calls"] <= manifest.get("research", {}).get("max_calls", 6)
@@ -556,7 +698,8 @@ def report(run_dir, quality_path, output_path):
                               and r["activity"]["research_calls"] <= manifest["research"]["max_calls"]
                               and (r["arm"] != "no_colony" or r["activity"]["colony_calls"] == 0)
                               for r in selected)
-                      and any(r["activity"]["colony_calls"] for r in selected if r["arm"] == candidate))
+                      and any(r["activity"]["colony_calls"] or r["activity"].get("host_lookup_delivered") or r["activity"].get("host_terminal_stored")
+                              for r in selected if r["arm"] == candidate))
             base = arms[baseline]["known_usage"]["gross_tokens"]
             actual = arms[candidate]["known_usage"]["gross_tokens"]
             comparisons[name] = {"baseline": baseline, "candidate": candidate,
@@ -585,6 +728,9 @@ def report(run_dir, quality_path, output_path):
                               'research_unresolved_units', 'startup_research_units', 'physical_mcp_calls',
                               'research_tool_calls')
               } for arm in evaluation_arms(manifest)},
+              "terminal_publications": {arm: dict(Counter(r['terminal_publication']['outcome'] for r in rows
+                                              if r['arm'] == arm and 'terminal_publication' in r))
+                                        for arm in evaluation_arms(manifest)},
               "output": manifest["output"], "arms": arms, "attempts": rows,
               "comparisons": comparisons,
               "primary_comparison": comparisons.get("candidate_vs_main"),
@@ -600,7 +746,11 @@ def report(run_dir, quality_path, output_path):
               "mechanism_complete": mechanism_complete, "workflow_success": quality_complete,
               "controlled_mechanism_pass": controlled_pass,
               "adoption": adoption, "adoption_context": manifest["track"],
-              "natural_adoption_observed": adoption if manifest["track"] == "natural" else None,
+              "natural_adoption_observed": (any(r["activity"]["colony_calls"] for r in rows if r["arm"] == "colony")
+                                            if manifest["track"] == "natural" else None),
+              "host_lookup": {arm: {k: sum(r["activity"].get(k, 0) for r in rows if r["arm"] == arm)
+                                    for k in ("host_lookup_attempts", "host_lookup_delivered", "host_lookup_input_bytes")}
+                              for arm in evaluation_arms(manifest)},
               "colony_attempts_using_mcp": sum(r["activity"]["colony_calls"] > 0 for r in rows if r["arm"] == "colony"),
               "useful_reuse": useful_reuse,
               "tool_policy_compliant": policy_compliant, "observed_token_reduction": reduction,
