@@ -104,6 +104,9 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     counts['host_lookup_input_bytes'] = len(host_trace['suffix'].encode()) if lookup else 0
     host_events = initial_trace.events(host_trace)
     counts['host_lookup_repeated_read_calls'] = 0
+    counts['covered_reader_requests'] = 0
+    covered = (set(reader_trace.budget_for(host_trace)['completed_paths'])
+               if initial_trace.reader_record(host_trace) else set())
     supplied_pages = {}
     if lookup and host_trace['outcome'] == 'delivered':
         visible = json.loads(host_trace['suffix'][len(initial_trace.LOOKUP_FRAME):])
@@ -139,6 +142,14 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         allowed = allowed_tool(server, tool, adapter)
         if first and number >= len(host_events):
             counts['physical_mcp_calls'] += 1
+            # Count attempts even when a denial or error produces no page.
+            if covered and colony and tool == 'read' and (request := arguments(item)):
+                counts['covered_reader_requests'] += sum(r.path in covered for r in request.batch or [request])
+            if covered and colony and tool == 'trace_read':
+                args = item.get('arguments')
+                roots = args.get('paths') if isinstance(args, dict) else None
+                if isinstance(roots, list):
+                    counts['covered_reader_requests'] += sum(isinstance(p, str) and p in covered for p in roots)
             counts['research_tool_calls'] += research_call(server, tool)
             if allowed and counts['first_mcp_action'] is None:
                 counts['first_mcp_action'] = server + '.' + tool
@@ -243,10 +254,10 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     return counts
 
 
-def repeated_source_pages(events, root, files, task):
-    """Count individual verified pages repeated across calls, including imported dependencies."""
-    seen = set()
-    repeated = 0
+def source_read_counts(events, root, files, task):
+    """Separate exact page repeats from new and overlapping verified source lines."""
+    seen, lines = set(), set()
+    counts = dict(repeated_source_pages=0, new_read_lines=0, repeated_read_lines=0)
     for event in events:
         item = event.get('item', {})
         if (event.get('type') != 'item.completed' or item.get('type') != 'mcp_tool_call'
@@ -258,9 +269,17 @@ def repeated_source_pages(events, root, files, task):
                 if source and spans:
                     key = (source['ref'], source['content_hash'], page['start_line'], page['end_line'],
                            page.get('start_offset'), page.get('end_offset'))
-                    repeated += key in seen
+                    counts['repeated_source_pages'] += key in seen
                     seen.add(key)
-    return repeated
+                    for span in spans:
+                        line = (source['ref'], source['content_hash'], span['start'])
+                        counts['repeated_read_lines' if line in lines else 'new_read_lines'] += 1
+                        lines.add(line)
+    return counts
+
+
+def repeated_source_pages(events, root, files, task):
+    return source_read_counts(events, root, files, task)['repeated_source_pages']
 
 
 def _load(run_dir):
@@ -332,10 +351,11 @@ def _load(run_dir):
                      "Unexpected terminal publication")
             from . import cited_answer
             target = arm_protocol(manifest, key[0])['target']
+            trace = invocation.get('initial_caller_trace')
+            initial = cited_answer.batch(target, trace)
             answer = bind(answer, terminal_record['receipt'], indexed=target.get('indexed_terminal_save', False),
-                          cited_pages=cited_answer.delivered_pages(
-                              cited_answer.batch(target, invocation.get('initial_caller_trace')),
-                              invocation.get('initial_caller_trace'), path,
+                          bound_facts=initial is not None, cited_pages=cited_answer.delivered_pages(
+                              initial, trace, path,
                               root / 'workspaces' / key[0] / key[1] / task['snapshot'], current['files'], task))
             _require({'id': identity, 'mode': terminal_record['mode'], **answer['terminal_publication']} == terminal_record
                      and result.get('answer_sha256') == answer['answer_sha256'], "Terminal decision or raw answer changed")
@@ -374,6 +394,9 @@ def _load(run_dir):
                                             current['files'], task['question'], maximum)
             else:
                 _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
+        requests = [[item.get(k) for k in ('server', 'tool', 'arguments')]
+                    for event in event_values if event.get('type') == 'item.completed'
+                    and (item := event.get('item', {})).get('type') == 'mcp_tool_call']
         event_values[:0] = host_events
         receipt_projection = collect_tool_receipts(event_values, current["files"] if current else {})
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
@@ -392,8 +415,7 @@ def _load(run_dir):
                      **native_usage(path)})
         if current and key[0] != 'no_colony' and selected.get('target', {}).get('adapter') == 'task':
             source_root = root / 'workspaces' / key[0] / key[1] / current['id']
-            rows[-1]['activity']['repeated_source_pages'] = repeated_source_pages(
-                event_values, source_root, current['files'], task)
+            rows[-1]['activity'].update(source_read_counts(event_values, source_root, current['files'], task))
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
         if 'terminal_publication' in answer:
@@ -407,6 +429,14 @@ def _load(run_dir):
             root, identity, result.get('publication_trace_sha256'))
         if 'terminal_publication' in answer:
             rows[-1]['publication_diagnostics']['host_terminal'] = host_publication(answer['terminal_publication'])
+        # Private matched-task diagnostics. Neither hashes nor cache credits enter reviewer input.
+        usage = rows[-1]['known_usage']
+        rows[-1]['uncached_input_tokens'] = (usage['input_tokens'] - usage['cached_input_tokens']
+                                             if rows[-1]['usage_complete'] else None)
+        rows[-1]['completed_requests_sha256'] = digest(requests)
+        prompt = root / 'prompts' / (identity + '.txt')
+        if prompt.is_file() and prompt.resolve().is_relative_to(root):
+            rows[-1]['prompt_sha256'] = _sha(prompt)
         rows[-1]['task_scenario'] = task.get('scenario')
         _require(_sha(path) == result["events_sha256"], "Events changed while reading")
     _require(seen == expected, "Missing scheduled tasks")

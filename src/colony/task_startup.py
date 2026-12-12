@@ -18,6 +18,7 @@ from colony.validation import repo_file
 
 STARTUP_PREVIEW_CHARS = 247
 STARTUP_MAX_PATHS = 8
+_READER_GUIDANCE = "Cite reads. Refresh only for changes since capture."
 MANIFEST_MAX_BYTES = 16 * 1024
 _COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_-]|[A-Za-z0-9_]")
 _RESERVED = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?")
@@ -125,7 +126,11 @@ class StartupFiles:
     def _prefix(scope, remaining):
         return f"Task paths: {scope} End files. {remaining} left. "
 
-    def reader_instructions(self, admitted):
+    def _reader_scope(self, completed):
+        return json.dumps({path: "read" if path in completed else "other" for path in self.paths},
+                          separators=(",", ":"))
+
+    def reader_instructions(self, admitted, completed):
         """Only a charged inventory can be reused after a prepared reader trace."""
         scope = self._scope()
         if not self.receipt or self.receipt["scope_digest"] != hashlib.sha256(scope.encode("ascii")).hexdigest():
@@ -133,7 +138,11 @@ class StartupFiles:
         remaining = self.receipt["remaining_units"] - admitted
         if remaining < 0:
             raise ValueError("Invalid reader trace balance")
-        return self._prefix(scope, remaining) + "Caller trace supplied. Read only gaps or later changes."
+        if not completed:
+            return self._prefix(scope, remaining) + "Trace has gaps. Check missing evidence."
+        if len(completed) != admitted or len(set(completed)) != admitted or not set(completed).issubset(self.paths):
+            raise ValueError("Reader coverage changed")
+        return self._prefix(self._reader_scope(completed), remaining) + _READER_GUIDANCE
 
     def _charge(self, paths_json):
         try:
@@ -190,7 +199,10 @@ class StartupFiles:
                 or not evidence.path_allowed or not all(_disclosable_name(path) for path in self.paths)):
             return False
         try:
-            return sum(target.stat().st_size for target in self._targets(evidence)) <= 8192
+            # Bound the longest prepared preview before the inventory is charged.
+            longest = self._prefix(self._reader_scope(()), self.unit_limit - 1)
+            return (len(longest + _READER_GUIDANCE) <= STARTUP_PREVIEW_CHARS
+                    and sum(target.stat().st_size for target in self._targets(evidence)) <= 8192)
         except (EvidenceError, OSError, ValueError):
             return False
 

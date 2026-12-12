@@ -407,11 +407,18 @@ def test_reader_startup_uses_actual_admissions_once(identity, monkeypatch, failu
     assert receipts[0]['remaining_units'] == 5
     first, fallback = check_startup(server)
     assert "End files. 3 left." in first and "5 left." not in first
+    if failure:
+        assert "Trace has gaps" in first and '"read"' not in first
+    else:
+        assert '{"handler.py":"read","settings.py":"read"}' in first
+        (repo / "settings.py").write_text("attempts = 9\n")
+        refresh = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+        assert json.loads(refresh[0].text)["content"] == "attempts = 9"
     assert len(first) <= STARTUP_PREVIEW_CHARS
     assert asyncio.run(server.prepare_initial_reader_trace()) is None
     assert check_startup(server)[0] == fallback
     assert "left." not in fallback and "Start trace_read" not in fallback
-    assert len(receipts) == 1 and charges == [1, 1]
+    assert len(receipts) == 1 and charges == [1] * (2 if failure else 3)
     for _ in range(2):
         updated = {t.name: t for t in asyncio.run(server.list_tools())}
         for name in ("read", "trace_read"):

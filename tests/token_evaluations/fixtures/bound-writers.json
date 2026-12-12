@@ -1,0 +1,44 @@
+{
+  "gateway": {
+    "facts": [
+      {
+        "text": "With no overrides, `settings` applies defaults first, then the production environment, so the configuration is `timeout_ms=1500` and `attempts=3`.",
+        "refs": [
+          "settings.py:1-5"
+        ]
+      },
+      {
+        "text": "`handle` passes those values to `fetch`; on three consecutive 503 responses, `fetch` makes three transport requests to `/inventory`, each with `timeout_ms=1500`, and returns the third response. The timeout applies to each transport call; the shown code does not enforce a total deadline.",
+        "refs": [
+          "handler.py:4-7",
+          "client.py:1-5"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Gateway request behavior for production requests without overrides, as shown in the cited configuration, handler wiring, and retry loop."
+    }
+  },
+  "worker": {
+    "facts": [
+      {
+        "text": "Policy merges defaults, then priority queue policy, then job overrides, so absent overrides priority jobs use 4 attempts and a 250 ms delay.",
+        "refs": [
+          "policy.py:1-6"
+        ]
+      },
+      {
+        "text": "Dispatch passes the resolved attempts and delay to the executor. The executor submits once per attempt and sleeps after a retryable result except on the final attempt, so an always-retryable priority job makes 4 submissions and 3 waits, each 250 ms.",
+        "refs": [
+          "dispatcher.py:1-7",
+          "executor.py:1-6"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Priority-queue jobs with no per-job overrides: 4 submissions and 3 waits of 250 ms when every backend result is retryable."
+    }
+  }
+}

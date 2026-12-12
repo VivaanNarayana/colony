@@ -74,7 +74,8 @@ def _prompt(root, invocation, protocol, task, arm):
     if record is not None:
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     if record is not None or active:
-        suffix = initial_trace.suffix(record, terminal=active, legacy=protocol['target'].get('legacy_terminal_prompt'))
+        suffix = initial_trace.suffix(record, terminal=active, bound_facts=bool(pages),
+                                      legacy=protocol['target'].get('legacy_terminal_prompt'))
         _require(text.endswith(suffix), "initial caller trace delivery changed")
         if suffix:
             text = text[:-len(suffix)]

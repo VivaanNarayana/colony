@@ -63,6 +63,9 @@ def test_mask_and_cached_accounting_no_adoption(run):
     result = report(root, root / "quality.json", root / "report.json")
     assert result["arms"]["colony"]["known_usage"]["gross_tokens"] == 120
     assert result["arms"]["colony"]["known_usage"]["uncached_input_plus_output"] == 80
+    assert all(r["uncached_input_tokens"] == 60 and r["completed_requests_sha256"] == digest([])
+               for r in result["attempts"])
+    assert all("completed_requests_sha256" not in r and "uncached_input_tokens" not in r for r in public)
     assert result["adoption"] is False
     assert result["observed_token_reduction"] is None
     assert result["certifying"] is False

@@ -194,7 +194,7 @@ def test_prepared_reader_balance_is_bound_to_the_trace_and_wire(tmp_path, proble
     scope = startup.scope_json(files)
     journal.charge({'session_id': 'a' * 32, 'scope_digest': startup.sha256(scope),
                     'charged_units': 1, 'remaining_units': 5})
-    message = f'Task paths: {scope} End files. 3 left. Caller trace supplied. Read only gaps or later changes.'
+    message = f'Task paths: {scope} End files. 3 left. Trace has gaps. Check missing evidence.'
     if problem in ('stale', 'scope'):
         bad = message.replace('3 left', '5 left') if problem == 'stale' else message.replace('handler', 'other')
         with pytest.raises(ValueError, match='scope and remaining budget'):
@@ -227,3 +227,26 @@ def test_prepared_reader_balance_is_bound_to_the_trace_and_wire(tmp_path, proble
         paths['wire'].write_text(json.dumps({'attempt_id': 'reader', 'instructions_sha256': startup.sha256(message)}))
     with pytest.raises(ValueError, match="Startup file accounting"):
         inspect()
+
+
+def test_forwarded_reader_labels_must_match_verified_coverage(tmp_path):
+    files = ['handler.py', 'policy.py']
+    paths = startup.paths(tmp_path, 'reader')
+    paths['adapter'].parent.mkdir()
+    scope = startup.scope_json(files)
+    journal = startup.StartupJournal(paths['adapter'], files)
+    journal.charge({'session_id': 'a' * 32, 'scope_digest': startup.sha256(scope),
+                    'charged_units': 1, 'remaining_units': 5})
+    message = startup._reader_instructions(scope, 4, ['handler.py'])
+    journal.initialize(message, reader_remaining=4, completed_paths=['handler.py'])
+    paths['wire'].write_text(json.dumps({'attempt_id': 'reader', 'instructions_sha256': startup.sha256(message)}))
+
+    def inspect(completed):
+        budget = dict(admitted=1, denied=0, succeeded=1, remaining=4, completed_paths=completed)
+        return startup.inspect(tmp_path, 'reader', startup.hashes(paths), files, 6,
+                               configured=True, completed=True, reader_budget=budget)
+
+    assert inspect(['handler.py'])['reader_remaining'] == 4
+    for paths_read in ([], ['policy.py'], files, ['outside.py']):
+        with pytest.raises(ValueError, match='Startup file accounting'):
+            inspect(paths_read)

@@ -96,7 +96,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         async def _initialization_instructions(self, fallback):
             instructions = await super()._initialization_instructions(fallback)
             if startup is not None:
-                startup.initialize(instructions, reader_remaining=self._reader_remaining)
+                startup.initialize(instructions, reader_remaining=self._reader_remaining,
+                                   completed_paths=getattr(self, '_reader_completed', ()))
             return instructions
 
         async def call_tool(self, name, arguments):

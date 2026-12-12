@@ -2438,6 +2438,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
     ('gateway', True, '138997f'), ('worker', False, '138997f'),
     ('gateway', False, 'a33d9ce'), ('worker', False, 'a33d9ce'),
     ('gateway', False, 'cb07b57'), ('worker', False, 'cb07b57'),
+    ('gateway', False, 'bound'), ('worker', False, 'bound'),
 ])
 def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision):
     from mcp import ClientSession
@@ -2448,7 +2449,9 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
     fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
     prior = json.loads(fixture.read_bytes())[workload]
     raw = prior['writer_final']
-    if revision != 'd5c37d5':
+    if revision == 'bound':
+        raw = json.dumps(json.loads(fixture.with_name('bound-writers.json').read_bytes())[workload])
+    elif revision != 'd5c37d5':
         raw = json.loads(fixture.with_name(f'cited-writers-{revision}.json').read_bytes())[workload]
     if authorize:
         decision = json.loads(raw)
@@ -2468,7 +2471,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         raw = json.dumps(decision)
 
     params, child, endpoint = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
-    writer = terminal.HostWriter('inline')
+    writer = terminal.HostWriter('inline', bound_facts=revision == 'bound')
     async def check_reserved_writer():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             await session.initialize()
@@ -2578,7 +2581,8 @@ def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, r
     finally:
         server.evidence.close()
 
-def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
+@pytest.mark.parametrize('bound_facts', [False, True])
+def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_facts):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2593,7 +2597,7 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
             assert not result.isError
             return result.model_dump(by_alias=True, exclude_none=True)
 
-    writer = terminal.HostWriter('inline')
+    writer = terminal.HostWriter('inline', bound_facts=bound_facts)
     log = tmp_path / 'reader-events.jsonl'
     with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
         initial = cited_answer.batch({'cited_answer_save': True}, trace)
@@ -2611,6 +2615,11 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
                             'The transport declares two connection attempts [transport.py:1-1]'],
                   'sources': ['settings.py:1-5', 'transport.py:1-1'], 'publication': decision}
         raw = json.dumps(packet)
+        if bound_facts:
+            raw = json.dumps({'facts': [
+                {'text': 'Production uses 1500 ms', 'refs': ['settings.py:1-5']},
+                {'text': 'The transport declares two connection attempts', 'refs': ['transport.py:1-1']}],
+                'publication': decision})
         final = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': raw}})
         read_event = json.dumps({'type': 'item.completed', 'item': item})
         log.write_text(read_event + '\n' + final)
@@ -2620,7 +2629,8 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
         with pytest.raises(ValueError, match='already consumed'):
             writer.finish(raw, 10)
         answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
-        bound = terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+        bound = terminal.bind(answer, saved, bound_facts=bound_facts,
+                              cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
         selection = bound['terminal_publication']['decision']
         assert selection['evidence_refs'] == [initial['settings.py'][0][2], page['evidence_ref']]
         assert selection['cited_ranges'] == [['settings.py', 1, 5], ['transport.py', 1, 1]]
@@ -2631,10 +2641,12 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
         tampered['result']['content'][0]['text'] = json.dumps(original)
         log.write_text(json.dumps({'type': 'item.completed', 'item': tampered}) + '\n' + final)
         with pytest.raises(ValueError, match='Unbound'):
-            terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+            terminal.bind(answer, saved, bound_facts=bound_facts,
+                          cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
         log.write_text(final + '\n' + read_event)
         with pytest.raises(ValueError, match='Unbound'):
-            terminal.bind(answer, saved, cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
+            terminal.bind(answer, saved, bound_facts=bound_facts,
+                          cited_pages=cited_answer.delivered_pages(initial, trace, log, repo, files, {}))
 
 
 @pytest.mark.parametrize('workload,task_id,roots,lines', [
@@ -2643,7 +2655,8 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path):
     ('gateway', 'stale', ['handler.py'], 17),
     ('worker', 'stale', ['dispatcher.py'], 19),
 ])
-def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines):
+@pytest.mark.parametrize('latest', [True, False])
+def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines, latest):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2684,7 +2697,8 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         pages = visible['pages']
         expected = 2 + len(roots)
         assert 'read in full from the current snapshot' in body
-        assert 'Read only for missing evidence or a later change' in body
+        assert 'including stated changes' in body and 'Unused units are fine' in body
+        assert 'Read only for missing evidence or changes since capture' in body
         assert f'{5 - expected} of 6 repository units left' in body
         paths = [p['path'] for p in pages]
         assert len(paths) == len(set(paths)) == expected
@@ -2740,13 +2754,18 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         async def check_reader():
             async with stdio_client(params) as streams, ClientSession(*streams) as session:
                 init = await session.initialize()
-                assert 'Caller trace supplied' in init.instructions and 'First trace_read' not in init.instructions
+                assert 'Refresh only for changes since capture' in init.instructions
+                inventory = json.loads(init.instructions.split('Task paths: ')[1].split(' End files.')[0])
+                assert list(inventory) == list(files)
+                assert inventory == {name: 'read' if name in paths else 'other' for name in files}
                 assert f'End files. {5 - expected} left.' in init.instructions and '5 left.' not in init.instructions
                 catalog = {tool.name: tool.description for tool in (await session.list_tools()).tools}
                 assert 'publish' not in catalog
                 assert 'Batch config' not in catalog['read'] and 'missing lines' in catalog['read']
                 assert 'Start at' not in catalog['trace_read'] and 'missing dependencies' in catalog['trace_read']
                 if task_id == 'insufficient':
+                    if latest:
+                        return
                     path = 'settings.py' if workload == 'gateway' else 'policy.py'
                     (repo / path).write_text('CHANGED = 42\n', encoding='utf-8')
                     with pytest.raises(ValueError, match='current source'):
@@ -2758,7 +2777,10 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                 # Negative controls from the changed-configuration sessions. An explicit
                 # verification request must still reach the source and spend its units.
                 if workload == 'gateway':
-                    tool, args = 'read', {'batch': [{'path': p} for p in ('settings.py', 'handler.py', 'client.py')]}
+                    names = ('settings.py', 'client.py') if latest else ('settings.py', 'handler.py', 'client.py')
+                    tool, args = 'read', {'batch': [{'path': p} for p in names]}
+                elif latest:
+                    tool, args = 'read', {'path': 'policy.py', 'start': 1, 'end': 6}
                 else:
                     tool, args = 'trace_read', {'paths': ['policy.py']}
                 response = await session.call_tool(tool, args)
@@ -2779,7 +2801,13 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             assert counts['host_lookup_repeated_read_calls'] == 0
             assert report.repeated_source_pages([event, repeated], repo, files, task) == (2 if workload == 'gateway' else 1)
             totals = tuple(counts['research_' + k] for k in ('calls', 'admitted', 'denied'))
-            assert totals == ((7, 6, 1) if workload == 'gateway' else (5, 5, 0))
+            gateway_totals = (6, 6, 0) if latest else (7, 6, 1)
+            assert totals == (gateway_totals if workload == 'gateway' else (5, 5, 0))
+            assert counts['covered_reader_requests'] == totals[0] - 4
+            stats = report.source_read_counts([event, repeated], repo, files, task)
+            assert stats['new_read_lines'] == lines
+            gateway_repeats = 10 if latest else 12
+            assert stats['repeated_read_lines'] == (gateway_repeats if workload == 'gateway' else 6)
 
 
 def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):

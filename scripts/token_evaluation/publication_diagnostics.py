@@ -42,6 +42,7 @@ def _partial_observation(lines):
         raise ValueError('Too many metadata events')
     referenced = notified = refreshed = False
     attempts = outcomes = 0
+    wire = {}
     for line in lines:
         value = json.loads(line)
         if not isinstance(value, dict) or not isinstance(value.get('event'), str):
@@ -52,6 +53,7 @@ def _partial_observation(lines):
                     or not 0 <= value['bytes'] <= 2**22 or not isinstance(value['sha256'], str)
                     or not re.fullmatch('[a-f0-9]{64}', value['sha256'])):
                 raise ValueError('Invalid size observation')
+            wire.setdefault(event.removesuffix('_size'), []).append(value['sha256'])
             continue
         keys = schemas.get(event)
         if (keys is None or set(value) != keys | {'event'}
@@ -73,6 +75,7 @@ def _partial_observation(lines):
                 raise ValueError('Missing attempt')
     return {
         'status': 'partial_metadata', 'summary_present': False,
+        **({'wire_sha256': wire} if wire else {}),
         'tool_publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
         'observed': {'referenced_read': referenced, 'refreshed_with_publish': refreshed,
                      'publication_attempts': attempts, 'publication_outcomes': outcomes},
@@ -108,10 +111,12 @@ def observation(root, identity, expected):
                 or value.get('model_visible_catalog') != 'unobserved'
                 or value.get('abstention_reason') != 'unobserved'):
             return unavailable
+        wire = _partial_observation(lines[:-1]).get('wire_sha256')
         # Never forward arbitrary diagnostic text into reports or reviewer packets.
         return {**unavailable, 'status': ('incomplete_metadata' if value['metadata_dropped']
                                          else value['status']),
                 'tool_publication_activity': 'attempt_observed' if value['attempts'] else 'no_attempt_observed',
+                **({'wire_sha256': wire} if wire else {}),
                 'attempts': value['attempts'], 'eligible': value['eligible'],
                 'pending_requests': value['pending_requests'], 'sha256': expected}
     except (OSError, ValueError, TypeError, RecursionError):

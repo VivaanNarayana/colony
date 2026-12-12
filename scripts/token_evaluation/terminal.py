@@ -88,7 +88,8 @@ def adapter_channel(adapter):
 
 
 class HostWriter:
-    def __init__(self, mode, *, indexed=False):
+    def __init__(self, mode, *, indexed=False, bound_facts=False):
+        self.bound_facts = bound_facts
         self.indexed = indexed
         self.cited_pages = None
         self.mode = mode
@@ -109,7 +110,7 @@ class HostWriter:
             raise ValueError("Terminal writer could not reserve its cited save")
 
     def finish(self, raw, timeout):
-        envelope = split(raw, indexed=self.indexed, cited_pages=self.cited_pages)
+        envelope = split(raw, indexed=self.indexed, cited_pages=self.cited_pages, bound_facts=self.bound_facts)
         if self.sent:
             raise ValueError("Terminal decision already consumed")
         self.sent = True
@@ -129,7 +130,7 @@ class HostWriter:
             self.connection.close()
 
 
-def split(raw, *, indexed=False, cited_pages=None):
+def split(raw, *, indexed=False, cited_pages=None, bound_facts=False):
     """Separate user-visible JSON from an explicit authored save or skip."""
     def unique(pairs):
         value = dict(pairs)
@@ -138,9 +139,16 @@ def split(raw, *, indexed=False, cited_pages=None):
         return value
     try:
         value = json.loads(raw, object_pairs_hook=unique)
-        if not isinstance(value, dict) or set(value) != {'facts', 'sources', 'publication'}:
+        fields = {'facts', 'publication'} if bound_facts else {'facts', 'sources', 'publication'}
+        if not isinstance(value, dict) or set(value) != fields:
             return None
         decision = value.pop('publication')
+        bindings_valid = None
+        if bound_facts:
+            from .cited_answer import project_facts
+            if cited_pages is None or indexed or decision is None:
+                return None
+            value, bindings_valid = project_facts(value['facts'])
         if not all(isinstance(items, list) and all(isinstance(s, str) for s in items) for items in value.values()):
             return None
         authored = decision
@@ -149,7 +157,7 @@ def split(raw, *, indexed=False, cited_pages=None):
             from .cited_answer import SKIP_REASONS, materialize
             if isinstance(decision, str) and decision in SKIP_REASONS:
                 return projection, None, authored
-            resolved = materialize(value, decision, cited_pages)
+            resolved = materialize(value, decision, cited_pages, bindings_valid=bindings_valid)
             return projection, resolved, authored
         if indexed and decision is not None:
             if not isinstance(decision, dict) or set(decision) != {'fact_indices', 'applicability', 'evidence_refs'}:
@@ -173,9 +181,9 @@ def split(raw, *, indexed=False, cited_pages=None):
         return None
 
 
-def bind(answer, receipt, *, indexed=False, cited_pages=None):
+def bind(answer, receipt, *, indexed=False, cited_pages=None, bound_facts=False):
     """Reconstruct the projected answer and bind a post-completion adapter receipt."""
-    envelope = split(answer['text'], indexed=indexed, cited_pages=cited_pages)
+    envelope = split(answer['text'], indexed=indexed, cited_pages=cited_pages, bound_facts=bound_facts)
     if not isinstance(receipt, dict) or type(receipt.get('stored')) is not bool:
         raise ValueError("Invalid terminal receipt")
     if envelope is None and receipt != {"stored": False, "reason": "invalid_envelope"}:

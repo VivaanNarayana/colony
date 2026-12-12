@@ -13,9 +13,9 @@ from .task_evidence import handle, verified_reads
 
 SKIP_REASONS = ("standalone_value", "unsupported_or_mixed", "sensitive", "already_saved", "not_reusable")
 INSTRUCTION = (
-    "End each fact with [path:start-end] citations; list those ranges in sources. "
-    "Save newly established reusable behavior with cited_answer and its scope, including derived counts "
-    "or timings. Otherwise select the applicable skip reason. Do not claim storage."
+    "Give each fact plain text and its supporting path:start-end refs. Save reusable behavior with "
+    "cited_answer and scope, including derived counts or timings. Otherwise select a skip reason. "
+    "Do not claim storage."
 )
 CITATION = re.compile(r"([\w.-]+(?:/[\w.-]+)*):([1-9][0-9]{0,8})-([1-9][0-9]{0,8})")
 # The parenthesized form also accepts the inline citations in historical public answers.
@@ -107,7 +107,27 @@ def _fact_citations(fact):
     return cited
 
 
-def materialize(public, decision, pages):
+def project_facts(facts):
+    """Render only authored bindings. Keep the public answer even on a rejected save."""
+    if not isinstance(facts, list):
+        raise ValueError("Invalid facts")
+    rendered, sources = [], {}
+    valid = bool(facts)
+    for fact in facts:
+        if (not isinstance(fact, dict) or set(fact) != {"text", "refs"}
+                or not isinstance(fact["text"], str) or not isinstance(fact["refs"], list)
+                or not all(isinstance(ref, str) for ref in fact["refs"])):
+            raise ValueError("Invalid fact binding")
+        text, refs = fact["text"], fact["refs"]
+        if (not text.strip() or not refs or len(set(refs)) != len(refs)
+                or re.search(r"(?:[\[(][\x60]?[\w./-]+|[\w/-]+\.[\w.-]+):\d", text) or CITATION.search(text) or any(not CITATION.fullmatch(ref) for ref in refs)):
+            valid = False
+        rendered.append(text + "".join(f" [{ref}]" for ref in refs))
+        sources.update(dict.fromkeys(refs))
+    return {"facts": rendered, "sources": list(sources)}, valid
+
+
+def materialize(public, decision, pages, *, bindings_valid=None):
     """Preserve the public facts and resolve their citations for one-shot publication."""
     if (not isinstance(decision, dict) or set(decision) != {"mode", "applicability"}
             or decision["mode"] != "cited_answer" or not isinstance(decision["applicability"], str)):
@@ -119,13 +139,16 @@ def materialize(public, decision, pages):
         return {}
     if not sources or len(set(sources)) != len(sources):
         return {"rejection": "invalid_citation_format"}
-    cited = set()
-    for fact in facts:
-        refs = _fact_citations(fact)
-        if refs is None:
-            return {"rejection": "invalid_citation_format"}
-        cited.update(refs)
-    if cited != set(sources):
+    if bindings_valid is None:
+        # Historical string facts have no explicit per-fact range bindings.
+        cited = set()
+        for fact in facts:
+            refs = _fact_citations(fact)
+            if refs is None:
+                return {"rejection": "invalid_citation_format"}
+            cited.update(refs)
+        bindings_valid = cited == set(sources)
+    if not bindings_valid:
         return {"rejection": "invalid_citation_format"}
     ranges = []
     for source in sources:

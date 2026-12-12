@@ -178,3 +178,67 @@ def test_declared_skip_is_private_and_cannot_bind_a_save(reason):
     with pytest.raises(ValueError, match='Unbound'):
         terminal.bind(answer, {'stored': True, 'id': 'x'}, cited_pages={'a.py': 1})
     assert terminal.split(raw.replace(reason, 'bogus'), cited_pages={'a.py': 1})[1] == {}
+
+
+@pytest.mark.parametrize('workload', ['gateway', 'worker'])
+def test_bound_facts_preserve_final_qualification_and_public_ranges(workload):
+    from jsonschema import Draft202012Validator
+
+    examples = json.loads((Path(__file__).parent / 'fixtures/bound-writers.json').read_bytes())
+    packet = examples[workload]
+    schema = json.loads(Path(terminal.__file__).with_name('bound-terminal.schema.json').read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    validator.validate(packet)
+    refs = [ref for fact in packet['facts'] for ref in fact['refs']]
+    pages = {ref.split(':')[0]: [(1, 7, f'issued-{i}')] for i, ref in enumerate(refs)}
+    raw = json.dumps(packet)
+    public, result, selection = terminal.split(raw, cited_pages=pages, bound_facts=True)
+    answer = json.loads(public)
+    assert answer['sources'] == refs and selection == packet['publication']
+    assert result['content'] == '\n'.join(answer['facts'])
+    assert result['evidence_refs'] == ['issued-0', 'issued-1', 'issued-2']
+    assert 'issued-' not in public and 'publication' not in public
+    assert terminal.split(raw, cited_pages=pages) is None
+    assert not validator.is_valid({**packet, 'sources': refs})
+    if workload == 'gateway':
+        assert answer['facts'][-1].endswith('a total deadline. [handler.py:4-7] [client.py:1-5]')
+        legacy = copy.deepcopy(answer)
+        legacy['facts'][-1] = legacy['facts'][-1].split(' [handler.py')[0].replace(
+            'third response.', 'third response [handler.py:4-7] [client.py:1-5].')
+        assert cited_answer.materialize(legacy, selection, pages) == {'rejection': 'invalid_citation_format'}
+        assert terminal.split(json.dumps({**legacy, 'publication': selection}),
+                              cited_pages=pages, bound_facts=True) is None
+
+
+def test_bound_sources_deduplicate_across_facts_and_respect_skips():
+    packet = {'facts': [{'text': 'A.', 'refs': ['a.py:1-1', 'b.py:1-1']},
+                        {'text': 'B.', 'refs': ['a.py:1-1']}],
+              'publication': {'mode': 'cited_answer', 'applicability': 'scope'}}
+    pages = {'a.py': [(1, 1, 'a')], 'b.py': [(1, 1, 'b')]}
+    public, decision, _ = terminal.split(json.dumps(packet), cited_pages=pages, bound_facts=True)
+    assert json.loads(public) == {'facts': ['A. [a.py:1-1] [b.py:1-1]', 'B. [a.py:1-1]'],
+                                  'sources': ['a.py:1-1', 'b.py:1-1']}
+    assert decision['evidence_refs'] == ['a', 'b']
+    for reason in cited_answer.SKIP_REASONS:
+        packet['publication'] = reason
+        assert terminal.split(json.dumps(packet), cited_pages=pages, bound_facts=True) == (public, None, reason)
+
+
+@pytest.mark.parametrize('text,refs', [
+    ('No supporting range.', []), ('Duplicate.', ['a.py:1-1'] * 2),
+    ('Inline [a.py:1-1]. Tail.', ['a.py:1-1']), ('Forged.', ['fake.py:1-1']),
+    ('Wrong range.', ['a.py:1-9']), ('Invalid.', ['a.py:1-1] [b.py:2-2']),
+    ('Traversal.', ['../a.py:1-1']), ('', ['a.py:1-1']), ('Inline [a.py:1]', ['a.py:1-1']),
+])
+def test_invalid_binding_preserves_answer_and_cannot_bind_a_save(text, refs):
+    packet = {'facts': [{'text': 'Valid.', 'refs': ['a.py:1-1']}, {'text': text, 'refs': refs}],
+              'publication': {'mode': 'cited_answer', 'applicability': 'scope'}}
+    raw = json.dumps(packet)
+    options = {'cited_pages': {'a.py': [(1, 1, 'a')]}, 'bound_facts': True}
+    answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+    public, selection, _ = terminal.split(raw, **options)
+    assert not selection.get('evidence_refs')
+    assert json.loads(public)['facts'][1].startswith(text)
+    with pytest.raises(ValueError, match='Unbound'):
+        terminal.bind(answer, {'stored': True, 'id': 'forged'}, **options)

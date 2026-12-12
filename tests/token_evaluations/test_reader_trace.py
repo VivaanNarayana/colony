@@ -35,6 +35,7 @@ def test_unresolved_trace_never_promises_complete_files(tmp_path, change):
     record, files = record_for(tmp_path, trace_changes=change)
     reader_trace.verify_sources(record, tmp_path, files, QUESTION, 6)
     assert 'trace has gaps' in reader_trace.instructions(record, 6)
+    assert reader_trace.budget_for(record)['completed_paths'] == []
     assert reader_trace.projection(record)['pages'][0]['content'] == 'attempts = 3'
 
 
@@ -43,10 +44,12 @@ def test_partial_and_redacted_files_require_gap_guidance(tmp_path):
         content='attempts', complete_file=False, start_offset=0, end_offset=8, next_offset=8))
     reader_trace.verify_sources(record, tmp_path, files, QUESTION, 6)
     assert 'trace has gaps' in reader_trace.instructions(record, 6)
+    assert reader_trace.budget_for(record)['completed_paths'] == []
     assert reader_trace.projection(record)['pages'][0]['next_offset'] == 8
     record, files = record_for(tmp_path, source=b'password = "example"\n', page_changes=dict(content='[REDACTED]'))
     reader_trace.verify_sources(record, tmp_path, files, QUESTION, 6)
     assert 'trace has gaps' in reader_trace.instructions(record, 6)
+    assert reader_trace.budget_for(record)['completed_paths'] == []
 
 
 def test_reject_false_completeness_or_stale_source_before_delivery(tmp_path):
@@ -56,6 +59,7 @@ def test_reject_false_completeness_or_stale_source_before_delivery(tmp_path):
     record, files = record_for(tmp_path)
     reader_trace.verify_sources(record, tmp_path, files, QUESTION, 6)
     assert 'read in full' in reader_trace.instructions(record, 6)
+    assert reader_trace.budget_for(record)['completed_paths'] == ['handler.py']
     (tmp_path / 'handler.py').write_text('attempts = 9\n')
     with pytest.raises(ValueError, match='current source'):
         reader_trace.verify_sources(record, tmp_path, files, QUESTION, 6)

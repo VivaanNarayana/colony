@@ -206,7 +206,7 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
         schema = ANSWER_SCHEMA
         if terminal_writer:
             name = "indexed-terminal.schema.json" if protocol['target'].get('indexed_terminal_save') else "terminal-answer.schema.json"
-            schema = schema.with_name("cited-terminal.schema.json" if cited_pages else name)
+            schema = schema.with_name("bound-terminal.schema.json" if cited_pages else name)
         args += ["--output-schema", str(schema)]
     for feature in host_features:
         args += ["--enable", feature]
@@ -329,7 +329,8 @@ def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, ci
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
                    verified_reader=initial_trace.verified_reader(record),
                    reader=record if initial_trace.reader_record(record) else None)
-    suffix = initial_trace.suffix(record, terminal=terminal_writer, legacy=protocol['target'].get('legacy_terminal_prompt'))
+    suffix = initial_trace.suffix(record, terminal=terminal_writer, bound_facts=bool(cited_pages),
+                                  legacy=protocol['target'].get('legacy_terminal_prompt'))
     return (body + suffix).encode("utf-8")
 
 
@@ -448,6 +449,7 @@ def execute_live(run_dir, authorization, auth_home):
                             if terminal_active:
                                 writer.cited_pages = cited_pages
                                 if cited_pages:
+                                    writer.bound_facts = True
                                     writer.reserve_cited_save()
                             prompt = _first_prompt(selected, task, guidance, record,
                                                    terminal_writer=terminal_active, cited_pages=cited_pages)
@@ -495,7 +497,8 @@ def execute_live(run_dir, authorization, auth_home):
                             state = "failed"
                         answer = extract_answer(log, protocol["output"]["answer_policy"])
                         if terminal_receipt is not None:
-                            answer = terminal.bind(answer, terminal_receipt, indexed=indexed, cited_pages=cited_pages)
+                            answer = terminal.bind(answer, terminal_receipt, indexed=indexed,
+                                                   cited_pages=cited_pages, bound_facts=writer.bound_facts)
                         row = {**{k: invocation[k] for k in ("id", "arm", "workload", "task")}, "state": state,
                                "seconds": time.monotonic() - start, "events": log.name,
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}

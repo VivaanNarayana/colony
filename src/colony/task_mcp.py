@@ -400,6 +400,7 @@ class TaskMCP(FastMCP):
         self._startup_files = None
         self._prepared_startup = None
         self._reader_trace_supplied = False
+        self._reader_completed = ()
         self._startup_publish_visible = False
         self._startup_source_route = False
         if startup_files is not None:
@@ -803,7 +804,7 @@ class TaskMCP(FastMCP):
         tools = await super().list_tools()
         if self._reader_trace_supplied:
             descriptions = {
-                "read": ('Read only missing lines or later changes. Use path or batch=[{"path":"..."}]. '
+                "read": ('Only missing lines or changes since capture. Use path or batch=[{"path":"..."}]. '
                          'One unit per entry. Continue a partial page at next_offset with the same path and range.'),
                 "trace_read": ("Only for missing dependencies. Each file costs one unit, including imports. "
                                "Limit max_files to the remaining allowance."),
@@ -839,7 +840,7 @@ class TaskMCP(FastMCP):
             return ("Call research() first. Use validated excerpts and read missing lines by path. "
                     + self._base_instructions)
         if self._reader_trace_supplied:
-            return "Caller trace supplied. Read only gaps or later changes. Use the latest budget."
+            return "Caller trace supplied. Read only gaps or changes since capture. Use the latest budget."
         if self._caller_read:
             return ("Start trace_read at the calling entry point. Include a named adapter only for internal counts. "
                     "Cite the caller and delivered lines. " + self._base_instructions)
@@ -960,7 +961,18 @@ class TaskMCP(FastMCP):
         # Never fall back to the pre-trace balance after an interrupted read.
         self._prepared_startup = "Check the latest research budget before reading."
         blocks = await self.call_tool("trace_read", arguments)
-        self._prepared_startup = startup.reader_instructions(self._read_access.admitted - before)
+        admitted = self._read_access.admitted - before
+        trace = json.loads(blocks[0].text)
+        pages = trace.get("results", [])
+        if (pages and trace.get("read_accounting") == {"admitted": admitted, "succeeded": admitted, "denied": 0}
+                and len(pages) == admitted and trace.get("pending_paths") == []
+                and trace.get("pending_truncated") is False
+                and not trace.get("unresolved_paths") and not trace.get("unresolved_truncated")
+                and all(p.get("complete_file") is True and p.get("evidence_ref") and p.get("start_line") == 1
+                        and not {"error", "next_offset", "start_offset", "end_offset"}.intersection(p)
+                        and isinstance(p.get("content"), str) and "[REDACTED]" not in p["content"] for p in pages)):
+            self._reader_completed = tuple(page["path"] for page in pages)
+        self._prepared_startup = startup.reader_instructions(admitted, self._reader_completed)
         self._reader_trace_supplied = True
         return {"arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}

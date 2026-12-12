@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 RECORD_SUFFIXES = {'adapter': '.startup.adapter.jsonl', 'wire': '.startup.wire.json'}
-STARTUP_RECEIPT = 'colony.startup-file-evaluation/2'
+STARTUP_RECEIPT = 'colony.startup-file-evaluation/3'
 # The older label remains in use on previously released targets.
 HINT_PREFIXES = ('Task paths: ', 'read(batch): ')
 
@@ -28,9 +28,16 @@ def sha256(text):
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def _reader_instructions(scope, remaining):
-    # Independently reconstruct the complete, one-use prepared-reader wire message.
-    return f'Task paths: {scope} End files. {remaining} left. Caller trace supplied. Read only gaps or later changes.'
+def _reader_instructions(scope, remaining, completed):
+    # Rebuild the ordered labels from the authorized inventory, never from page text.
+    guidance = 'Trace has gaps. Check missing evidence.'
+    if completed:
+        paths = json.loads(scope)
+        if not set(completed).issubset(paths):
+            raise ValueError('Startup file accounting: unknown reader path')
+        scope = json.dumps({p: 'read' if p in completed else 'other' for p in paths}, separators=(',', ':'))
+        guidance = 'Cite reads. Refresh only for changes since capture.'
+    return f'Task paths: {scope} End files. {remaining} left. {guidance}'
 
 
 class StartupJournal:
@@ -52,13 +59,13 @@ class StartupJournal:
         self.charged = True
         self.remaining = receipt['remaining_units']
 
-    def initialize(self, instructions, *, reader_remaining=None):
+    def initialize(self, instructions, *, reader_remaining=None, completed_paths=()):
         if not self.initialized:
             hint_present = instructions.startswith(HINT_PREFIXES)
             extra = {}
             if reader_remaining is not None:
                 if (not self.charged or type(reader_remaining) is not int or not 0 <= reader_remaining < self.remaining
-                        or instructions != _reader_instructions(self.scope, reader_remaining)):
+                        or instructions != _reader_instructions(self.scope, reader_remaining, completed_paths)):
                     raise ValueError('Reader startup does not match the charged scope and remaining budget')
                 extra['reader_remaining'] = reader_remaining
             elif hint_present:
@@ -143,10 +150,13 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
         initialization = values[0]
         if reader_budget is not None:
             left = initialization['reader_remaining']
+            paths_read = reader_budget.get('completed_paths', ())
             _require(receipt and initialization['hint_present'] and type(left) is int
                      and 0 <= left < receipt['remaining_units']
                      and left == reader_budget['remaining'] == receipt['remaining_units'] - reader_budget['admitted']
-                     and initialization['instructions_sha256'] == sha256(_reader_instructions(scope_json(files), left)),
+                     and (not paths_read or (not reader_budget['denied'] and len(set(paths_read)) == len(paths_read)
+                          == reader_budget['admitted'] == reader_budget['succeeded']))
+                     and initialization['instructions_sha256'] == sha256(_reader_instructions(scope_json(files), left, paths_read)),
                      'prepared reader balance or instructions changed')
         _require(type(initialization['hint_present']) is bool
                  and (not initialization['hint_present'] or receipt is not None)

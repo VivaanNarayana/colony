@@ -92,7 +92,7 @@ def verify_lookup(record, identity, question):
     events(record)
 
 
-def terminal_trace_input(record):
+def terminal_trace_input(record, *, bound_facts=False):
     """Project a complete first batch for the prompt. The journal retains the issued refs."""
     blocks = []
     for block in record['result']['content']:
@@ -109,18 +109,22 @@ def terminal_trace_input(record):
                 raise ValueError('Invalid terminal batch selectors')
             for page in pages:
                 del page['evidence_ref']
+            if bound_facts:
+                # Ranges are the only author-visible selectors on this route.
+                del payload['evidence_refs']
             block = {**block, 'text': json.dumps(payload, separators=(',', ':'))}
         blocks.append(block)
     return {**record, 'result': {'content': blocks}}
 
 
-def suffix(record, *, terminal=False, legacy=False):
+def suffix(record, *, terminal=False, legacy=False, bound_facts=False):
     if terminal:
         from .terminal import LEGACY_INSTRUCTION
         frame = LEGACY_INSTRUCTION if legacy else ''
         if record is None:
             return frame
-        return (frame or TRACE_FRAME) + json.dumps(terminal_trace_input(record), separators=(',', ':')) + '\n'
+        projected = terminal_trace_input(record, bound_facts=bound_facts)
+        return (frame or TRACE_FRAME) + json.dumps(projected, separators=(',', ':')) + '\n'
     if reader_record(record):
         from .reader_trace import projection
         return TRACE_FRAME + json.dumps(projection(record), ensure_ascii=False, separators=(',', ':')) + '\n'

@@ -292,7 +292,9 @@ def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_pat
                   'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
     path = tmp_path / 'prompts/writer.txt'
     path.parent.mkdir()
-    suffix = initial_trace.suffix(record, terminal=True)
+    suffix = initial_trace.suffix(record, terminal=True, bound_facts=cited)
+    assert (body + suffix).encode() == native._first_prompt(protocol, task, guidance, record,
+                                                            terminal_writer=True, cited_pages=pages)
     instruction = cited_answer.INSTRUCTION if cited else terminal.INSTRUCTION
     assert body.count(instruction) == 1 and instruction not in suffix
     if cited:
@@ -301,7 +303,7 @@ def test_terminal_prompt_binds_alias_projection_and_retains_raw_evidence(tmp_pat
         invocation['prompt_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
         with pytest.raises(ValueError, match='frozen prompt body changed'):
             receipt._prompt(tmp_path, invocation, protocol, task, 'colony')
-    assert ref not in suffix and 'batch:caller.py' in suffix and page['content'] in suffix
+    assert ref not in suffix and ('batch:caller.py' in suffix) is not cited and page['content'] in suffix
     assert ref in record['result']['content'][0]['text']
     for retained in (suffix, terminal.INSTRUCTION + json.dumps(record, separators=(',', ':')) + '\n'):
         path.write_bytes((body + retained).encode())

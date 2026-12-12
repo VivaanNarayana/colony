@@ -40,6 +40,13 @@ def test_abrupt_shutdown_retains_only_observed_facts(tmp_path):
     assert observation(tmp_path, 'attempt', '0' * 64)['status'] == 'unavailable'
 
 
+def test_wire_hashes_follow_observed_refresh_order(tmp_path):
+    events = [dict(event='catalog_size', sha256=k * 64, bytes=42) for k in 'ab']
+    assert observe(tmp_path, events)['wire_sha256'] == {'catalog': ['a' * 64, 'b' * 64]}
+    events[0]['sha256'] = 'not a hash'
+    assert 'wire_sha256' not in observe(tmp_path, events)
+
+
 def test_partial_attempts_do_not_invent_outcomes_or_preserve_stale_refresh(tmp_path):
     events = EVENTS + [{'event': 'publication_attempt'}, {'event': 'tools_list_changed'}]
     result = observe(tmp_path, events)
@@ -80,8 +87,8 @@ def test_event_order_bounds_and_truncation_fail_closed(tmp_path):
 
 def test_new_collector_does_not_reinterpret_historical_protocols(tmp_path):
     spec = manifest(tmp_path)
-    assert spec['contract'] == 'colony.token-evaluation/33'
-    for version in (15, 16, 19):
+    assert spec['contract'] == 'colony.token-evaluation/34'
+    for version in (15, 16, 19, 33):
         with pytest.raises(ValueError, match='original pinned collector'):
             validate_contract({**spec, 'contract': f'colony.token-evaluation/{version}'})
 
