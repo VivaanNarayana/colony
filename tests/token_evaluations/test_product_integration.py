@@ -66,6 +66,8 @@ def source_facts(root, workload):
 
 @pytest.mark.parametrize("snapshot,overrides,stop_at,submissions,waits", [
     ("v1", {}, None, 4, [250, 250, 250]),
+    ("v1", {}, 4, 4, [250, 250, 250]),  # Non-retryable at the ceiling is not an early stop.
+    ("v1", {}, 1, 1, []),
     ("v2", {}, None, 5, [400, 400, 400, 400]),
     ("v2", {"attempts": 1}, None, 1, []),
     ("v2", {}, 2, 2, [400]),

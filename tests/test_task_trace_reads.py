@@ -570,6 +570,7 @@ def test_wait_count_trace_charges_refresh_and_does_not_repeat_guidance(identity,
     record = asyncio.run(server.prepare_initial_reader_trace())
     trace = json.loads(record["result"]["content"][0]["text"])
     assert "maximum wait count" in trace["count_guidance"]
+    assert [p["path"] for p in trace["results"]].count("policy.py") == 1
     assert len(charges) == 3
     # Changing an observed dependency must still allow a fresh, charged read.
     (repo / "policy.py").write_text("value=7\n")

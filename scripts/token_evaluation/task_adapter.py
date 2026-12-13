@@ -103,6 +103,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                     probe = {**probe, 'route': 'terminal' if self.terminal_writer_ready else 'ordinary'}
                 startup.initialize(instructions, reader_remaining=self._reader_remaining, writer_probe=probe,
                                    source_remaining=self._source_remaining,
+                                   writer_remaining=getattr(self, 'writer_remaining', None),
                                    completed_paths=getattr(self, '_reader_completed', ()))
             return instructions
 

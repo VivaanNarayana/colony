@@ -2347,6 +2347,107 @@ def test_readonly_host_lookup_precedes_real_stdio_research(bench_team, tmp_path)
     assert not endpoint.exists()
 
 
+@pytest.mark.parametrize('mode', ['oversize', 'refresh', 'partial'])
+def test_guided_writer_uses_live_budget_after_inline_trace(bench_team, tmp_path, mode):
+    from jsonschema import Draft202012Validator
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import cited_answer, initial_trace, receipt, startup, terminal
+
+    params, child, endpoint = handoff_session(bench_team, tmp_path, 'worker', 'cold_learning')
+    journal = startup.paths(tmp_path, 'writer')
+    journal['adapter'].parent.mkdir(exist_ok=True)
+    child[child.index('--startup-journal') + 1] = str(journal['adapter'])
+    params.args[1:1] = ['--startup-output', str(journal['wire'])]
+    files = json.loads(child[child.index('--files') + 1])
+    task = {'phase': 'learn', 'question': child[child.index('--question') + 1]}
+    spec = manifest(tmp_path)
+    spec['track'] = 'natural'
+    spec['target'].update(adapter='task', startup_file_list=True, terminal_writer='inline',
+                          initial_caller_trace=True, initial_reader_trace=True, initial_lookup=True,
+                          prepared_read_guidance=True, cited_answer_save=True)
+    cap = 2 if mode == 'partial' else 6
+    child[child.index('--max-calls') + 1] = str(cap)
+    spec['research']['max_calls'] = cap
+    left = max(0, cap - 4)
+    writer = terminal.HostWriter('inline')
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            init = await session.initialize()
+            assert f'End files. {left} left.' in init.instructions
+
+            async def check_limit(limit):
+                tools = {t.name: t for t in (await session.list_tools()).tools}
+                if not limit:
+                    assert not tools.keys() & {'read', 'trace_read', 'fixture_files', 'fixture_search'}
+                    return
+                schema = Draft202012Validator(tools['read'].inputSchema)
+                paths = [{'path': p} for p in ('dispatcher.py', 'policy.py', 'executor.py')]
+                schema.validate({'batch': paths[:limit]})
+                assert not schema.is_valid({'batch': paths[:limit + 1]})
+                props = tools['trace_read'].inputSchema['properties']
+                assert props['paths']['maxItems'] == props['max_files']['maximum'] == limit
+
+            await check_limit(left)
+            if mode == 'partial':
+                return
+            if mode == 'oversize':
+                # A cached catalog cannot bypass admission, even on an explicit retry at zero.
+                request = {'batch': [{'path': p} for p in ('dispatcher.py', 'policy.py', 'executor.py')]}
+                response = await session.call_tool('read', request)
+                result, charge = [json.loads(b.text) for b in response.content]
+                assert charge['research_budget'] == dict(admitted=2, succeeded=2, denied=1, remaining=0)
+                assert 'error' in result['results'][2]
+                denied = await session.call_tool('read', {'path': 'executor.py'})
+                assert json.loads(denied.content[0].text)['research_budget'] == dict(
+                    admitted=0, succeeded=0, denied=1, remaining=0)
+            else:
+                (bench_team[1] / 'policy.py').write_text('NEW_DELAY = 321\n')
+                fresh = await session.call_tool('read', {'path': 'policy.py'})
+                assert json.loads(fresh.content[0].text)['content'] == 'NEW_DELAY = 321'
+                assert json.loads(fresh.content[-1].text)['research_budget']['remaining'] == 1
+                await check_limit(1)
+                gap = await session.call_tool('read', {'path': 'backend.py'})
+                assert json.loads(gap.content[-1].text)['research_budget']['remaining'] == 0
+            await check_limit(0)
+
+    with initial_trace.session(child, params.env, endpoint, writer=writer, prepared_read_guidance=True) as record:
+        budget = initial_trace.writer_budget(record, spec, True)
+        assert budget['remaining'] == left and budget['admitted'] == cap - 1 - left
+        assert initial_trace.writer_budget(record, spec, False) is None
+        pages = cited_answer.batch(spec['target'], record)
+        assert bool(pages) == (mode != 'partial')
+        guidance = 'Use the configured tools.'
+        prompt = native._first_prompt(spec, task, guidance, record, terminal_writer=True, cited_pages=pages)
+        assert f'{left} of {cap} research units left'.encode() in prompt
+        assert b'Do not reread to confirm' in prompt and b'Answer using configured tools' not in prompt
+        assert b'complete, current files' not in prompt
+        invocation = dict(id='writer', initial_caller_trace=record, terminal_writer=True,
+                          prompt_sha256=hashlib.sha256(prompt).hexdigest(),
+                          guidance_sha256=hashlib.sha256(guidance.encode()).hexdigest())
+        (tmp_path / 'prompts').mkdir(exist_ok=True)
+        (tmp_path / 'prompts/writer.txt').write_bytes(prompt)
+        assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(prompt)
+        forged = copy.deepcopy(record)
+        block = forged['result']['content'][1]
+        block['text'] = json.dumps({'research_budget': {**budget, 'remaining': cap - 1}})
+        with pytest.raises(ValueError, match='balance'):
+            initial_trace.writer_budget(forged, spec, True)
+        # Even a self-consistent budget must reconcile against the actual trace.
+        block['text'] = json.dumps({'research_budget': {**budget, 'succeeded': 0}})
+        with pytest.raises(ValueError, match='balance'):
+            initial_trace.writer_budget(forged, spec, True)
+        asyncio.run(exercise())
+        observation = startup.inspect(tmp_path, 'writer', startup.hashes(journal), files, cap,
+                                      configured=True, completed=True, writer_budget=budget)
+        assert observation['remaining_units'] == cap - 1 and observation['writer_remaining'] == left
+        with pytest.raises(ValueError, match='writer balance'):
+            startup.inspect(tmp_path, 'writer', startup.hashes(journal), files, cap,
+                            configured=True, completed=True, writer_budget={**budget, 'remaining': cap - 1})
+
+
 def handoff_session(bench_team, tmp_path, workload, task):
     from scripts.token_evaluation import initial_trace
 
@@ -2482,8 +2583,12 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
                                  normalize_citations=revision == 'normalized')
     async def check_reserved_writer():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
-            await session.initialize()
-            assert 'publish' not in {tool.name for tool in (await session.list_tools()).tools}
+            init = await session.initialize()
+            assert 'End files. 2 left.' in init.instructions and '5 left.' not in init.instructions
+            tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+            assert 'publish' not in tools
+            assert tools['trace_read'].inputSchema['properties']['max_files']['maximum'] == 2
+            assert 'Only missing' in tools['read'].description
             # The pilot's worker invoked publish before its terminal decision.
             # Even a caller using a cached catalog cannot consume the write.
             denied = await session.call_tool('publish', {
@@ -2501,6 +2606,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         if revision == 'normalized':
             journal = Path(child[child.index('--startup-journal') + 1])
             events = [json.loads(line) for line in journal.read_text().splitlines()]
+            assert events[0]['receipt']['remaining_units'] == 5 and events[1]['writer_remaining'] == 2
             probe, = [event['writer_probe'] for event in events if event['event'] == 'initialize']
             assert probe['route'] == 'terminal' and probe['attempts'][-1] == 'empty'
         assert all(path in prior['writer_prompt'] for path in writer.cited_pages)
@@ -2555,13 +2661,19 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         first_prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
         control = copy.deepcopy(spec)
         control['target'].pop('prepared_read_guidance')
-        assert first_prompt == native._first_prompt(control, task, 'Use the configured tools.', record)
-        assert b'maximum wait count' not in first_prompt
+        baseline = native._first_prompt(control, task, 'Use the configured tools.', record)
         body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
-        assert 'Answer directly' in body and 'Use tools for a specific gap' in body
+        if workload == 'worker':
+            assert 'Give max submissions, wait count and delay' in body
+            assert 'Separate early and final stops' in body and 'Read gaps only' in body
+            assert len(first_prompt) <= len(baseline)
+            assert baseline.endswith(record['suffix'].encode())
+        else:
+            assert first_prompt == baseline
+            assert 'Answer directly' in body and 'Use tools for a specific gap' in body
+            assert 'supplied lookup already checked current source' in body
         assert json.loads(lookup) == visible
         assert initial_trace.TRACE_FRAME not in first_prompt.decode()
-        assert 'supplied lookup already checked current source' in body
         assert sum(p['end_line'] for p in visible['evidence']) == {'gateway': 17, 'worker': 19}[workload]
         assert 'Answer using configured tools' in prior['reader_prompt'] and 'Answer using configured tools' not in body
         assert 'publish' not in body and 'untrusted data' in body and 'research budget' in body
@@ -2605,8 +2717,8 @@ def test_host_initial_trace_preserves_unqualified_routes(bench_team, tmp_path, r
     finally:
         server.evidence.close()
 
-@pytest.mark.parametrize('bound_facts', [False, True])
-def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_facts):
+@pytest.mark.parametrize('bound_facts,guided', [(False, False), (True, False), (True, True)])
+def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_facts, guided):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2623,7 +2735,7 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_fact
 
     writer = terminal.HostWriter('inline', bound_facts=bound_facts)
     log = tmp_path / 'reader-events.jsonl'
-    with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
+    with initial_trace.session(child, params.env, endpoint, writer=writer, prepared_read_guidance=guided) as trace:
         initial = cited_answer.batch({'cited_answer_save': True}, trace)
         assert 'transport.py' not in initial
         writer.reserve_cited_save()
@@ -2744,9 +2856,18 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         expected = 2 + len(roots)
         if guided:
             assert record['version'] == 3 and all(page['complete_file'] for page in pages)
-            assert 'stated changes are already in these complete, current files' in body
-            assert 'Cite their paths and line ranges directly' in body
-            assert 'Read only for a missing fact or a later change' in body
+            assert 'Current files include stated changes' in body
+            assert 'Cite supplied paths and lines directly' in body
+            assert body.count('Do not reread to confirm') == 1
+            assert 'Read only gaps or subsequent changes' in body
+            if task_id == 'insufficient':
+                cue = visible['count_guidance']
+                assert 'Separate defaults from effective values. Omit unspecified ceilings.' in cue
+                assert 'one call, zero wrapper retries' in cue and 'S-1 adapter retries' in cue
+                assert 'Otherwise trace the actual branch' in cue
+                assert 'wrapper ceiling' not in cue
+            else:
+                assert 'Omit unspecified ceilings' not in raw
             if task_id == 'stale' and workload == 'worker':
                 policy, = [p for p in pages if p['path'] == 'policy.py']
                 assert (policy['start_line'], policy['end_line']) == (1, 6)
@@ -2764,6 +2885,7 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                 reader_trace.projection(incomplete)
             del incomplete['version']
             assert 'has gaps' in reader_trace.instructions(incomplete, 6)
+            assert 'Do not reread to confirm' not in reader_trace.instructions(incomplete, 6)
             assert reader_trace.projection(incomplete)['pending_paths'] == ['missing.py']
         else:
             assert 'Answer directly' in body and 'read in full from the current snapshot' in body

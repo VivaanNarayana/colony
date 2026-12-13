@@ -422,7 +422,11 @@ def test_guided_writer_retries_only_a_transient_probe(identity, monkeypatch, sta
     assert server.writer_probe["attempts"] == (["unauthorized"] if states == ["revoked"] else states)
     assert "private" not in json.dumps(server.writer_probe)
     if expected:
-        assert server._read_remaining() == 2 and server.reserve_terminal_publication()
+        assert server._read_remaining() == server.writer_remaining == 2
+        assert server._startup_files.receipt["remaining_units"] == 5
+        assert "2 left." in asyncio.run(server._initialization_instructions(""))
+        assert "left." not in asyncio.run(server._initialization_instructions("reconnected"))
+        assert server.reserve_terminal_publication()
         assert server.finish_terminal_writer(None)["reason"] == "writer_skipped"
         assert not server.finish_terminal_writer(None)["stored"]
     else:

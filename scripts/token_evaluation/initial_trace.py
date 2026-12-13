@@ -180,6 +180,26 @@ def suffix(record, *, terminal=False, legacy=False, bound_facts=False):
             + json.dumps(record, ensure_ascii=True, separators=(',', ':')) + '\n')
 
 
+def writer_budget(record, protocol, active):
+    """Bind the guided inline writer to both the product trace and the host ledger."""
+    if not active:
+        return None
+    target = protocol['target']
+    if not (target.get('prepared_read_guidance') and target.get('terminal_writer') == 'inline'):
+        return None
+    from .research_budget import receipt
+    if not record or record_key(record) != 'initial_caller_trace':
+        raise ValueError('Missing inline writer trace')
+    blocks = events(record)[0]['item']['result']['content']
+    budget = receipt(blocks[1]) if len(blocks) == 2 else None
+    source = json.loads(blocks[0]['text']) if budget else None
+    if (not budget or not budget['admitted'] or not isinstance(source, dict)
+            or budget['remaining'] + budget['admitted'] != protocol['research']['max_calls'] - 1
+            or source.get('read_accounting') != {k: budget[k] for k in ('admitted', 'denied', 'succeeded')}):
+        raise ValueError('Invalid inline writer trace balance')
+    return budget
+
+
 def verified_reader(record):
     return lookup_record(record) and 'verified_suffix' in record
 

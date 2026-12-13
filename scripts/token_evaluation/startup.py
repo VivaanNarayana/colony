@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 RECORD_SUFFIXES = {'adapter': '.startup.adapter.jsonl', 'wire': '.startup.wire.json'}
-STARTUP_RECEIPT = 'colony.startup-file-evaluation/3'
+STARTUP_RECEIPT = 'colony.startup-file-evaluation/4'
 # The older label remains in use on previously released targets.
 SOURCE_PREFIX = 'Cite supplied lines. Task paths: '
 HINT_PREFIXES = ('Task paths: ', 'read(batch): ', SOURCE_PREFIX)
@@ -39,6 +39,10 @@ def _reader_instructions(scope, remaining, completed):
         scope = json.dumps({p: 'read' if p in completed else 'other' for p in paths}, separators=(',', ':'))
         guidance = 'Cite reads. Refresh only for changes since capture.'
     return f'Task paths: {scope} End files. {remaining} left. {guidance}'
+
+
+def _writer_instructions(scope, remaining):
+    return f'Task paths: {scope} End files. {remaining} left. Caller trace supplied. Read gaps only.'
 
 
 def _validate_probe(probe):
@@ -75,14 +79,20 @@ class StartupJournal:
         self.remaining = receipt['remaining_units']
 
     def initialize(self, instructions, *, reader_remaining=None, completed_paths=(), source_remaining=None,
-                   writer_probe=None):
+                   writer_probe=None, writer_remaining=None):
         if not self.initialized:
             hint_present = instructions.startswith(HINT_PREFIXES)
             extra = {}
             if writer_probe is not None:
                 _validate_probe(writer_probe)
                 extra['writer_probe'] = writer_probe
-            if reader_remaining is not None:
+            if writer_remaining is not None:
+                _require(self.charged and reader_remaining is None and source_remaining is None
+                         and type(writer_remaining) is int and 0 <= writer_remaining < self.remaining
+                         and instructions == _writer_instructions(self.scope, writer_remaining),
+                         'invalid writer startup balance')
+                extra['writer_remaining'] = writer_remaining
+            elif reader_remaining is not None:
                 if (not self.charged or type(reader_remaining) is not int or not 0 <= reader_remaining < self.remaining
                         or instructions != _reader_instructions(self.scope, reader_remaining, completed_paths)):
                     raise ValueError('Reader startup does not match the charged scope and remaining budget')
@@ -149,7 +159,7 @@ def _is_hex(value, size):
 
 
 def inspect(root, identity, expected_hashes, files, maximum, *, configured, completed, reader_budget=None,
-            source_record=None, direct=False):
+            source_record=None, direct=False, writer_budget=None):
     raw = {kind: _read(path) for kind, path in paths(root, identity).items()}
     if not configured:
         _require(expected_hashes is None and not any(raw.values()), 'trace on a disabled arm')
@@ -173,9 +183,19 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
             fields.add('writer_probe')
         if reader_budget is not None:
             fields.add('reader_remaining')
+        if writer_budget is not None:
+            fields.add('writer_remaining')
         _require(len(values) == 1 and _record(values[0], 'initialize', identity, fields),
                  'duplicate or invalid initialization record')
         initialization = values[0]
+        if writer_budget is not None:
+            left = initialization['writer_remaining']
+            _require(receipt and initialization['hint_present'] and type(left) is int
+                     and reader_budget is None and source_record is None
+                     and 0 <= left < receipt['remaining_units']
+                     and left == writer_budget['remaining'] == receipt['remaining_units'] - writer_budget['admitted']
+                     and initialization['instructions_sha256'] == sha256(_writer_instructions(scope_json(files), left)),
+                     'prepared writer balance or instructions changed')
         if source_record is not None:
             budget = source_record['research_budget']
             left = budget['remaining']
@@ -223,6 +243,7 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
         **(receipt or {}),
         **({'writer_probe': initialization['writer_probe']} if initialization and 'writer_probe' in initialization else {}),
         **({'reader_remaining': initialization['reader_remaining']} if delivered and reader_budget is not None else {}),
+        **({'writer_remaining': initialization['writer_remaining']} if delivered and writer_budget is not None else {}),
         'status': status,
         'charged_units': int(receipt is not None),
         'transport_forwarded': delivered,

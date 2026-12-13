@@ -41,6 +41,12 @@ _WAIT_SCHEDULE_GUIDANCE = (
     "State maximum caller submissions, maximum wait count, delay and stopping rule. "
     "Cite configuration, caller and loop. Omit adapter internals and multipliers."
 )
+_EXCEPTION_GUIDANCE = (
+    "Separate defaults from effective values. Omit unspecified ceilings. "
+    "If the first adapter call raises uncaught, count one call, zero wrapper retries. "
+    "For S sends inside it, report S wire attempts and S-1 adapter retries. "
+    "Name the repeating method. Otherwise trace the actual branch."
+)
 RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
 RETRY_GUIDANCE = "Report wire counts only when requested and bound. " + RETRY_OUTCOME
 ANSWER_POLICY = (
@@ -452,7 +458,7 @@ class TaskMCP(FastMCP):
             self._base_instructions += " " + PUBLICATION_POLICY
 
         count_guidance = None
-        self._guide_wait_schedule = False
+        self._verified_count_guidance = None
         if outer_count:
             scope = ("Save and answer at the caller interface only." if self._may_publish
                      else "The requested count ends at the caller's method call.")
@@ -469,7 +475,8 @@ class TaskMCP(FastMCP):
                           "the caller receives. Cite configuration, wiring and loop.")
             else:
                 detail = "Cite the configuration, caller and loop. Omit internal counts, hypothetical multipliers and adapter examples."
-                self._guide_wait_schedule = prepared_read_guidance and independent_reader and _requests_wait_schedule(prose)
+                if prepared_read_guidance and independent_reader and _requests_wait_schedule(prose):
+                    self._verified_count_guidance = _WAIT_SCHEDULE_GUIDANCE
             count_guidance = scope + " " + detail
         elif count_task and re.search(
             r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
@@ -481,6 +488,8 @@ class TaskMCP(FastMCP):
                               "Retries exclude the first attempt; an unreached call has zero retries.")
 
         if count_guidance and not outer_count and re.search(r"\b(?:raises?|raised|throws?|thrown)\b", prose, re.I):
+            if prepared_read_guidance and independent_reader:
+                self._verified_count_guidance = _EXCEPTION_GUIDANCE
             count_guidance = ("Start with the first adapter call. If it raises and the wrapper has no matching handler, "
                               "stop there: 1 adapter call, zero wrapper retries. Let S be the sends reached inside that "
                               "one call: total wire attempts = S, adapter retries = S - 1. The wrapper ceiling never "
@@ -499,6 +508,7 @@ class TaskMCP(FastMCP):
         self._batch_refs = {}
         self._terminal_writer = False
         self._inline_terminal_trace = False
+        self.writer_remaining = None
         self._prior_refs = {}
         self._terminal_finished = False
         self._terminal_only_publication = False
@@ -898,8 +908,9 @@ class TaskMCP(FastMCP):
         return changed
 
     def _prepared_limit(self):
-        if (not self.prepared_read_guidance or self._may_publish or self.direct_path is not None
-                or not (self._reader_completed or self._source_delivered)
+        prepared = (self.writer_remaining is not None if self._may_publish
+                    else self._reader_completed or self._source_delivered)
+        if (not self.prepared_read_guidance or self.direct_path is not None or not prepared
                 or not callable(self._read_remaining)):
             return None
         try:
@@ -932,7 +943,7 @@ class TaskMCP(FastMCP):
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
-        if self._reader_trace_supplied or self._source_delivered:
+        if self._reader_trace_supplied or self._source_delivered or self.writer_remaining is not None:
             descriptions = {
                 "read": ('Only missing lines or changes since capture. Use path or batch=[{"path":"..."}]. '
                          'One unit per entry. Continue a partial page at next_offset with the same path and range.'),
@@ -1174,8 +1185,8 @@ class TaskMCP(FastMCP):
             if not fallback or followup_trace_matches(self.question, pages):
                 self._reader_completed = tuple(page["path"] for page in pages)
                 # Refine the existing one-shot cue only after live evidence validation.
-                if self._guide_wait_schedule and not fallback and "count_guidance" in trace:
-                    trace["count_guidance"] = _WAIT_SCHEDULE_GUIDANCE
+                if self._verified_count_guidance and not fallback and "count_guidance" in trace:
+                    trace["count_guidance"] = self._verified_count_guidance
                     blocks[0].text = _compact_json(trace)
         self._prepared_startup = startup.reader_instructions(admitted, self._reader_completed)
         self._reader_trace_supplied = True
@@ -1193,6 +1204,8 @@ class TaskMCP(FastMCP):
             return None
         self._availability_enabled = self._empty_memory_routing
         guided = terminal and self.prepared_read_guidance
+        if guided and not for_handoff and not callable(self._read_remaining):
+            return None
         await self._refresh_availability(cold_writer=guided)
         if (self._availability_state != "empty" or self._stdio_started or startup.decided
                 or self._publication_attempted):
@@ -1218,11 +1231,20 @@ class TaskMCP(FastMCP):
                 "before returning your answer.")
             return None
         arguments = {"paths": [startup.caller_root]}
+        before = self._read_access.admitted
+        self._prepared_startup = "Check the latest research budget before reading."
         blocks = await self.call_tool("trace_read", arguments)
-        self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
-                                  "Publish from supported lines before final. " + self._base_instructions)
-        if terminal:
+        if guided:
+            # Keep the inventory receipt immutable. Activate catalog limits only after the host trace.
+            admitted = self._read_access.admitted - before
+            remaining = self._read_remaining()
+            self._prepared_startup = startup.writer_instructions(admitted, remaining)
+            self.writer_remaining = remaining
+        elif terminal:
             self._prepared_startup = prefix + "Caller trace supplied. Read gaps only."
+        else:
+            self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
+                                      "Publish from supported lines before final. " + self._base_instructions)
         return {"arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 

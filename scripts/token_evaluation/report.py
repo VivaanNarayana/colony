@@ -377,6 +377,8 @@ def _load(run_dir):
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
             completed=state == 'completed', reader_budget=reader_budget,
+            writer_budget=initial_trace.writer_budget(host_trace, arm_protocol(manifest, key[0]),
+                                                      invocation.get('terminal_writer')),
             source_record=host_trace if initial_trace.source_record(host_trace) else None,
             direct=bool(task.get('host_intent', {}).get('direct_path')))
         if 'writer_probe' in startup_observation:

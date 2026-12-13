@@ -72,7 +72,7 @@ def instructions(record, maximum):
     require(budget['remaining'] + budget['admitted'] == maximum - 1, 'Reader trace balance changed')
     if record.get('version') == 3:
         from colony.task_source import answer_instructions
-        return answer_instructions(budget['remaining'], maximum, scalar=False)
+        return answer_instructions(budget['remaining'], maximum, scalar=False, fallback='fallback' in record)
     lead = ('Supplied files were read in full from the current snapshot, including stated changes. Answer directly if sufficient. '
             if _covered(record, data, budget) else
             'The supplied trace has gaps. Cite only delivered lines and qualify missing evidence. ')
