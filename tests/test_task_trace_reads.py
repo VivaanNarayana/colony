@@ -527,11 +527,11 @@ def test_initial_reader_trace_skips_ineligible_scope_before_charging(identity, c
 WAIT_QUESTION = "Give the submission bound and intervening wait schedule."
 
 
-def prepared_reader(identity, monkeypatch, question, *, guided=True):
+def prepared_reader(identity, monkeypatch, question, *, guided=True, extra_paths=()):
     client, repo, _ = identity
     fixture_sources(repo)
     monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
-    paths = ["handler.py", "policy.py", "executor.py"]
+    paths = ["handler.py", "policy.py", "executor.py", *extra_paths]
     allowed = set(paths)
     charges = []
     server = TaskMCP(
@@ -579,9 +579,15 @@ def test_wait_count_trace_charges_refresh_and_does_not_repeat_guidance(identity,
     assert len(charges) == 4
 
 
+@pytest.mark.parametrize("question,generic,extra_paths", [
+    (WAIT_QUESTION, "The requested count ends at the caller", ()),
+    ("How many attempts occur using Backend from backend.py when send raises?",
+     "Start with the first adapter call.", ("backend.py",)),
+])
 @pytest.mark.parametrize("case", ["ordinary", "disabled", "redacted", "unresolved"])
-def test_wait_count_does_not_replace_generic_guidance_outside_verified_traces(identity, monkeypatch, case):
-    server, repo, _, _ = prepared_reader(identity, monkeypatch, WAIT_QUESTION, guided=case != "disabled")
+def test_count_guidance_stays_generic_outside_verified_traces(identity, monkeypatch, case, question, generic, extra_paths):
+    server, repo, _, _ = prepared_reader(identity, monkeypatch, question, guided=case != "disabled",
+                                         extra_paths=extra_paths)
     if case == "redacted":
         (repo / "policy.py").write_text('password = "correcthorsebatterystaple"\n')
     elif case == "unresolved":
@@ -592,8 +598,9 @@ def test_wait_count_does_not_replace_generic_guidance_outside_verified_traces(id
         record = asyncio.run(server.prepare_initial_reader_trace())
         trace = json.loads(record["result"]["content"][0]["text"])
         assert bool(server._reader_completed) == (case == "disabled")
-    assert "The requested count ends at the caller" in trace["count_guidance"]
+    assert generic in trace["count_guidance"]
     assert "maximum wait count" not in trace["count_guidance"]
+    assert "Never multiply by a ceiling" not in trace["count_guidance"]
 
 
 @pytest.mark.parametrize("question", ["How many requests are made?", WAIT_QUESTION])

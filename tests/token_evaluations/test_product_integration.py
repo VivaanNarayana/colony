@@ -69,6 +69,8 @@ def source_facts(root, workload):
     ("v1", {}, 4, 4, [250, 250, 250]),  # Non-retryable at the ceiling is not an early stop.
     ("v1", {}, 1, 1, []),
     ("v2", {}, None, 5, [400, 400, 400, 400]),
+    ("v2", {}, 5, 5, [400, 400, 400, 400]),
+    ("v2", {}, 1, 1, []),
     ("v2", {"attempts": 1}, None, 1, []),
     ("v2", {}, 2, 2, [400]),
     ("v2", {"attempts": 3, "delay_ms": 75}, None, 3, [75, 75]),
@@ -79,12 +81,43 @@ def test_worker_wait_count_and_placement(snapshot, overrides, stop_at, submissio
     options = runpy.run_path(str(root / "policy.py"))["policy"]("priority", overrides)
     execute = runpy.run_path(str(root / "executor.py"))["execute"]
     backend = Mock()
-    backend.submit.side_effect = [Mock(retryable=i != stop_at) for i in range(1, submissions + 1)]
+    results = [Mock(retryable=i != stop_at) for i in range(1, submissions + 1)]
+    backend.submit.side_effect = results
     schedule = []
-    execute(backend, "job", options["attempts"], options["delay_ms"],
-            lambda delay: schedule.append((backend.submit.call_count, delay)))
+    result = execute(backend, "job", options["attempts"], options["delay_ms"],
+                     lambda delay: schedule.append((backend.submit.call_count, delay)))
+    assert result is results[-1]
     assert backend.submit.call_count == submissions
     assert schedule == list(enumerate(waits, start=1))
+
+
+@pytest.mark.parametrize("queue,overrides,limit,delay", [
+    ("default", {}, 2, 100), ("priority", {}, 4, 250), ("priority", {"attempts": 1, "delay_ms": 75}, 1, 75),
+])
+@pytest.mark.parametrize("outcome", ["escapes", "handled", "success", "retryable"])
+def test_worker_counts_only_reached_submit_and_send_calls(queue, overrides, limit, delay, outcome):
+    root = FIXTURES / "worker/v1"
+    options = runpy.run_path(str(root / "policy.py"))["policy"](queue, overrides)
+    assert options == {"attempts": limit, "delay_ms": delay}
+    execute = runpy.run_path(str(root / "executor.py"))["execute"]
+    backend = runpy.run_path(str(root / "backend.py"))["RetryingBackend"]
+    done = Mock(retryable=False)
+    retry = Mock(retryable=True)
+    sends = {"escapes": [ConnectionError()] * 3, "handled": [ConnectionError(), done],
+             "success": [done], "retryable": [retry] * limit}
+    send = Mock(side_effect=sends[outcome])
+    adapter = Mock(wraps=backend(send))
+    waits = []
+    if outcome == "escapes":
+        with pytest.raises(ConnectionError):
+            execute(adapter, "job", limit, delay, waits.append)
+    else:
+        result = execute(adapter, "job", limit, delay, waits.append)
+        assert result is (retry if outcome == "retryable" else done)
+    submissions = limit if outcome == "retryable" else 1
+    assert adapter.submit.call_count == submissions
+    assert send.call_count == len(sends[outcome])
+    assert waits == [delay] * (submissions - 1)
 
 
 def source_gap_facts(root, workload):
@@ -120,6 +153,8 @@ def source_gap_facts(root, workload):
 @pytest.mark.parametrize(("workload", "sends", "wrapper_retries", "adapter_retries", "supported"), [
     ("worker", 3, 2, 0, False),  # The observed answer got the total right but reversed the owners.
     ("worker", 3, 0, 2, True),
+    ("worker", 6, 1, 4, False),  # An uncaught send failure never reaches a second submit.
+    ("gateway", 2, 1, 0, False),  # get retries send, fetch does not retry get on an exception.
     ("gateway", 6, 2, 2, False),  # Multiplying ceilings counts unreachable wrapper calls.
     ("gateway", 2, 0, 1, True),
 ])

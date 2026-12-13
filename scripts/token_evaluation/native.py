@@ -269,8 +269,8 @@ def _lookup_lead(target, question):
         from colony.task_mcp import _outer_count_request, _question_prose, _requests_wait_schedule
         prose = _question_prose(question)
         if _outer_count_request(prose) and _requests_wait_schedule(prose):
-            return ('Use current lines. Give max submissions, wait count and delay. '
-                    'Separate early and final stops. Read gaps only. ')
+            return ('Current source verified. Answer directly if sufficient. '
+                    'Give max submissions, wait count, delay and early versus final stops. ')
     return ('The supplied lookup already checked current source. Answer directly from its lines if sufficient. '
             'Use tools for a specific gap. ')
 

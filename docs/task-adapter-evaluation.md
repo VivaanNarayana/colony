@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/38` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/39` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -20,7 +20,7 @@ With `--initial-reader-trace`, independent read-only count questions can receive
 charged caller trace in the first prompt. This requires `--initial-lookup` and
 `--startup-file-list`. The candidate enables it by default with compact lookup,
 startup listing, trace answer guidance and cited-answer save. Use
-`--no-initial-reader-trace` for the control. Same-setup questions try lookup first. Contract 38 also permits a
+`--no-initial-reader-trace` for the control. Same-setup questions try lookup first. Contract 39 also permits a
 limited fallback after confirmed empty memory. The host requires one caller and, for internal counts, an explicitly
 selected adapter. The entire allowed scope must fit 8 KiB and the remaining
 file allowance. The trace returns current lines, coverage limits and the actual
@@ -291,28 +291,35 @@ the main and no-Colony arms unchanged. It can be combined with initial lookups,
 caller traces, reader traces and terminal writers. Source preparation runs
 first and yields to those routes when ineligible.
 
-Contract 38 freezes `--prepared-read-guidance` on the candidate by default
+Contract 39 freezes `--prepared-read-guidance` on the candidate by default
 with `--initial-source-read`. Use `--no-prepared-read-guidance` for a control.
 It can also be enabled explicitly with `--initial-reader-trace` alone.
 Delivered scalar defaults use version 2. Direct paths and withheld scalar
 reads keep version 1. Complete guided reader traces use version 3 and tell
 the reader to answer from the supplied current pages unless something is
 missing or changed. Incomplete traces retain offsets and gap warnings.
-Contract 38 asks independent readers to cite supplied lines without
+Contract 39 asks independent readers to cite supplied lines without
 confirmation reads. Actual gaps and later changes still require fresh
 evidence. Replay each earlier run with its original pinned collector,
-including contract 37 for the previous guidance and startup journal.
+including contract 38 for the previous lookup, exception and coverage guidance.
 
 For independent readers asking for a submission bound and a wait schedule,
 the verified trace replaces its generic count guidance with an explicit
 request for the maximum wait count, delay and stopping rule. The source
 determines those values. A verified compact lookup for a submission
-schedule distinguishes early stops from the final attempt. Complete
-independent exception traces distinguish defaults from effective values
-and count calls actually reached. Fallback traces and ordinary reads
+schedule directs the reader to answer from sufficient verified lines and
+distinguish early stops from the final attempt. Complete independent
+exception traces ask which method retries which call and count calls
+actually reached before an exception escapes. A configured ceiling alone
+does not establish the number of calls. Fallback traces and ordinary reads
 retain their existing guidance. When reviewing schedules,
 check whether the answer states the count or lists every possible wait
 position. Record that check separately from the blinded judgments.
+
+For guided repository-wide questions, list files first and batch the
+inventory before a search when it fits the remaining allowance. A search
+miss does not establish absence. Cite the files examined and identify
+gaps unless every listed file has a complete, referenced read.
 
 With guidance enabled, a cold terminal writer can retry one transient
 availability failure within a shared 2.5 second deadline before charging

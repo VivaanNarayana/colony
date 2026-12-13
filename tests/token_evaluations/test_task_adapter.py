@@ -22,6 +22,16 @@ from scripts.token_evaluation.task_adapter import create_server
 from scripts.token_evaluation.task_evidence import lookup_value, verified_page
 
 
+def assert_prompt_budget(monkeypatch, current, previous, *, savings=0):
+    if os.environ.get('COLONY_TEST_CONTEXT_TOKENIZER'):
+        from colony.context_budget import _counter
+        from colony.models import ContextBudget
+
+        monkeypatch.setenv('COLONY_CONTEXT_TOKENIZER', os.environ['COLONY_TEST_CONTEXT_TOKENIZER'])
+        count = _counter(ContextBudget(encoding='o200k_base'))
+        assert count(current) <= count(previous) - savings
+
+
 def call(server, name, **args):
     return json.loads(asyncio.run(server.call_tool(name, args))[0].text)
 
@@ -1437,14 +1447,17 @@ def test_containment_reserves_the_last_read_unit(bench_team, tmp_path, adaptive,
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize('guided', [False, True])
 @pytest.mark.parametrize('file_count,allowance,expected_batches', [(5, 6, [5]), (5, 4, [3]), (10, 11, [8, 2])])
 def test_containment_reads_listed_paths_within_each_limit(bench_team, tmp_path, file_count, allowance,
-                                                         expected_batches):
+                                                         expected_batches, guided):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
     _, repo = bench_team
     params, _ = observed_source_server(bench_team, tmp_path, 'worker', 'miss')
+    if guided:
+        params.args.extend(['--startup-journal', str(tmp_path / 'startup.journal'), '--prepared-read-guidance'])
     paths = [f'note-{i:02d}.txt' for i in range(file_count)]
     passage = 'Pull the red cutoff lever to halt the line.'
     for path in paths:
@@ -1456,8 +1469,9 @@ def test_containment_reads_listed_paths_within_each_limit(bench_team, tmp_path, 
     async def exercise():
         async with stdio_client(params) as streams, ClientSession(*streams) as session:
             preview = (await session.initialize()).instructions[:247]
-            assert 'Chain listing to read(batch) before search.' in preview
-            assert 'Gaps leave absence unknown.' in preview
+            lead = ('List first. Batch all files before search if they fit.' if guided
+                    else 'Chain listing to read(batch) before search.')
+            assert preview.startswith(lead) and 'Gaps leave absence unknown.' in preview
             catalog = {t.name: t for t in (await session.list_tools()).tools}
             variants = catalog['read'].inputSchema['properties']['batch']['anyOf']
             batch_limit = next(v['maxItems'] for v in variants if v.get('type') == 'array')
@@ -1470,7 +1484,9 @@ def test_containment_reads_listed_paths_within_each_limit(bench_team, tmp_path, 
             while pending and remaining:
                 selected = pending[:min(batch_limit, remaining)]
                 response = await session.call_tool('read', {'batch': [{'path': path} for path in selected]})
-                batch = json.loads(response.content[0].text)['results']
+                data = json.loads(response.content[0].text)
+                assert ('Search misses do not count.' in data['coverage_guidance']) is guided
+                batch = data['results']
                 assert [p['path'] for p in batch] == selected
                 assert all(p['complete_file'] and p['evidence_ref'] for p in batch)
                 budget = json.loads(response.content[-1].text)['research_budget']
@@ -1781,6 +1797,62 @@ def test_discover_unknown_definition_and_batch_effective_value(bench_team, tmp_p
             assert 'ACTIVE = DEFAULT + 3' in definition['content'] and 'worker.get(ACTIVE)' in caller['content']
             assert json.loads(response.content[-1].text)['research_budget'] == {
                 'admitted': 2, 'succeeded': 2, 'denied': 0, 'remaining': 2}
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('case', ['full', 'partial', 'search', 'denied'])
+def test_guided_queue_absence_requires_complete_inventory(bench_team, tmp_path, monkeypatch, case):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from colony.task_mcp import _COVERAGE_GUIDANCE
+
+    params, files = observed_source_server(bench_team, tmp_path, 'worker', 'miss', populated=True)
+    params.args.extend(['--startup-journal', str(tmp_path / 'startup.journal'), '--prepared-read-guidance'])
+
+    async def exercise():
+        async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            instructions = (await session.initialize()).instructions
+            lead = ('List first. Batch all files before search if they fit. Gaps leave absence unknown. '
+                    'Skip unrequested memory and budget details.')
+            assert instructions.startswith(lead)
+            previous = instructions.replace(lead, (
+                'Chain listing to read(batch) before search. Gaps leave absence unknown. '
+                'Skip memory unless requested. Omit unrequested budget figures.'))
+            assert_prompt_budget(monkeypatch, instructions, previous)
+            inventory = await session.call_tool('fixture_files', {})
+            paths = inventory.content[0].text.splitlines()
+            assert paths == sorted(files) and paths[-1] == 'policy.py'
+            remaining = json.loads(inventory.content[-1].text)['research_budget']['remaining']
+            assert remaining == len(paths) == 5
+            if case in ('search', 'denied'):
+                # A literal miss consumed the last file's allowance in the recorded run.
+                search = await session.call_tool('fixture_search', {'query': '76535'})
+                assert len(search.content) == 1
+                remaining = json.loads(search.content[0].text)['research_budget']['remaining']
+                assert remaining == 4
+            requests = [{'path': p} for p in (paths if case == 'denied' else paths[:remaining])]
+            if case == 'partial':
+                requests[-1]['end'] = 1
+            response = await session.call_tool('read', {'batch': requests})
+            data = json.loads(response.content[0].text)
+            cue = data['coverage_guidance']
+            assert 'complete referenced read of every listed file' in cue
+            assert 'Search misses do not count. Name gaps and limit conclusions to examined files.' in cue
+            assert 'Preserve exclusions.' in cue and 'Use memory or report a budget only if requested.' in cue
+            serialized = response.model_dump_json(by_alias=True, exclude_none=True)
+            assert serialized.count(cue) == 1
+            control = serialized.replace(cue, _COVERAGE_GUIDANCE)
+            assert len(serialized) < len(control)
+            assert_prompt_budget(monkeypatch, serialized, control, savings=1)
+            pages = data['results']
+            if case == 'denied':
+                assert pages[-1] == {'error': 'Research call limit reached', 'evidence_ref': None}
+            covered = {p['path'] for p in pages if p.get('evidence_ref') and p['complete_file']}
+            assert set(paths) - covered == (set() if case == 'full' else {'policy.py'})
+            assert json.loads(response.content[-1].text)['research_budget'] == dict(
+                admitted=remaining, succeeded=remaining, denied=int(case == 'denied'), remaining=0)
 
     asyncio.run(exercise())
 
@@ -2536,6 +2608,30 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
             assert page['text'].splitlines() == (bench_team[1] / name).read_text().splitlines()
 
 
+@pytest.mark.parametrize('question', [
+    'Give the submission bound. Explain the phrase "wait schedule".',
+    'Give the submission bound and describe `wait count`.',
+    'Give the submission bound and wait schedule if submit raises.',
+    'Give the maximum requests and timeout.',
+])
+def test_schedule_lookup_ignores_quoted_and_unrelated_intent(question):
+    target = dict(prepared_read_guidance=True, compact_initial_lookup=True)
+    assert native._lookup_lead(target, question) == native._lookup_lead({}, question)
+
+
+def test_schedule_prompt_requires_verified_compact_lookup(tmp_path):
+    spec = manifest(tmp_path)
+    spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True,
+                          initial_reader_trace=True, prepared_read_guidance=True)
+    task = {'phase': 'reuse', 'question': 'For the same setup, give the submission bound and wait schedule.'}
+    for record in (None, {'kind': 'lookup', 'outcome': 'declined', 'suffix': ''},
+                   {'kind': 'lookup', 'outcome': 'delivered', 'suffix': 'ordinary lookup'}):
+        prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
+        assert b'Current source verified' not in prompt
+    spec['target'].pop('compact_initial_lookup')
+    assert native._lookup_lead(spec['target'], task['question']) == native._lookup_lead({}, task['question'])
+
+
 @pytest.mark.parametrize('workload,authorize,revision', [
     ('gateway', False, 'd5c37d5'), ('gateway', True, 'd5c37d5'), ('worker', False, 'd5c37d5'),
     ('gateway', True, '138997f'), ('worker', False, '138997f'),
@@ -2544,11 +2640,11 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
     ('gateway', False, 'bound'), ('worker', False, 'bound'),
     ('gateway', False, 'normalized'), ('worker', False, 'normalized'),
 ])
-def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision):
+def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workload, authorize, revision, monkeypatch):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
-    from scripts.token_evaluation import cited_answer, initial_trace, terminal
+    from scripts.token_evaluation import cited_answer, initial_trace, receipt, terminal
 
     fixture = Path(__file__).parent / 'fixtures/handoffs-d5c37d5.json'
     prior = json.loads(fixture.read_bytes())[workload]
@@ -2626,7 +2722,17 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
                                reader_files=snapshot, prepared_read_guidance=True,
                                source_task=('reader', {'phase': 'reuse', 'question': child[child.index('--question') + 1]},
                                             snapshot)) as record:
+        spec = manifest(tmp_path)
+        spec['research']['max_calls'] = 6
+        spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True,
+                              initial_reader_trace=True, startup_file_list=True, initial_source_read=True,
+                              prepared_read_guidance=True)
+        spec['track'] = 'natural'
+        task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
+        guidance = 'Use the configured tools.'
+        first_prompt = native._first_prompt(spec, task, guidance, record)
         if json.loads(raw)['publication'] is None:
+            assert b'Current source verified' not in first_prompt
             assert saved == {'stored': False, 'reason': 'writer_skipped'}
             assert initial_trace.reader_record(record)
             assert record['fallback'] == dict(lookup='ineligible', availability='empty', caller_verified=True)
@@ -2651,23 +2757,30 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
 
         # The recorded worker read requested all 19 lines again. Check the real prompt recipe
         # and separately detect that exact call if a reader still chooses to make it.
-        spec = manifest(tmp_path)
-        spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True,
-                              initial_reader_trace=True, startup_file_list=True, initial_source_read=True,
-                              prepared_read_guidance=True)
-        spec['track'] = 'natural'
-        task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
-        initial_trace.verify_reader_route(record, spec, task, 'colony', 'reader')
-        first_prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
+        invocation = {'id': 'reader', 'initial_lookup': record, 'prompt_sha256': hashlib.sha256(first_prompt).hexdigest(),
+                      'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
+        retained = tmp_path / 'prompts/reader.txt'
+        retained.parent.mkdir(exist_ok=True)
+        retained.write_bytes(first_prompt)
+        assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(first_prompt)
+        assert first_prompt.endswith(record['suffix'].encode())
         control = copy.deepcopy(spec)
         control['target'].pop('prepared_read_guidance')
-        baseline = native._first_prompt(control, task, 'Use the configured tools.', record)
+        baseline = native._first_prompt(control, task, guidance, record)
         body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
         if workload == 'worker':
-            assert 'Give max submissions, wait count and delay' in body
-            assert 'Separate early and final stops' in body and 'Read gaps only' in body
-            assert len(first_prompt) <= len(baseline)
+            cue = ('Current source verified. Answer directly if sufficient. '
+                   'Give max submissions, wait count, delay and early versus final stops. ')
+            assert body.count(cue) == 1 and cue.encode() not in baseline
             assert baseline.endswith(record['suffix'].encode())
+            previous = first_prompt.replace(cue.encode(), (
+                b'Use current lines. Give max submissions, wait count and delay. '
+                b'Separate early and final stops. Read gaps only. '))
+            assert_prompt_budget(monkeypatch, first_prompt.decode(), previous.decode())
+            retained.write_bytes(previous)
+            with pytest.raises(ValueError, match='frozen prompt body'):
+                receipt._prompt(tmp_path, {**invocation, 'prompt_sha256': hashlib.sha256(previous).hexdigest()},
+                                spec, task, 'colony')
         else:
             assert first_prompt == baseline
             assert 'Answer directly' in body and 'Use tools for a specific gap' in body
@@ -2681,16 +2794,30 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         log.write_text('')
         assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 0
         if workload == 'worker':
-            assert sum(p['end_line'] for p in visible['evidence']) == 19
             async def reread():
                 async with stdio_client(params) as streams, ClientSession(*streams) as session:
                     await session.initialize()
-                    return await session.call_tool('read', prior['reader_read'])
+                    repeat = await session.call_tool('read', prior['reader_read'])
+                    pages = json.loads(repeat.content[0].text)['results']
+                    assert len(pages) == 3 and sum(p['end_line'] for p in pages) == 19
+                    assert all(p['start_line'] == 1 and p['complete_file'] and p['evidence_ref'] for p in pages)
+                    assert {p['path']: p['content'] for p in pages} == {p['ref']: p['text'] for p in visible['evidence']}
+                    assert json.loads(repeat.content[-1].text)['research_budget'] == dict(
+                        admitted=3, succeeded=3, denied=0, remaining=3)
+                    if revision == 'normalized':
+                        (repo / 'policy.py').write_text('delay_ms = 777\n')
+                        fresh = await session.call_tool('read', {'path': 'policy.py'})
+                        assert json.loads(fresh.content[0].text)['content'] == 'delay_ms = 777'
+                        assert json.loads(fresh.content[-1].text)['research_budget']['remaining'] == 2
+                    return repeat
+
             result = asyncio.run(reread())
             item = {'id': 'repeat', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read', 'status': 'completed',
                     'arguments': prior['reader_read'], 'result': result.model_dump(exclude_none=True, by_alias=True)}
             log.write_text(json.dumps({'type': 'item.completed', 'item': item}))
-            assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 1
+            activity = report.activity(log, 'task', host_trace=record, maximum=6)
+            assert activity['host_lookup_repeated_read_calls'] == 1
+            assert activity['research_admitted'] == activity['research_calls'] == 3
 
 
 @pytest.mark.parametrize('route', ['ambiguous', 'reader', 'denied', 'direct', 'populated'])
@@ -2845,13 +2972,7 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                 b"The requested count ends at the caller's method call. Cite the configuration, caller and loop. "
                 b"Omit internal counts, hypothetical multipliers and adapter examples."))
             assert len(prompt) <= len(prior)
-            if os.environ.get('COLONY_TEST_CONTEXT_TOKENIZER'):
-                from colony.context_budget import _counter
-                from colony.models import ContextBudget
-
-                monkeypatch.setenv('COLONY_CONTEXT_TOKENIZER', os.environ['COLONY_TEST_CONTEXT_TOKENIZER'])
-                count = _counter(ContextBudget(encoding='o200k_base'))
-                assert count(prompt.decode()) < count(prior.decode())
+            assert_prompt_budget(monkeypatch, prompt.decode(), prior.decode(), savings=1)
         pages = visible['pages']
         expected = 2 + len(roots)
         if guided:
@@ -2862,12 +2983,18 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             assert 'Read only gaps or subsequent changes' in body
             if task_id == 'insufficient':
                 cue = visible['count_guidance']
-                assert 'Separate defaults from effective values. Omit unspecified ceilings.' in cue
-                assert 'one call, zero wrapper retries' in cue and 'S-1 adapter retries' in cue
-                assert 'Otherwise trace the actual branch' in cue
-                assert 'wrapper ceiling' not in cue
+                assert raw.count('State requested defaults only. Follow actual calls.') == 1
+                assert 'If the first adapter call raises uncaught, stop. One adapter call, zero wrapper retries.' in cue
+                assert 'Never multiply by a ceiling. Name which method retries which call.' in cue
+                assert 'For S>0 sends, count S-1 retries.' in cue
+                previous = prompt.decode().replace(cue, (
+                    'Separate defaults from effective values. Omit unspecified ceilings. '
+                    'If the first adapter call raises uncaught, count one call, zero wrapper retries. '
+                    'For S sends inside it, report S wire attempts and S-1 adapter retries. '
+                    'Name the repeating method. Otherwise trace the actual branch.'))
+                assert_prompt_budget(monkeypatch, prompt.decode(), previous, savings=1)
             else:
-                assert 'Omit unspecified ceilings' not in raw
+                assert 'Never multiply by a ceiling' not in raw
             if task_id == 'stale' and workload == 'worker':
                 policy, = [p for p in pages if p['path'] == 'policy.py']
                 assert (policy['start_line'], policy['end_line']) == (1, 6)

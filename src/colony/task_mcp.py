@@ -42,10 +42,23 @@ _WAIT_SCHEDULE_GUIDANCE = (
     "Cite configuration, caller and loop. Omit adapter internals and multipliers."
 )
 _EXCEPTION_GUIDANCE = (
-    "Separate defaults from effective values. Omit unspecified ceilings. "
-    "If the first adapter call raises uncaught, count one call, zero wrapper retries. "
-    "For S sends inside it, report S wire attempts and S-1 adapter retries. "
-    "Name the repeating method. Otherwise trace the actual branch."
+    "State requested defaults only. Follow actual calls. "
+    "If the first adapter call raises uncaught, stop. One adapter call, zero wrapper retries. "
+    "Never multiply by a ceiling. Name which method retries which call. "
+    "For S>0 sends, count S-1 retries."
+)
+_COVERAGE_GUIDANCE = (
+    "Answer from the cited files alone. Cite a matching passage for each fact. "
+    "If no passage supports the requested fact, say it cannot be determined from these files. "
+    "Report repository-wide absence only if every listed file was read fully. "
+    "For absence, cite only the examined paths and line ranges. If asked about scope, "
+    "preserve explicit exclusions. If coverage is incomplete, identify the gap. "
+    "Use memory or report a budget only if requested."
+)
+_GUIDED_COVERAGE = (
+    "Cite matching paths and lines for each fact. Claim absence only with a complete referenced read "
+    "of every listed file. Search misses do not count. Name gaps and limit conclusions to examined files. "
+    "Unsupported facts remain unknown. Preserve exclusions. Use memory or report a budget only if requested."
 )
 RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
 RETRY_GUIDANCE = "Report wire counts only when requested and bound. " + RETRY_OUTCOME
@@ -537,13 +550,8 @@ class TaskMCP(FastMCP):
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
                 if self._containment:
-                    response = {"coverage_guidance": (
-                        "Answer from the cited files alone. Cite a matching passage for each fact. "
-                        "If no passage supports the requested fact, say it cannot be determined from these files. "
-                        "Report repository-wide absence only if every listed file was read fully. "
-                        "For absence, cite only the examined paths and line ranges. If asked about scope, "
-                        "preserve explicit exclusions. If coverage is incomplete, identify the gap. "
-                        "Use memory or report a budget only if requested."), **response}
+                    coverage = _GUIDED_COVERAGE if self.prepared_read_guidance else _COVERAGE_GUIDANCE
+                    response = {"coverage_guidance": coverage, **response}
                 if self._may_publish:
                     first = not self._publication_ready and not self._publication_attempted
                     self._publication_ready = True
@@ -992,7 +1000,12 @@ class TaskMCP(FastMCP):
                     "Cite the caller and delivered lines. " + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "Chain listing to read(batch) before search. Gaps leave absence unknown. Skip memory unless requested. Omit unrequested budget figures."
+            if self.prepared_read_guidance:
+                lead = ("List first. Batch all files before search if they fit. Gaps leave absence unknown. "
+                        "Skip unrequested memory and budget details.")
+            else:
+                lead = ("Chain listing to read(batch) before search. Gaps leave absence unknown. "
+                        "Skip memory unless requested. Omit unrequested budget figures.")
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
