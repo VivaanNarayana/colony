@@ -62,13 +62,14 @@ def _prompt(root, invocation, protocol, task, arm):
     active = invocation.get('terminal_writer', False)
     if 'terminal_writer' in invocation:
         _require(active is True and protocol['target'].get('terminal_writer') in ('tool', 'inline')
-                 and arm != 'no_colony' and task['phase'] == 'learn' and initial_trace.enabled(protocol, task, arm)
+                 and arm != 'no_colony' and task['phase'] == 'learn' and initial_trace.trace_enabled(protocol, task, arm)
+                 and not initial_trace.source_record(record)
                  and (record is None) == (protocol['target']['terminal_writer'] == 'tool'),
                  "unexpected terminal writer route")
     pages = cited_answer.batch(protocol["target"], record) if active else None
     initial_trace.verify_reader_route(record, protocol, task, arm, invocation['id'])
     if not active and arm != "no_colony" and task["phase"] == "learn" and protocol["target"].get("initial_lookup"):
-        _require(record is None, "handoff writer received a preloaded trace")
+        _require(record is None or initial_trace.source_record(record), "handoff writer received a preloaded trace")
     verified = initial_trace.verified_reader(record)
     _require(not verified or protocol['target'].get('compact_initial_lookup'), "Unexpected complete lookup")
     if record is not None:
@@ -162,6 +163,11 @@ def validate_native_receipts(root, run, manifest, rows):
                                          terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
             row["first_prompt_bytes"] = _prompt(root, invocation, selected, task, row["arm"])
+            if 'initial_source_read' in invocation:
+                from .source_read import verify
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                verify(invocation['initial_source_read'], source_root, snapshot['files'], task,
+                       selected['research']['max_calls'])
             if 'initial_reader_trace' in invocation:
                 from .reader_trace import verify_sources
                 source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']

@@ -47,7 +47,7 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
                   direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
-                  trace_answer_guidance=False):
+                  trace_answer_guidance=False, initial_source_read=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -60,7 +60,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     def admit_read():
         nonlocal trace_denied
         if trace_paths is None:
-            return True  # Ordinary requests are reserved as a batch before dispatch.
+            # Only model-dispatched reads are already reserved as a batch.
+            return not initial_source_read or research.external_charge.get() or research.reserve(1) == 1
         if research.reserve(1):
             return True
         trace_denied += 1
@@ -86,6 +87,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                 trace_paths = None
 
         _reader_remaining = None
+        _source_remaining = None
 
         async def prepare_initial_reader_trace(self):
             trace = await super().prepare_initial_reader_trace()
@@ -97,6 +99,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             instructions = await super()._initialization_instructions(fallback)
             if startup is not None:
                 startup.initialize(instructions, reader_remaining=self._reader_remaining,
+                                   source_remaining=self._source_remaining,
                                    completed_paths=getattr(self, '_reader_completed', ()))
             return instructions
 
@@ -155,6 +158,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         options.update(startup_files=files, startup_file_unit_limit=max_calls,
                        startup_file_admission=admit_startup, startup_file_receipt=startup.charge,
                        read_path_allowed=read_path_allowed, read_admission=admit_read)
+        if initial_source_read:
+            options['read_remaining'] = lambda: research.max_calls - research.calls
     server = BoundedTaskMCP(Workflow(Client(home), 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
     original_read = server.evidence.read
@@ -186,6 +191,7 @@ def main():
     parser.add_argument('--context-budget', type=int)
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
+    parser.add_argument('--prepare-source-read', metavar='TASK_ID')
     parser.add_argument('--prepare-initial-trace', action='store_true')
     parser.add_argument('--terminal-writer', choices=('inline', 'tool'))
     parser.add_argument('--trace-answer-guidance', action='store_true')
@@ -203,10 +209,36 @@ def main():
                            direct_path=args.direct_path, remember=args.remember,
                            read_only=args.read_only, context_budget=budget,
                            startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup),
-                           trace_answer_guidance=args.trace_answer_guidance)
+                           trace_answer_guidance=args.trace_answer_guidance,
+                           initial_source_read=bool(args.prepare_source_read))
+    async def serve_source():
+        if not args.prepare_source_read:
+            return False
+        delivered = []
+
+        def deliver(text):
+            delivered.append(text)
+            return True
+
+        receipt = await server.prepare_initial_source_read(deliver)
+        if receipt is None:
+            return False
+        if not args.direct_path:
+            server._source_remaining = receipt['research_budget']['remaining']
+        packet = {'kind': 'source_read', 'version': 1, 'task_id': args.prepare_source_read,
+                  'question_sha256': hashlib.sha256(args.question.encode()).hexdigest(),
+                  'suffix': delivered[0] if delivered else '', **receipt}
+        if args.terminal_writer:
+            packet = {'trace': packet, 'channel': None}
+        print(json.dumps(packet, separators=(',', ':')), flush=True)
+        await server.run_stdio_async()
+        return True
+
     try:
         if args.prepare_initial_lookup:
             async def serve_lookup():
+                if await serve_source():
+                    return
                 packet = {'kind': 'lookup', 'task_id': args.prepare_initial_lookup,
                           'question_sha256': hashlib.sha256(args.question.encode()).hexdigest(), 'suffix': ''}
 
@@ -231,6 +263,8 @@ def main():
             asyncio.run(serve_lookup())
         elif args.prepare_initial_trace:
             async def serve():
+                if await serve_source():
+                    return
                 prepare = getattr(server, 'prepare_initial_caller_trace', None)
                 if args.terminal_writer:
                     record = await server.prepare_initial_caller_trace(
@@ -250,6 +284,12 @@ def main():
                 print(json.dumps(record, separators=(',', ':')), flush=True)
                 await server.run_stdio_async()
             asyncio.run(serve())
+        elif args.prepare_source_read:
+            async def serve_direct():
+                if not await serve_source():
+                    print('null', flush=True)
+                    await server.run_stdio_async()
+            asyncio.run(serve_direct())
         else:
             server.run(transport='stdio')
     finally:

@@ -213,11 +213,14 @@ class StartupFiles:
         argument = json.dumps(roots, separators=(",", ":")) if roots else "[outermost caller]"
         return f"First trace_read(paths={argument}). Follow its imports. Cite wiring; stop at the requested layer."
 
-    def _default_guidance(self, remaining):
-        definitions = [p for p in self.paths if re.search(
+    def default_candidates(self):
+        return [p for p in self.paths if isinstance(p, str) and re.search(
             r"(?:^|[._-])(?:config(?:uration)?|defaults?|settings|policy|policies)(?:$|[._-])",
             Path(p).stem, re.I,
         )]
+
+    def _default_guidance(self, remaining):
+        definitions = self.default_candidates()
         if remaining < 1:
             return "No source-read units remain."
         if len(definitions) == 1:

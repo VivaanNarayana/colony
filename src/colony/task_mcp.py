@@ -26,6 +26,7 @@ from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidence
 from colony.models import ContextBudget
 from colony.recall import SAME_SETUP, followup_caller, suggested_path
 from colony.task_reads import ReadAccess
+from colony.task_source import MAX_SOURCE_FRAME, candidate_available, guidance, prepare_page
 from colony.task_startup import StartupFiles, StartupWriter, load_file_manifest
 from colony.validation import PinnedSourcePaths, repo_contents, repo_file
 from colony.workflow import Workflow
@@ -359,6 +360,10 @@ class TaskMCP(FastMCP):
             context_budget = ContextBudget.model_validate(context_budget)
         self.evidence = EvidenceSession(workflow, path_allowed=read_path_allowed)
         self._initial_lookup_supported = context_budget is None and workflow.repository_id is None
+        self._initial_source_started = False
+        self._source_guidance = None
+        self._source_delivered = False
+        self._source_initialized = False
         self._initial_lookup_started = False
         self._initial_lookup_delivered = False
         self._stdio_started = False
@@ -802,7 +807,7 @@ class TaskMCP(FastMCP):
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
-        if self._reader_trace_supplied:
+        if self._reader_trace_supplied or self._source_delivered:
             descriptions = {
                 "read": ('Only missing lines or changes since capture. Use path or batch=[{"path":"..."}]. '
                          'One unit per entry. Continue a partial page at next_offset with the same path and range.'),
@@ -827,6 +832,8 @@ class TaskMCP(FastMCP):
 
     def _startup_instructions(self):
         # Put the first action for this route in the native namespace preview.
+        if self._source_guidance:
+            return self._source_guidance
         lookup = "Use research when saved findings could help."
         if self.direct_path is not None:
             return "Call read() for the requested file first. " + self._base_instructions + " " + lookup
@@ -937,6 +944,61 @@ class TaskMCP(FastMCP):
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
 
+    async def prepare_initial_source_read(self, deliver, *, max_bytes=MAX_SOURCE_FRAME, timeout=5.0):
+        """Offer one current page before stdio. Return a receipt only for attempted reads."""
+        if (not callable(deliver) or type(max_bytes) is not int or not 1 <= max_bytes <= MAX_SOURCE_FRAME
+                or type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("Invalid initial source configuration")
+        with self._publication_lock:
+            if self._initial_source_started or self._stdio_started or self._initial_lookup_started:
+                return None
+            self._initial_source_started = True
+        startup = self._startup_files
+        direct = self.direct_path is not None
+        if (not self._initial_lookup_supported or self._may_publish or self._remember or self._caller_read
+                or not callable(self._read_access.admit) or not callable(self._read_remaining)
+                or not callable(self.evidence.path_allowed) or (startup and startup.decided)
+                or not (direct or (self._scalar_default and startup and self._startup_source_route))):
+            return None
+        if direct and (_requests_saved_finding(self.question, respect_file_first=False)
+                       or _requests_repository_containment(self.question, respect_file_first=False)
+                       or re.search(r"\b(?:remember|publish|save|recall|trace|tool|tools|invoke)\b|\bread\s*\(",
+                                    self.question, re.I)):
+            return None
+        candidates = [self.direct_path] if direct else startup.default_candidates()
+        if len(candidates) != 1:
+            return None
+        path, deadline = candidates[0], time.monotonic() + timeout
+        try:
+            self.evidence._authorize()
+            left = self._read_remaining()
+            if (type(left) is not int or left < (1 if direct else 2)
+                    or not candidate_available(self.evidence, path, max_bytes)):
+                return None
+            if not direct:
+                async with asyncio.timeout(timeout):
+                    await self._select_startup_route()
+                    if self._stdio_started or startup.decided:
+                        return None
+                    preview = await self._prepare_startup_instructions("")
+                if not preview:
+                    return None
+                self._prepared_startup = preview
+                if startup.receipt["remaining_units"] != self._read_remaining() or self._read_remaining() < 1:
+                    return None
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if self._stdio_started or time.monotonic() >= deadline:
+            return None
+        self._prepared_startup = None
+        record = prepare_page(self, path, deliver, deadline, max_bytes)
+        self._source_delivered = record["outcome"] == "delivered"
+        self._source_guidance = guidance(record, include_balance=direct)
+        if not direct:
+            self._source_guidance = (startup._prefix(startup._scope(), record["research_budget"]["remaining"])
+                                     + self._source_guidance)
+        return record
+
     async def prepare_initial_reader_trace(self):
         """Use the ordinary charged trace once for an independent, read-only count question."""
         startup = self._startup_files
@@ -1018,6 +1080,11 @@ class TaskMCP(FastMCP):
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 
     async def _initialization_instructions(self, fallback):
+        if self._source_guidance:
+            if self._source_initialized:
+                return "Check the latest research budget. Read missing or changed evidence."
+            self._source_initialized = True
+            return self._source_guidance
         if self._prepared_startup is not None:
             preview, self._prepared_startup = self._prepared_startup, None
             return preview

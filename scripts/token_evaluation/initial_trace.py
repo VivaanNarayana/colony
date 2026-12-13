@@ -20,7 +20,15 @@ def lookup_enabled(protocol, task, arm):
             and task['phase'] == 'reuse' and not task.get('host_intent', {}).get('direct_path'))
 
 
+def source_enabled(protocol, arm):
+    return arm != 'no_colony' and protocol['target'].get('initial_source_read') is True
+
+
 def enabled(protocol, task, arm):
+    return source_enabled(protocol, arm) or trace_enabled(protocol, task, arm)
+
+
+def trace_enabled(protocol, task, arm):
     if lookup_enabled(protocol, task, arm):
         return True
     return (arm != 'no_colony' and protocol['target'].get('initial_caller_trace') is True
@@ -50,10 +58,16 @@ def reader_record(record):
     return isinstance(record, dict) and record.get('kind') == 'reader_trace'
 
 
-RECORD_KEYS = ('initial_caller_trace', 'initial_lookup', 'initial_reader_trace')
+def source_record(record):
+    return isinstance(record, dict) and record.get('kind') == 'source_read'
+
+
+RECORD_KEYS = ('initial_caller_trace', 'initial_lookup', 'initial_reader_trace', 'initial_source_read')
 
 
 def record_key(record):
+    if source_record(record):
+        return 'initial_source_read'
     if reader_record(record):
         return 'initial_reader_trace'
     return 'initial_lookup' if lookup_record(record) else 'initial_caller_trace'
@@ -70,7 +84,12 @@ def invocation_record(invocation):
 
 
 def verify_reader_route(record, protocol, task, arm, identity):
-    if reader_record(record):
+    if source_record(record):
+        if not source_enabled(protocol, arm):
+            raise ValueError('Unexpected initial source read')
+        verify_reader_identity(record, identity, task['question'])
+        events(record)
+    elif reader_record(record):
         if not lookup_enabled(protocol, task, arm) or not protocol['target'].get('initial_reader_trace'):
             raise ValueError('Unexpected initial reader trace')
         verify_reader_identity(record, identity, task['question'])
@@ -128,7 +147,7 @@ def suffix(record, *, terminal=False, legacy=False, bound_facts=False):
     if reader_record(record):
         from .reader_trace import projection
         return TRACE_FRAME + json.dumps(projection(record), ensure_ascii=False, separators=(',', ':')) + '\n'
-    if lookup_record(record):
+    if lookup_record(record) or source_record(record):
         return record['suffix']
     if record is None:
         return ''
@@ -157,6 +176,9 @@ def _lookup_payload(text):
 def events(record, *, attest_sources=False):
     if record is None:
         return []
+    if source_record(record):
+        from .source_read import event
+        return [event(record)]
     if reader_record(record):
         from .reader_trace import event
         return [event(record)]
@@ -257,7 +279,7 @@ def _bridge(listener, secret, process):
 
 @contextmanager
 def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False,
-            reader_files=None):
+            reader_files=None, source_task=None, prepare_trace=True):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -270,13 +292,15 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             args = list(child)
+            if source_task:
+                args.extend(['--prepare-source-read', source_task[0]])
             if lookup_task_id:
                 args.extend(['--prepare-initial-lookup', lookup_task_id])
                 if compact_lookup:
                     args.append('--compact-initial-lookup')
                 if reader_files is not None:
                     args.append('--initial-reader-trace')
-            else:
+            elif prepare_trace:
                 args.append('--prepare-initial-trace')
                 if writer:
                     args.extend(['--terminal-writer', writer.mode])
@@ -296,7 +320,17 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         record = record["trace"]
                     if verified_reader(record) and not compact_lookup:
                         raise ValueError('Unexpected complete lookup projection')
-                    if reader_record(record):
+                    if source_record(record):
+                        from .protocol import digest
+                        from .source_read import verify
+                        if not source_task:
+                            raise ValueError('Unexpected initial source read')
+                        identity, task, files = source_task
+                        verify_reader_identity(record, identity, task['question'])
+                        record['snapshot_sha256'] = digest(files)
+                        verify(record, Path(child[child.index('--repo') + 1]), files, task,
+                               int(child[child.index('--max-calls') + 1]))
+                    elif reader_record(record):
                         from .protocol import digest
                         from .reader_trace import verify_sources
                         if not lookup_task_id or reader_files is None:

@@ -163,6 +163,19 @@ class EvidenceSession:
                 return prepared
             return self._complete_read(prepared, _max_bytes)
 
+    def validate_prepared_read(self, prepared: _PreparedRead) -> None:
+        """Check a staged local read at handoff without minting publication authority."""
+        with self._lock:
+            self._authorize()
+            if (prepared.owner is not self or not self.path_allowed or not prepared.target
+                    or prepared.expires <= time.monotonic()):
+                raise EvidenceError("Prepared evidence unavailable")
+            _, raw = repo_contents(self.workflow.repo, prepared.ref, path_allowed=self.path_allowed,
+                                   expected_target=prepared.target)
+            self._authorize()
+            if hashlib.sha256(raw).hexdigest() != prepared.digest or prepared.expires <= time.monotonic():
+                raise EvidenceError("Prepared evidence changed or expired")
+
     def _complete_read(self, prepared: _PreparedRead, max_bytes: int) -> dict:
         """Mint only the final delivered span, from the bytes and hash read together."""
         with self._lock:

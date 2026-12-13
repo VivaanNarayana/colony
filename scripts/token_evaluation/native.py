@@ -429,7 +429,7 @@ def execute_live(run_dir, authorization, auth_home):
                         mode = selected['target'].get('terminal_writer')
                         indexed = selected['target'].get('indexed_terminal_save', False)
                         writer = (terminal.HostWriter(mode, indexed=indexed) if mode and arm != 'no_colony'
-                                  and task['phase'] == 'learn' and initial_trace.enabled(selected, task, arm) else None)
+                                  and task['phase'] == 'learn' and initial_trace.trace_enabled(selected, task, arm) else None)
                         prepared = nullcontext()
                         if initial_trace.enabled(selected, task, arm):
                             child = [selected['target']['python'], *task_args(selected, repo, team, task,
@@ -440,6 +440,9 @@ def execute_live(run_dir, authorization, auth_home):
                             prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
                                                             min(30, _wall_remaining(deadline)),
                                                             reader_files=reader_files,
+                                                            source_task=((ident, task, snapshot['files'])
+                                                                         if initial_trace.source_enabled(selected, arm) else None),
+                                                            prepare_trace=initial_trace.trace_enabled(selected, task, arm),
                                                             compact_lookup=selected['target'].get('compact_initial_lookup', False),
                                                             writer=writer, lookup_task_id=ident if initial_trace.lookup_enabled(
                                                                 selected, task, arm) else None)

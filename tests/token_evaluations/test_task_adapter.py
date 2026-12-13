@@ -2296,12 +2296,14 @@ def test_cold_writer_handoff_supplies_its_finding_to_first_reader_input(bench_te
             assert saved['stored']
             return saved['id']
 
-    with initial_trace.session(child, writer.env, endpoint) as record:
+    with initial_trace.session(child, writer.env, endpoint, source_task=('writer', {
+            'question': child[child.index('--question') + 1], 'phase': 'learn'}, {})) as record:
         assert record is None
         saved_id = asyncio.run(write())
 
     reader, child, endpoint = launch('useful_hit', 'reuse')
-    with initial_trace.session(child, reader.env, endpoint, lookup_task_id='reader') as packet:
+    with initial_trace.session(child, reader.env, endpoint, lookup_task_id='reader', source_task=('reader', {
+            'question': child[child.index('--question') + 1], 'phase': 'reuse'}, {})) as packet:
         assert packet['outcome'] == 'delivered'
         lookup = json.loads(initial_trace.suffix(packet).removeprefix(initial_trace.LOOKUP_FRAME))
         assert lookup['hit'] and lookup['id'] == saved_id and lookup['status'] == 'validated'
@@ -2828,3 +2830,134 @@ def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_te
         assert report.repeated_source_pages(events[:2], repo, files, {}) == 0
     finally:
         server.evidence.close()
+
+
+@pytest.mark.parametrize('workload,path', [('gateway', 'settings.py'), ('worker', 'policy.py')])
+@pytest.mark.parametrize('direct', [True, False])
+def test_initial_source_real_transport_and_replay(bench_team, tmp_path, workload, path, direct):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace, receipt, source_read, startup, terminal
+
+    repo = bench_team[1]
+    task_id = 'direct_read' if direct else 'partial_learning'
+    params, child, endpoint = handoff_session(bench_team, tmp_path, workload, task_id)
+    journal = startup.paths(tmp_path, 'first')
+    journal['adapter'].parent.mkdir(exist_ok=True)
+    child[child.index('--startup-journal') + 1] = str(journal['adapter'])
+    split = params.args.index('--')
+    params.args[split:split] = ['--startup-output', str(journal['wire'])]
+    task = {'question': child[child.index('--question') + 1], 'phase': 'reuse' if direct else 'learn'}
+    if direct:
+        child.extend(['--direct-path', path])
+        task['host_intent'] = {'direct_path': path}
+    else:
+        child.append('--writer-handoff')
+    files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest()
+             for name in json.loads(child[child.index('--files') + 1])}
+    spec = manifest(tmp_path)
+    spec['track'] = 'natural'
+    spec['research']['max_calls'] = 6
+    spec['target'].update(adapter='task', initial_lookup=True, startup_file_list=True,
+                          initial_caller_trace=True, initial_source_read=True, terminal_writer='inline')
+    assert initial_trace.enabled(spec, task, 'colony')
+    assert not initial_trace.enabled(spec, task, 'no_colony')
+    assert initial_trace.trace_enabled(spec, task, 'colony') != direct
+    writer = None if direct else terminal.HostWriter('inline')
+    left = 5 if direct else 4
+    with initial_trace.session(child, params.env, endpoint, writer=writer, prepare_trace=not direct,
+                               source_task=('first', task, files)) as record:
+        assert initial_trace.source_record(record) and record['outcome'] == 'delivered'
+        assert record['research_budget'] == dict(admitted=1, succeeded=1, denied=0, remaining=left)
+        assert writer is None or writer.stream is None
+        prompt = native._first_prompt(spec, task, '', record)
+        assert prompt.count(source_read.FRAME.encode()) == 1
+        assert json.loads(prompt.decode().split(source_read.FRAME)[1])['content'].splitlines() == (
+            repo / path).read_text().splitlines()
+        assert b'evidence_ref"' not in prompt
+        invocation = {'id': 'first', 'initial_source_read': record, 'prompt_sha256': hashlib.sha256(prompt).hexdigest(),
+                      'guidance_sha256': hashlib.sha256(b'').hexdigest()}
+        (tmp_path / 'prompts').mkdir(exist_ok=True)
+        (tmp_path / 'prompts/first.txt').write_bytes(prompt)
+        assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(prompt)
+        with pytest.raises(ValueError, match='binding'):
+            receipt._prompt(tmp_path, invocation, spec, {**task, 'question': 'Other'}, 'colony')
+        with pytest.raises(ValueError, match='Unexpected initial source'):
+            initial_trace.verify_reader_route(record, {'target': {}}, task, 'main', 'first')
+        with pytest.raises(ValueError, match='snapshot'):
+            source_read.verify(record, repo, {}, task, 6)
+        with pytest.raises(ValueError, match='balance'):
+            source_read.verify(record, repo, files, task, 7)
+        forged = {**record, 'suffix': record['suffix'].replace('"content":"', '"content":"fake')}
+        with pytest.raises(ValueError, match='not current'):
+            source_read.verify(forged, repo, files, task, 6)
+        with pytest.raises(ValueError, match='delivery changed'):
+            receipt._prompt(tmp_path, {**invocation, 'initial_source_read': forged}, spec, task, 'colony')
+
+        async def check():
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                instructions = (await session.initialize()).instructions
+                assert 'Current file supplied' in instructions
+                assert 'Call read' not in instructions and 'First read' not in instructions
+                assert '5 left.' not in instructions
+                assert ('Task paths:' in instructions) != direct
+                # One genuine gap, followed by an explicitly requested refresh.
+                gap = await session.call_tool('read', {'path': 'README.txt'})
+                assert json.loads(gap.content[1].text)['research_budget']['remaining'] == left - 1
+                repeated = await session.call_tool('read', {} if direct else {'path': path})
+                assert json.loads(repeated.content[1].text)['research_budget']['remaining'] == left - 2
+                return [{'type': 'item.completed', 'item': {
+                    'id': str(i), 'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read',
+                    'status': 'completed', 'arguments': args,
+                    'result': response.model_dump(exclude_none=True, by_alias=True)}}
+                    for i, (response, args) in enumerate([(gap, {'path': 'README.txt'}),
+                                                          (repeated, {} if direct else {'path': path})])]
+
+        model_events = asyncio.run(check())
+        observation = startup.inspect(tmp_path, 'first', startup.hashes(journal), files, 6,
+                                      configured=True, completed=True, source_record=record, direct=direct)
+        assert observation['charged_units'] == int(not direct)
+        event, = initial_trace.events(record)
+        assert report.repeated_source_pages([event, *model_events], repo, files, task) == 1
+        log = tmp_path / 'model.jsonl'
+        log.write_bytes(b'')
+        counts = report.activity(log, 'task', host_trace=record, startup_observation=observation, maximum=6)
+        assert counts['physical_mcp_calls'] == counts['research_tool_calls'] == 0
+        assert counts['host_source_read_units'] == counts['host_source_delivered'] == 1
+        assert counts['research_admitted'] == counts['research_calls'] == 6 - left
+        log.write_text('\n'.join(map(json.dumps, model_events)))
+        counts = report.activity(log, 'task', host_trace=record, startup_observation=observation, maximum=6)
+        assert counts['physical_mcp_calls'] == 2 and counts['covered_reader_requests'] == 1
+        assert counts['research_admitted'] == 8 - left
+        (repo / path).write_text('CHANGED = 1')
+        with pytest.raises(ValueError, match='not current'):
+            source_read.verify(record, repo, files, task, 6)
+
+
+def test_withheld_source_costs_one_without_earning_evidence(identity, monkeypatch, tmp_path):
+    from scripts.token_evaluation import initial_trace, source_read
+    from scripts.token_evaluation.protocol import digest
+
+    path = identity[1] / 'settings.py'
+    path.write_text('"' * 1400)
+    files = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+    task = {'question': 'Read settings.py', 'host_intent': {'direct_path': path.name}}
+    server = server_for(identity, monkeypatch, direct_path=path.name, initial_source_read=True,
+                        startup_journal=tmp_path / 'source.journal')
+    receipt = asyncio.run(server.prepare_initial_source_read(lambda _: pytest.fail('Unexpected delivery')))
+    assert receipt['outcome'] == 'oversize'
+    record = {**receipt, 'suffix': '', 'kind': 'source_read', 'version': 1, 'task_id': 'first',
+              'question_sha256': hashlib.sha256(task['question'].encode()).hexdigest(),
+              'snapshot_sha256': digest(files)}
+    source_read.verify(record, identity[1], files, task, 6)
+    log = tmp_path / 'model.jsonl'
+    log.write_bytes(b'')
+    activity = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation={
+        'status': 'ineligible', 'charged_units': 0, 'transport_forwarded': False})
+    assert activity['physical_mcp_calls'] == activity['research_succeeded'] == 0
+    assert activity['research_admitted'] == activity['research_failed'] == 1
+    assert initial_trace.suffix(record) == ''
+    with pytest.raises(ValueError, match='Undelivered'):
+        initial_trace.events({**record, 'suffix': 'Hidden evidence'})
+    assert report.source_read_counts(initial_trace.events(record), identity[1], files, task)['new_read_lines'] == 0

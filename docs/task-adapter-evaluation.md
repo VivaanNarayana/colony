@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/34` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/35` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -281,3 +281,23 @@ writer followed by its same-setup reader, give each run fresh stores, and hold
 reader guidance fixed. Repeat with template option `--arm-order-offset` set to
 0, 1 and 2 for three-arm collections (0 and 1 for paired collections).
 Replay uses the frozen offset when checking the actual invocation order.
+
+
+### Single-file first input
+
+Use `--initial-source-read` with the candidate task adapter and
+`--startup-file-list`, without adaptive context arguments. This flag leaves
+the main and no-Colony arms unchanged. It can be combined with initial lookups,
+caller traces, reader traces and terminal writers. Source preparation runs
+first and yields to those routes when ineligible.
+
+Contract 35 records each attempted host read in `initial_source_read` version 1.
+The collector verifies the attempt ID, question, frozen snapshot, full page,
+serialized prompt suffix, remaining allowance and startup instructions.
+A withheld page has an empty suffix and no citable evidence. Activity reports
+`host_source_read_units`, `host_source_delivered` and `host_source_input_bytes`
+for these attempts. `covered_reader_requests` counts later requests for a
+supplied path. Check page and line overlaps separately to distinguish an
+identical repeat from a fresh request. Physical MCP counts exclude prepared
+reads. The shared research budget and the native gross totals include them.
+Use the original pinned collector to replay historical contracts.

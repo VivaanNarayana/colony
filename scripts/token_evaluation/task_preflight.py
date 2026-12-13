@@ -21,6 +21,11 @@ async def check(team, protocol, repo, env):
                             'from colony.evidence_refs import EvidenceSession; assert callable(EvidenceSession.verify_cited_refs)'
                             if protocol['target'].get('cited_answer_save') else '')],
                        env=env, check=True, timeout=15, capture_output=True)
+    if protocol['target'].get('initial_source_read'):
+        import subprocess
+        subprocess.run([protocol['target']['python'], '-I', '-c',
+                        'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_source_read)'],
+                       env=env, check=True, timeout=15, capture_output=True)
     if protocol['target'].get('initial_lookup'):
         import subprocess
         probe = 'from colony.task_mcp import TaskMCP; assert callable(TaskMCP.prepare_initial_lookup)'

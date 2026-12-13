@@ -59,7 +59,7 @@ class StartupJournal:
         self.charged = True
         self.remaining = receipt['remaining_units']
 
-    def initialize(self, instructions, *, reader_remaining=None, completed_paths=()):
+    def initialize(self, instructions, *, reader_remaining=None, completed_paths=(), source_remaining=None):
         if not self.initialized:
             hint_present = instructions.startswith(HINT_PREFIXES)
             extra = {}
@@ -71,7 +71,12 @@ class StartupJournal:
             elif hint_present:
                 if not self.charged:
                     raise ValueError('Startup instructions have no charge')
-                listing = f'{self.scope} End files. {self.remaining} left.'
+                remaining = self.remaining
+                if source_remaining is not None:
+                    if type(source_remaining) is not int or source_remaining != remaining - 1:
+                        raise ValueError('Invalid source read balance')
+                    remaining = source_remaining
+                listing = f'{self.scope} End files. {remaining} left.'
                 if not instructions.startswith(tuple(prefix + listing for prefix in HINT_PREFIXES)):
                     raise ValueError('Startup instructions do not match the charged scope and budget')
             self._record({'event': 'initialize', 'instructions_sha256': sha256(instructions),
@@ -124,7 +129,8 @@ def _is_hex(value, size):
     return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{%d}' % size, value) is not None
 
 
-def inspect(root, identity, expected_hashes, files, maximum, *, configured, completed, reader_budget=None):
+def inspect(root, identity, expected_hashes, files, maximum, *, configured, completed, reader_budget=None,
+            source_record=None, direct=False):
     raw = {kind: _read(path) for kind, path in paths(root, identity).items()}
     if not configured:
         _require(expected_hashes is None and not any(raw.values()), 'trace on a disabled arm')
@@ -148,6 +154,16 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
         _require(len(values) == 1 and _record(values[0], 'initialize', identity, fields),
                  'duplicate or invalid initialization record')
         initialization = values[0]
+        if source_record is not None:
+            budget = source_record['research_budget']
+            left = budget['remaining']
+            lead = ('Current file supplied. Cite its lines if sufficient. Read only gaps or changes.'
+                    if source_record['outcome'] == 'delivered' else 'No file supplied. Read needed evidence.')
+            expected = (f'{lead} {left} source-read units left.' if direct else
+                        f'Task paths: {scope_json(files)} End files. {left} left. {lead}')
+            _require(bool(receipt) == (not direct) and initialization['hint_present'] == (not direct)
+                     and initialization['instructions_sha256'] == sha256(expected),
+                     'Initial source instructions or scope changed')
         if reader_budget is not None:
             left = initialization['reader_remaining']
             paths_read = reader_budget.get('completed_paths', ())
@@ -171,6 +187,9 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
                  'unmatched forwarded initialization')
     _require(not completed or forwarded, 'completed worker lacks a forwarded initialization')
     delivered = bool(forwarded and initialization['hint_present'])
+    if source_record is not None:
+        _require(initialization is not None and bool(receipt) == (not direct),
+                 'Missing source initialization or incorrect inventory charge')
     if receipt:
         status = 'forwarded' if delivered else 'charged_withheld' if forwarded else 'charged_delivery_unknown'
     else:
