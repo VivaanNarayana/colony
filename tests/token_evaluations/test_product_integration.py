@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import sqlite3
 import time
@@ -61,6 +62,27 @@ def source_facts(root, workload):
     namespace["execute"](Backend(), "fixture-job", options["attempts"], options["delay_ms"], waits.append)
     assert len(set(waits)) == 1
     return {"max_submissions": len(calls), "wait_count": len(waits), "delay_ms": waits[0]}
+
+
+@pytest.mark.parametrize("snapshot,overrides,stop_at,submissions,waits", [
+    ("v1", {}, None, 4, [250, 250, 250]),
+    ("v2", {}, None, 5, [400, 400, 400, 400]),
+    ("v2", {"attempts": 1}, None, 1, []),
+    ("v2", {}, 2, 2, [400]),
+    ("v2", {"attempts": 3, "delay_ms": 75}, None, 3, [75, 75]),
+])
+def test_worker_wait_count_and_placement(snapshot, overrides, stop_at, submissions, waits):
+    """Check the actual fixture loop independently of the answer and its rubric."""
+    root = FIXTURES / "worker" / snapshot
+    options = runpy.run_path(str(root / "policy.py"))["policy"]("priority", overrides)
+    execute = runpy.run_path(str(root / "executor.py"))["execute"]
+    backend = Mock()
+    backend.submit.side_effect = [Mock(retryable=i != stop_at) for i in range(1, submissions + 1)]
+    schedule = []
+    execute(backend, "job", options["attempts"], options["delay_ms"],
+            lambda delay: schedule.append((backend.submit.call_count, delay)))
+    assert backend.submit.call_count == submissions
+    assert schedule == list(enumerate(waits, start=1))
 
 
 def source_gap_facts(root, workload):

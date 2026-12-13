@@ -37,6 +37,10 @@ from colony.task_startup import StartupFiles, StartupWriter, load_file_manifest
 from colony.validation import PinnedSourcePaths, repo_contents, repo_file
 from colony.workflow import Workflow
 
+_WAIT_SCHEDULE_GUIDANCE = (
+    "State maximum caller submissions, maximum wait count, delay and stopping rule. "
+    "Cite configuration, caller and loop. Omit adapter internals and multipliers."
+)
 RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
 RETRY_GUIDANCE = "Report wire counts only when requested and bound. " + RETRY_OUTCOME
 ANSWER_POLICY = (
@@ -145,6 +149,17 @@ def _outer_count_request(prose):
         and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
         and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
                           r"connection|both|each layer)\b", prose, re.I)
+    )
+
+
+def _requests_wait_schedule(prose: str) -> bool:
+    """Narrow an outer count question to a submission bound with intervening waits."""
+    return bool(
+        re.search(r"\b(?:submissions?\s+(?:bound|limit|maximum)|"
+                  r"(?:maximum|at most)\s+(?:[\w-]+\s+){0,3}submissions?)\b", prose, re.I)
+        and re.search(r"\b(?:(?:wait|delay|backoff)\s+schedule|wait\s+count|"
+                      r"(?:how many|number of)\s+(?:intervening\s+)?waits)\b", prose, re.I)
+        and not re.search(r"\b(?:raises?|raised|throws?|thrown|exceptions?)\b", prose, re.I)
     )
 
 
@@ -437,6 +452,7 @@ class TaskMCP(FastMCP):
             self._base_instructions += " " + PUBLICATION_POLICY
 
         count_guidance = None
+        self._guide_wait_schedule = False
         if outer_count:
             scope = ("Save and answer at the caller interface only." if self._may_publish
                      else "The requested count ends at the caller's method call.")
@@ -453,6 +469,7 @@ class TaskMCP(FastMCP):
                           "the caller receives. Cite configuration, wiring and loop.")
             else:
                 detail = "Cite the configuration, caller and loop. Omit internal counts, hypothetical multipliers and adapter examples."
+                self._guide_wait_schedule = prepared_read_guidance and independent_reader and _requests_wait_schedule(prose)
             count_guidance = scope + " " + detail
         elif count_task and re.search(
             r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
@@ -1156,6 +1173,10 @@ class TaskMCP(FastMCP):
                 self.evidence.validate_reader_trace([page["evidence_ref"] for page in pages])
             if not fallback or followup_trace_matches(self.question, pages):
                 self._reader_completed = tuple(page["path"] for page in pages)
+                # Refine the existing one-shot cue only after live evidence validation.
+                if self._guide_wait_schedule and not fallback and "count_guidance" in trace:
+                    trace["count_guidance"] = _WAIT_SCHEDULE_GUIDANCE
+                    blocks[0].text = _compact_json(trace)
         self._prepared_startup = startup.reader_instructions(admitted, self._reader_completed)
         self._reader_trace_supplied = True
         metadata = {"fallback": {"lookup": "ineligible", "availability": "empty",

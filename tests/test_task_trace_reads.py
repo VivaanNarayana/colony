@@ -524,10 +524,10 @@ def test_initial_reader_trace_skips_ineligible_scope_before_charging(identity, c
     assert not server.evidence._observations
 
 
-@pytest.mark.parametrize("change", ["content", "expired", "revoked", "target"])
-def test_prepared_trace_rechecks_current_observations_before_handoff(identity, monkeypatch, change):
-    from dataclasses import replace
+WAIT_QUESTION = "Give the submission bound and intervening wait schedule."
 
+
+def prepared_reader(identity, monkeypatch, question, *, guided=True):
     client, repo, _ = identity
     fixture_sources(repo)
     monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
@@ -535,11 +535,72 @@ def test_prepared_trace_rechecks_current_observations_before_handoff(identity, m
     allowed = set(paths)
     charges = []
     server = TaskMCP(
-        Workflow(client, "team", repo, read_only=True), "How many requests are made?",
+        Workflow(client, "team", repo, read_only=True), question,
         startup_files=paths, startup_file_unit_limit=6, startup_file_admission=lambda: 5,
         read_admission=lambda: charges.append(1) or True, read_remaining=lambda: 5 - len(charges),
-        read_path_allowed=allowed.__contains__, prepared_read_guidance=True,
+        read_path_allowed=allowed.__contains__, prepared_read_guidance=guided,
     )
+    return server, repo, charges, allowed
+
+
+@pytest.mark.parametrize("question,explicit", [
+    (WAIT_QUESTION, True),
+    ("Report the maximum number of job submissions and the backoff schedule.", True),
+    ("What is the submission limit and how many intervening waits occur?", True),
+    ("Give the maximum submissions, wait count and duration.", True),
+    ("Give the maximum backend submissions and delay schedule.", True),
+    ("What is the maximum delay before submission?", False),
+    ("Give the submission bound and delay per attempt.", False),
+    ('Give the submission bound. Explain the phrase "wait schedule".', False),
+    ("Give the submission bound and describe `wait count`.", False),
+    ("Give the submission bound, wait schedule and timeout.", False),
+    ("Give the submission bound and wait schedule if submit raises.", False),
+    ("Give the request limit and wait schedule.", False),
+])
+def test_prepared_wait_count_requires_a_bounded_submission_schedule(identity, monkeypatch, question, explicit):
+    server, _, charges, _ = prepared_reader(identity, monkeypatch, question)
+    record = asyncio.run(server.prepare_initial_reader_trace())
+    trace = json.loads(record["result"]["content"][0]["text"])
+    assert ("maximum wait count" in trace["count_guidance"]) is explicit
+    assert len(charges) == 3 and asyncio.run(server.prepare_initial_reader_trace()) is None
+
+
+def test_wait_count_trace_charges_refresh_and_does_not_repeat_guidance(identity, monkeypatch):
+    server, repo, charges, _ = prepared_reader(identity, monkeypatch, WAIT_QUESTION)
+    record = asyncio.run(server.prepare_initial_reader_trace())
+    trace = json.loads(record["result"]["content"][0]["text"])
+    assert "maximum wait count" in trace["count_guidance"]
+    assert len(charges) == 3
+    # Changing an observed dependency must still allow a fresh, charged read.
+    (repo / "policy.py").write_text("value=7\n")
+    page = call(server, "read", path="policy.py")
+    assert page["content"] == "value=7" and "count_guidance" not in page
+    assert len(charges) == 4
+
+
+@pytest.mark.parametrize("case", ["ordinary", "disabled", "redacted", "unresolved"])
+def test_wait_count_does_not_replace_generic_guidance_outside_verified_traces(identity, monkeypatch, case):
+    server, repo, _, _ = prepared_reader(identity, monkeypatch, WAIT_QUESTION, guided=case != "disabled")
+    if case == "redacted":
+        (repo / "policy.py").write_text('password = "correcthorsebatterystaple"\n')
+    elif case == "unresolved":
+        (repo / "executor.py").write_text("import missing_dependency\n")
+    if case == "ordinary":
+        trace = call(server, paths=["handler.py"])
+    else:
+        record = asyncio.run(server.prepare_initial_reader_trace())
+        trace = json.loads(record["result"]["content"][0]["text"])
+        assert bool(server._reader_completed) == (case == "disabled")
+    assert "The requested count ends at the caller" in trace["count_guidance"]
+    assert "maximum wait count" not in trace["count_guidance"]
+
+
+@pytest.mark.parametrize("question", ["How many requests are made?", WAIT_QUESTION])
+@pytest.mark.parametrize("change", ["content", "expired", "revoked", "target"])
+def test_prepared_trace_rechecks_current_observations_before_handoff(identity, monkeypatch, change, question):
+    from dataclasses import replace
+
+    server, repo, charges, allowed = prepared_reader(identity, monkeypatch, question)
     dispatch = server.call_tool
 
     async def change_after_capture(name, arguments):

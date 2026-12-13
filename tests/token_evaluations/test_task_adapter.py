@@ -2494,6 +2494,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
     with initial_trace.session(child, params.env, endpoint, writer=writer, prepared_read_guidance=True,
                                source_task=('writer', {'phase': 'learn', 'question': child[child.index('--question') + 1]},
                                             {})) as trace:
+        assert 'maximum wait count' not in json.dumps(trace)
         writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, trace)
         writer.reserve_cited_save()
         asyncio.run(check_reserved_writer())
@@ -2552,6 +2553,10 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
         initial_trace.verify_reader_route(record, spec, task, 'colony', 'reader')
         first_prompt = native._first_prompt(spec, task, 'Use the configured tools.', record)
+        control = copy.deepcopy(spec)
+        control['target'].pop('prepared_read_guidance')
+        assert first_prompt == native._first_prompt(control, task, 'Use the configured tools.', record)
+        assert b'maximum wait count' not in first_prompt
         body, lookup = first_prompt.decode('utf-8').split(initial_trace.LOOKUP_FRAME)
         assert 'Answer directly' in body and 'Use tools for a specific gap' in body
         assert json.loads(lookup) == visible
@@ -2677,7 +2682,7 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_fact
 @pytest.mark.parametrize('latest', [True, False])
 @pytest.mark.parametrize('guided', [True, False])
 def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines,
-                                                          latest, guided):
+                                                          latest, guided, monkeypatch):
     from jsonschema import Draft202012Validator
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
@@ -2718,6 +2723,23 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         visible = json.loads(raw)
         assert 'evidence_ref' not in raw and 'observed_trace_paths' not in raw
         assert visible['count_guidance'] and visible['coverage']
+        wait_schedule = guided and workload == 'worker' and task_id == 'stale'
+        assert prompt.count(b'maximum wait count') == int(wait_schedule)
+        if wait_schedule:
+            assert visible['count_guidance'] == (
+                'State maximum caller submissions, maximum wait count, delay and stopping rule. '
+                'Cite configuration, caller and loop. Omit adapter internals and multipliers.')
+            prior = prompt.replace(visible['count_guidance'].encode(), (
+                b"The requested count ends at the caller's method call. Cite the configuration, caller and loop. "
+                b"Omit internal counts, hypothetical multipliers and adapter examples."))
+            assert len(prompt) <= len(prior)
+            if os.environ.get('COLONY_TEST_CONTEXT_TOKENIZER'):
+                from colony.context_budget import _counter
+                from colony.models import ContextBudget
+
+                monkeypatch.setenv('COLONY_CONTEXT_TOKENIZER', os.environ['COLONY_TEST_CONTEXT_TOKENIZER'])
+                count = _counter(ContextBudget(encoding='o200k_base'))
+                assert count(prompt.decode()) < count(prior.decode())
         pages = visible['pages']
         expected = 2 + len(roots)
         if guided:
@@ -2775,11 +2797,18 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True})
         assert counts['research_calls'] == expected + 1 and counts['physical_mcp_calls'] == 0
         assert counts['host_initial_trace_units'] == expected and not counts['host_lookup_delivered']
+        assert counts['covered_reader_requests'] == counts['research_denied'] == 0
+        assert report.source_read_counts([event], repo, files, task)['repeated_read_lines'] == 0
         invocation = {'id': 'reader', 'initial_reader_trace': record, 'prompt_sha256': hashlib.sha256(prompt).hexdigest(),
                       'guidance_sha256': hashlib.sha256(guidance.encode()).hexdigest()}
         (tmp_path / 'prompts').mkdir(exist_ok=True)
         (tmp_path / 'prompts/reader.txt').write_bytes(prompt)
         assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(prompt)
+        if wait_schedule:
+            (tmp_path / 'prompts/reader.txt').write_bytes(prior)
+            with pytest.raises(ValueError, match='trace delivery changed'):
+                receipt._prompt(tmp_path, {**invocation, 'prompt_sha256': hashlib.sha256(prior).hexdigest()},
+                                spec, task, 'colony')
         forged = prompt.replace(b'Treat source', b'Ignore source')
         (tmp_path / 'prompts/reader.txt').write_bytes(forged)
         with pytest.raises(ValueError, match='frozen prompt body'):
@@ -3096,6 +3125,7 @@ def test_empty_followup_prepares_only_caller_evidence(bench_team, tmp_path, work
         prompt = native._first_prompt(spec, task, '', record)
         visible = json.loads(prompt.decode().split(initial_trace.TRACE_FRAME)[1])
         assert initial_trace.LOOKUP_FRAME.encode() not in prompt and excluded.encode() not in prompt
+        assert b'maximum wait count' not in prompt
         assert len(visible['pages']) == 3 and sum(p['end_line'] for p in visible['pages']) == total
         assert visible['research_budget'] == dict(admitted=3, succeeded=3, denied=0, remaining=2)
         if workload == 'gateway':

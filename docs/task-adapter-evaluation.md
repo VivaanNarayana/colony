@@ -300,6 +300,14 @@ the reader to answer from the supplied current pages unless something is
 missing or changed. Incomplete traces retain offsets and gap warnings.
 Use the pinned contract 36 collector to replay earlier runs.
 
+For independent readers asking for a submission bound and a wait schedule,
+the verified trace replaces its generic count guidance with an explicit
+request for the maximum wait count, delay and stopping rule. The source
+determines those values. Writers, same-setup lookups, fallback traces and
+ordinary reads retain their existing guidance. When reviewing schedules,
+check whether the answer states the count or lists every possible wait
+position. Record that check separately from the blinded judgments.
+
 With guidance enabled, a cold terminal writer can retry one transient
 availability failure within a shared 2.5 second deadline before charging
 for research. The startup journal records bounded outcomes, elapsed time
