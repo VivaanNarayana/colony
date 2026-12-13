@@ -338,7 +338,7 @@ class TaskMCP(FastMCP):
                  empty_memory_routing: bool = True, trace_reads: bool = False,
                  read_admission=None, read_path_allowed=None, read_remaining=None, startup_files=None,
                  startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None,
-                 trace_answer_guidance=False):
+                 trace_answer_guidance=False, prepared_read_guidance=False):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
         self.workflow = workflow
@@ -375,6 +375,8 @@ class TaskMCP(FastMCP):
         self._availability_generation = 0
         self._read_access = ReadAccess(self.evidence, read_admission)
         self._read_remaining = read_remaining
+        self.prepared_read_guidance = prepared_read_guidance
+        self._advertised_limit = None
         # Trusted host classification; tool/source arguments cannot promote this.
         self._may_publish = not workflow.read_only and (remember or direct_path is None)
         self._remember = remember
@@ -663,7 +665,12 @@ class TaskMCP(FastMCP):
                 Continue partial pages using read and next_offset; coverage is not exhaustive.
                 """
                 begin_read()
-                result = read_bundle(self.evidence, self._read_access, paths, max_files)
+                with self._read_access.lock:
+                    limit = self._prepared_limit()
+                    if limit is not None:
+                        # Bound inferred imports. Explicit roots still reach per-entry admission.
+                        max_files = min(max_files, max(limit, len(set(paths))))
+                    result = read_bundle(self.evidence, self._read_access, paths, max_files)
                 if (trace_answer_guidance and independent_reader
                         and not result.get("unresolved_paths")
                         and not result["pending_paths"] and not result["pending_truncated"]
@@ -804,6 +811,38 @@ class TaskMCP(FastMCP):
         self._availability_until = time.monotonic() + (3 if state == "empty" else 30)
         return changed
 
+    def _prepared_limit(self):
+        if (not self.prepared_read_guidance or self._may_publish or self.direct_path is not None
+                or not (self._reader_completed or self._source_delivered)
+                or not callable(self._read_remaining)):
+            return None
+        try:
+            remaining = self._read_remaining()
+        except Exception:
+            # A failed balance probe must not discard a completed tool result.
+            return 0
+        return min(8, remaining) if type(remaining) is int and remaining > 0 else 0
+
+    @staticmethod
+    def _budgeted_tools(tools, limit):
+        for tool in tools:
+            if not limit and tool.name in {"read", "trace_read", "fixture_files", "fixture_search"}:
+                continue
+            if tool.name in {"read", "trace_read"}:
+                # Catalogs may be cached across requests. Never edit the registered tool.
+                tool = tool.model_copy(deep=True)
+                props = tool.inputSchema["properties"]
+                if tool.name == "read":
+                    for variant in props["batch"]["anyOf"]:
+                        if variant["type"] == "array":
+                            variant["maxItems"] = limit
+                    if limit == 1:
+                        tool.description = "One unit left. Use path for a missing fact or later change."
+                else:
+                    props["paths"]["maxItems"] = limit
+                    props["max_files"].update(maximum=limit, default=limit)
+            yield tool
+
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
@@ -819,6 +858,9 @@ class TaskMCP(FastMCP):
         elif self._recall_first and self._recall_read_description is not None:
             tools = [t.model_copy(update={"description": self._recall_read_description})
                      if t.name == "read" else t for t in tools]
+        self._advertised_limit = self._prepared_limit()
+        if self._advertised_limit is not None:
+            tools = list(self._budgeted_tools(tools, self._advertised_limit))
         can_publish = (self._publication_ready and self._may_publish and not self._publication_attempted
                        and not self._terminal_only_publication)
         if self._availability_state == "empty":
@@ -995,8 +1037,11 @@ class TaskMCP(FastMCP):
         self._source_delivered = record["outcome"] == "delivered"
         self._source_guidance = guidance(record, include_balance=direct)
         if not direct:
-            self._source_guidance = (startup._prefix(startup._scope(), record["research_budget"]["remaining"])
-                                     + self._source_guidance)
+            prefix = startup._prefix(startup._scope(), record["research_budget"]["remaining"])
+            if self.prepared_read_guidance and self._source_delivered:
+                self._source_guidance = "Cite supplied lines. " + prefix.rstrip()
+            else:
+                self._source_guidance = prefix + self._source_guidance
         return record
 
     async def prepare_initial_reader_trace(self):
@@ -1033,6 +1078,8 @@ class TaskMCP(FastMCP):
                 and all(p.get("complete_file") is True and p.get("evidence_ref") and p.get("start_line") == 1
                         and not {"error", "next_offset", "start_offset", "end_offset"}.intersection(p)
                         and isinstance(p.get("content"), str) and "[REDACTED]" not in p["content"] for p in pages)):
+            if self.prepared_read_guidance:
+                self.evidence.validate_reader_trace([page["evidence_ref"] for page in pages])
             self._reader_completed = tuple(page["path"] for page in pages)
         self._prepared_startup = startup.reader_instructions(admitted, self._reader_completed)
         self._reader_trace_supplied = True
@@ -1173,7 +1220,11 @@ class TaskMCP(FastMCP):
                 self._availability_until = 0
                 availability_changed |= self._availability_state != "unknown"
                 self._availability_state = "unknown"
-            if availability_changed or before != (self._publication_ready, self._publication_attempted):
+            # A host may have reserved a batch before dispatching this tool.
+            budget_changed = self._advertised_limit is not None and self._advertised_limit != self._prepared_limit()
+            if budget_changed:
+                self._advertised_limit = None
+            if availability_changed or budget_changed or before != (self._publication_ready, self._publication_attempted):
                 try:
                     context = self.get_context().request_context
                 except ValueError:  # In-process Python calls have no transport session.

@@ -83,7 +83,7 @@ def _prompt(root, invocation, protocol, task, arm):
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
     options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
-                   reader=record if initial_trace.reader_record(record) else None)
+                   reader=initial_trace.prompt_reader(record))
     if arm == "no_colony" or guidance_hash == empty_hash:
         _require(guidance_hash == empty_hash, "unexpected or missing captured guidance")
         guidance = ""

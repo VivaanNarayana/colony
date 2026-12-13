@@ -2485,7 +2485,9 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
                 'evidence_refs': ['batch:' + name for name in writer.cited_pages]})
             assert json.loads(denied.content[0].text) == {'stored': False, 'reason': 'publication_not_eligible'}
 
-    with initial_trace.session(child, params.env, endpoint, writer=writer) as trace:
+    with initial_trace.session(child, params.env, endpoint, writer=writer, prepared_read_guidance=True,
+                               source_task=('writer', {'phase': 'learn', 'question': child[child.index('--question') + 1]},
+                                            {})) as trace:
         writer.cited_pages = cited_answer.batch({'cited_answer_save': True}, trace)
         writer.reserve_cited_save()
         asyncio.run(check_reserved_writer())
@@ -2503,7 +2505,9 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
     reader_files = json.loads(child[child.index('--files') + 1])
     snapshot = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in reader_files}
     with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
-                               reader_files=snapshot) as record:
+                               reader_files=snapshot, prepared_read_guidance=True,
+                               source_task=('reader', {'phase': 'reuse', 'question': child[child.index('--question') + 1]},
+                                            snapshot)) as record:
         assert initial_trace.lookup_record(record)
         if json.loads(raw)['publication'] is None:
             assert saved == {'stored': False, 'reason': 'writer_skipped'}
@@ -2530,7 +2534,8 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         # and separately detect that exact call if a reader still chooses to make it.
         spec = manifest(tmp_path)
         spec['target'].update(adapter='task', initial_lookup=True, compact_initial_lookup=True,
-                              initial_reader_trace=True, startup_file_list=True)
+                              initial_reader_trace=True, startup_file_list=True, initial_source_read=True,
+                              prepared_read_guidance=True)
         spec['track'] = 'natural'
         task = {'phase': 'reuse', 'question': child[child.index('--question') + 1]}
         initial_trace.verify_reader_route(record, spec, task, 'colony', 'reader')
@@ -2658,7 +2663,10 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_fact
     ('worker', 'stale', ['dispatcher.py'], 19),
 ])
 @pytest.mark.parametrize('latest', [True, False])
-def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines, latest):
+@pytest.mark.parametrize('guided', [True, False])
+def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path, workload, task_id, roots, lines,
+                                                          latest, guided):
+    from jsonschema import Draft202012Validator
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -2684,10 +2692,12 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
     spec['track'] = 'natural'
     spec['research']['max_calls'] = 6
     spec['target'].update(adapter='task', initial_lookup=True, startup_file_list=True, initial_reader_trace=True)
+    if guided:
+        spec['target']['prepared_read_guidance'] = True
     task = {'phase': 'reuse', 'question': question}
     guidance = 'Use the configured tools.'
     with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
-                               reader_files=files) as record:
+                               reader_files=files, prepared_read_guidance=guided) as record:
         assert initial_trace.reader_record(record)
         assert record['arguments']['paths'] == roots
         prompt = native._first_prompt(spec, task, guidance, record)
@@ -2699,7 +2709,27 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         pages = visible['pages']
         expected = 2 + len(roots)
         assert 'read in full from the current snapshot' in body
-        assert 'including stated changes' in body and 'Unused units are fine' in body
+        assert 'including stated changes' in body
+        if guided:
+            assert record['version'] == 2 and all(page['complete_file'] for page in pages)
+            assert 'Do not reread for confirmation' in body and 'publish' not in body
+            assert ('Batch limit now 2.' if task_id == 'stale' else 'At most one file.') in body
+            assert 'injected bindings' in visible['coverage'] and 'pending' not in visible['coverage']
+            downgraded = dict(record)
+            del downgraded['version']
+            with pytest.raises(ValueError, match='guidance version'):
+                initial_trace.verify_reader_route(downgraded, spec, task, 'colony', 'reader')
+            incomplete = copy.deepcopy(record)
+            block = incomplete['result']['content'][0]
+            block['text'] = json.dumps({**json.loads(block['text']), 'pending_paths': ['missing.py']})
+            with pytest.raises(ValueError, match='has gaps'):
+                reader_trace.projection(incomplete)
+            del incomplete['version']
+            assert 'has gaps' in reader_trace.instructions(incomplete, 6)
+            assert reader_trace.projection(incomplete)['pending_paths'] == ['missing.py']
+        else:
+            assert 'Unused units are fine' in body and 'version' not in record
+            assert all('complete_file' not in page for page in pages)
         assert 'Read only for missing evidence or changes since capture' in body
         assert f'{5 - expected} of 6 repository units left' in body
         paths = [p['path'] for p in pages]
@@ -2761,9 +2791,18 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                 assert list(inventory) == list(files)
                 assert inventory == {name: 'read' if name in paths else 'other' for name in files}
                 assert f'End files. {5 - expected} left.' in init.instructions and '5 left.' not in init.instructions
-                catalog = {tool.name: tool.description for tool in (await session.list_tools()).tools}
+                tools = {t.name: t for t in (await session.list_tools()).tools}
+                catalog = {name: t.description for name, t in tools.items()}
                 assert 'publish' not in catalog
-                assert 'Batch config' not in catalog['read'] and 'missing lines' in catalog['read']
+                assert 'Batch config' not in catalog['read'] and 'missing' in catalog['read']
+                limit = 5 - expected if guided else 8
+                schema = Draft202012Validator(tools['read'].inputSchema)
+                batch = [{'path': path} for path in paths]
+                schema.validate({'batch': batch[:limit]})
+                assert schema.is_valid({'batch': batch[:limit + 1]}) == (not guided)
+                trace_schema = tools['trace_read'].inputSchema['properties']
+                assert trace_schema['paths']['maxItems'] == limit
+                assert trace_schema['max_files']['maximum'] == trace_schema['max_files']['default'] == limit
                 assert 'Start at' not in catalog['trace_read'] and 'missing dependencies' in catalog['trace_read']
                 if task_id == 'insufficient':
                     if latest:
@@ -2775,17 +2814,28 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                     response = await session.call_tool('read', {'path': path})
                     assert json.loads(response.content[0].text)['content'] == 'CHANGED = 42'
                     assert json.loads(response.content[1].text)['research_budget']['remaining'] == 0
+                    if guided:
+                        assert {t.name for t in (await session.list_tools()).tools} == {'research'}
                     return
                 # Negative controls from the changed-configuration sessions. An explicit
                 # verification request must still reach the source and spend its units.
                 if workload == 'gateway':
                     names = ('settings.py', 'client.py') if latest else ('settings.py', 'handler.py', 'client.py')
                     tool, args = 'read', {'batch': [{'path': p} for p in names]}
+                elif guided and not latest:
+                    # Reproduce the stale client's three-entry request with only two units left.
+                    tool, args = 'read', {'batch': [{'path': p} for p in ('policy.py', 'dispatcher.py', 'executor.py')]}
+                    assert not schema.is_valid(args)
                 elif latest:
                     tool, args = 'read', {'path': 'policy.py', 'start': 1, 'end': 6}
                 else:
                     tool, args = 'trace_read', {'paths': ['policy.py']}
                 response = await session.call_tool(tool, args)
+                if guided and not latest:
+                    result, charge = [json.loads(b.text) for b in response.content]
+                    assert charge['research_budget'] == dict(admitted=2, succeeded=2, denied=1, remaining=0)
+                    assert len(result['results']) == 3 and 'error' in result['results'][2]
+                    assert {t.name for t in (await session.list_tools()).tools} == {'research'}
                 return {'type': 'item.completed', 'item': {
                     'id': 'repeat', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': tool,
                     'status': 'completed', 'arguments': args,
@@ -2801,15 +2851,18 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation=observation)
             assert counts['physical_mcp_calls'] == 1
             assert counts['host_lookup_repeated_read_calls'] == 0
-            assert report.repeated_source_pages([event, repeated], repo, files, task) == (2 if workload == 'gateway' else 1)
+            oversized_worker = workload == 'worker' and guided and not latest
+            assert report.repeated_source_pages([event, repeated], repo, files, task) == (
+                2 if workload == 'gateway' or oversized_worker else 1)
             totals = tuple(counts['research_' + k] for k in ('calls', 'admitted', 'denied'))
             gateway_totals = (6, 6, 0) if latest else (7, 6, 1)
-            assert totals == (gateway_totals if workload == 'gateway' else (5, 5, 0))
+            assert totals == (gateway_totals if workload == 'gateway' or oversized_worker else (5, 5, 0))
             assert counts['covered_reader_requests'] == totals[0] - 4
             stats = report.source_read_counts([event, repeated], repo, files, task)
             assert stats['new_read_lines'] == lines
             gateway_repeats = 10 if latest else 12
-            assert stats['repeated_read_lines'] == (gateway_repeats if workload == 'gateway' else 6)
+            worker_repeats = 13 if oversized_worker else 6
+            assert stats['repeated_read_lines'] == (gateway_repeats if workload == 'gateway' else worker_repeats)
 
 
 def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):
@@ -2860,19 +2913,35 @@ def test_initial_source_real_transport_and_replay(bench_team, tmp_path, workload
     spec['track'] = 'natural'
     spec['research']['max_calls'] = 6
     spec['target'].update(adapter='task', initial_lookup=True, startup_file_list=True,
-                          initial_caller_trace=True, initial_source_read=True, terminal_writer='inline')
+                          initial_caller_trace=True, initial_source_read=True, terminal_writer='inline',
+                          prepared_read_guidance=True)
     assert initial_trace.enabled(spec, task, 'colony')
     assert not initial_trace.enabled(spec, task, 'no_colony')
     assert initial_trace.trace_enabled(spec, task, 'colony') != direct
     writer = None if direct else terminal.HostWriter('inline')
     left = 5 if direct else 4
     with initial_trace.session(child, params.env, endpoint, writer=writer, prepare_trace=not direct,
-                               source_task=('first', task, files)) as record:
+                               source_task=('first', task, files), prepared_read_guidance=True) as record:
         assert initial_trace.source_record(record) and record['outcome'] == 'delivered'
         assert record['research_budget'] == dict(admitted=1, succeeded=1, denied=0, remaining=left)
         assert writer is None or writer.stream is None
         prompt = native._first_prompt(spec, task, '', record)
         assert prompt.count(source_read.FRAME.encode()) == 1
+        body, suffix = prompt.decode().split(source_read.FRAME)
+        if direct:
+            assert record['version'] == 1 and json.loads(suffix)['remaining'] == 5
+            assert 'Do not reread' not in body
+        else:
+            assert record['version'] == 2 and json.loads(suffix)['research_budget'] == {'remaining': 4}
+            assert 'Answer directly' in body and 'Do not reread for confirmation' in body
+            assert '4 of 6 repository units left. Batch limit now 4.' in body
+            assert 'Answer using configured' not in body and 'publish' not in body and 'evidence ref' not in body
+            with pytest.raises(ValueError, match='guidance version'):
+                initial_trace.verify_reader_route(record, {'target': {'initial_source_read': True}},
+                                                  task, 'colony', 'first')
+            malformed = {**record, 'suffix': record['suffix'].replace('"remaining":4', '"remaining":5')}
+            with pytest.raises(ValueError, match='balance'):
+                source_read.event(malformed)
         assert json.loads(prompt.decode().split(source_read.FRAME)[1])['content'].splitlines() == (
             repo / path).read_text().splitlines()
         assert b'evidence_ref"' not in prompt
@@ -2896,15 +2965,29 @@ def test_initial_source_real_transport_and_replay(bench_team, tmp_path, workload
             receipt._prompt(tmp_path, {**invocation, 'initial_source_read': forged}, spec, task, 'colony')
 
         async def check():
-            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+            from mcp.types import ServerNotification, ToolListChangedNotification
+            changed = asyncio.Event()
+
+            async def notice(message):
+                if isinstance(message, ServerNotification) and isinstance(message.root, ToolListChangedNotification):
+                    changed.set()
+
+            async with stdio_client(params) as streams, ClientSession(*streams, message_handler=notice) as session:
                 instructions = (await session.initialize()).instructions
-                assert 'Current file supplied' in instructions
+                assert instructions.startswith('Current file supplied' if direct else 'Cite supplied lines.')
+                tools = {t.name: t for t in (await session.list_tools()).tools}
+                assert 'publish' not in tools
+                assert tools['read'].inputSchema['properties']['batch']['anyOf'][0]['maxItems'] == (8 if direct else 4)
                 assert 'Call read' not in instructions and 'First read' not in instructions
                 assert '5 left.' not in instructions
                 assert ('Task paths:' in instructions) != direct
                 # One genuine gap, followed by an explicitly requested refresh.
                 gap = await session.call_tool('read', {'path': 'README.txt'})
                 assert json.loads(gap.content[1].text)['research_budget']['remaining'] == left - 1
+                if not direct:
+                    await asyncio.wait_for(changed.wait(), timeout=5)
+                    updated = {t.name: t for t in (await session.list_tools()).tools}
+                    assert updated['read'].inputSchema['properties']['batch']['anyOf'][0]['maxItems'] == 3
                 repeated = await session.call_tool('read', {} if direct else {'path': path})
                 assert json.loads(repeated.content[1].text)['research_budget']['remaining'] == left - 2
                 return [{'type': 'item.completed', 'item': {

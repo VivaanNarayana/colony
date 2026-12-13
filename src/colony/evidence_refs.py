@@ -275,9 +275,18 @@ class EvidenceSession:
         """Resolve all references atomically or fail; never substitute new hashes."""
         return self._resolve(references, self.path_allowed)
 
-    def _resolve(self, references, path_allowed):
+    def validate_reader_trace(self, references: list[str]) -> None:
+        """Recheck issued observations at handoff without granting publication rights."""
         with self._lock:
-            self._authorize(publishing=True)
+            self._resolve(references, self.path_allowed, publishing=False)
+            self._authorize()
+            now = time.monotonic()
+            if any(self._observations[ref].expires <= now for ref in references):
+                raise UnknownEvidenceReference("Prepared trace expired")
+
+    def _resolve(self, references, path_allowed, *, publishing=True):
+        with self._lock:
+            self._authorize(publishing=publishing)
             if not isinstance(references, list) or not 1 <= len(references) <= 50:
                 raise EvidenceError("Invalid evidence references")
             now, sources = time.monotonic(), {}

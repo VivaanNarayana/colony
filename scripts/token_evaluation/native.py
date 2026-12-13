@@ -274,7 +274,10 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
             "allowance; all calls remain charged in token accounting. "
             "Use actual file hashes for any publication; never invent them.\n")
     scoped_writer = terminal_writer and not protocol['target'].get('legacy_terminal_prompt')
-    if reader is not None:
+    if initial_trace.source_record(reader):
+        from colony.task_source import answer_instructions
+        base = answer_instructions(reader['research_budget']['remaining'], protocol['research']['max_calls'], scalar=True)
+    elif reader is not None:
         base = reader_trace.instructions(reader, protocol['research']['max_calls'])
     elif task_mode(protocol) and guidance:
         lead = 'Answer using configured tools. '
@@ -328,7 +331,7 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
 def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
                    verified_reader=initial_trace.verified_reader(record),
-                   reader=record if initial_trace.reader_record(record) else None)
+                   reader=initial_trace.prompt_reader(record))
     suffix = initial_trace.suffix(record, terminal=terminal_writer, bound_facts=bool(cited_pages),
                                   legacy=protocol['target'].get('legacy_terminal_prompt'))
     return (body + suffix).encode("utf-8")
@@ -440,6 +443,8 @@ def execute_live(run_dir, authorization, auth_home):
                             prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
                                                             min(30, _wall_remaining(deadline)),
                                                             reader_files=reader_files,
+                                                            prepared_read_guidance=selected['target'].get(
+                                                                'prepared_read_guidance', False),
                                                             source_task=((ident, task, snapshot['files'])
                                                                          if initial_trace.source_enabled(selected, arm) else None),
                                                             prepare_trace=initial_trace.trace_enabled(selected, task, arm),

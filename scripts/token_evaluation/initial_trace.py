@@ -83,6 +83,24 @@ def invocation_record(invocation):
     return record
 
 
+def prompt_reader(record):
+    if reader_record(record) or (source_record(record) and record.get('version') == 2):
+        return record
+    return None
+
+
+def _verify_guidance(record, enabled, *, direct=False):
+    if source_record(record):
+        complete = not direct and record.get('outcome') == 'delivered'
+    elif reader_record(record):
+        from .reader_trace import budget_for
+        complete = bool(budget_for(record)['completed_paths'])
+    else:
+        return
+    if (record.get('version') == 2) != (enabled and complete):
+        raise ValueError('Prepared read guidance version changed')
+
+
 def verify_reader_route(record, protocol, task, arm, identity):
     if source_record(record):
         if not source_enabled(protocol, arm):
@@ -97,6 +115,8 @@ def verify_reader_route(record, protocol, task, arm, identity):
         verify_lookup(record, identity, task['question'])
     elif lookup_record(record):
         raise ValueError('Unexpected initial lookup')
+    _verify_guidance(record, protocol['target'].get('prepared_read_guidance', False),
+                     direct=bool(task.get('host_intent', {}).get('direct_path')))
 
 
 def verify_reader_identity(record, identity, question):
@@ -279,7 +299,7 @@ def _bridge(listener, secret, process):
 
 @contextmanager
 def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False,
-            reader_files=None, source_task=None, prepare_trace=True):
+            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -292,6 +312,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             args = list(child)
+            if prepared_read_guidance:
+                args.append('--prepared-read-guidance')
             if source_task:
                 args.extend(['--prepare-source-read', source_task[0]])
             if lookup_task_id:
@@ -344,6 +366,7 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
                     else:
                         events(record)  # Validate before including adapter data in the task.
+                    _verify_guidance(record, prepared_read_guidance, direct='--direct-path' in child)
                     Thread(target=_bridge, args=(listener, secret.encode(), process),
                            daemon=True).start()
                     yield record

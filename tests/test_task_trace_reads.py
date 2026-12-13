@@ -522,3 +522,45 @@ def test_initial_reader_trace_skips_ineligible_scope_before_charging(identity, c
     )
     assert asyncio.run(server.prepare_initial_reader_trace()) is None
     assert not server.evidence._observations
+
+
+@pytest.mark.parametrize("change", ["content", "expired", "revoked", "target"])
+def test_prepared_trace_rechecks_current_observations_before_handoff(identity, monkeypatch, change):
+    from dataclasses import replace
+
+    client, repo, _ = identity
+    fixture_sources(repo)
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    paths = ["handler.py", "policy.py", "executor.py"]
+    allowed = set(paths)
+    charges = []
+    server = TaskMCP(
+        Workflow(client, "team", repo, read_only=True), "How many requests are made?",
+        startup_files=paths, startup_file_unit_limit=6, startup_file_admission=lambda: 5,
+        read_admission=lambda: charges.append(1) or True, read_remaining=lambda: 5 - len(charges),
+        read_path_allowed=allowed.__contains__, prepared_read_guidance=True,
+    )
+    dispatch = server.call_tool
+
+    async def change_after_capture(name, arguments):
+        blocks = await dispatch(name, arguments)
+        ref = json.loads(blocks[0].text)["results"][0]["evidence_ref"]
+        observations = server.evidence._observations
+        if change == "content":
+            (repo / "handler.py").write_text("changed = True")
+        elif change == "revoked":
+            allowed.remove("handler.py")
+        elif change == "target":
+            observations[ref] = replace(observations[ref], target=str(repo / "executor.py"))
+        else:
+            observations[ref] = replace(observations[ref], expires=0)
+        return blocks
+
+    monkeypatch.setattr(server, "call_tool", change_after_capture)
+    with pytest.raises(EvidenceError):
+        asyncio.run(server.prepare_initial_reader_trace())
+    assert not server._reader_completed and server._prepared_limit() is None
+    assert len(charges) == 3 and "Cite reads" not in server._prepared_startup
+    if change == "content":
+        fresh = asyncio.run(dispatch("read", {"path": "handler.py"}))
+        assert json.loads(fresh[0].text)["content"] == "changed = True" and len(charges) == 4

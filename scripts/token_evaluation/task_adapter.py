@@ -47,7 +47,7 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
                   direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
-                  trace_answer_guidance=False, initial_source_read=False):
+                  trace_answer_guidance=False, initial_source_read=False, prepared_read_guidance=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -158,7 +158,9 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         options.update(startup_files=files, startup_file_unit_limit=max_calls,
                        startup_file_admission=admit_startup, startup_file_receipt=startup.charge,
                        read_path_allowed=read_path_allowed, read_admission=admit_read)
-        if initial_source_read:
+        if prepared_read_guidance:
+            options['prepared_read_guidance'] = True
+        if initial_source_read or prepared_read_guidance:
             options['read_remaining'] = lambda: research.max_calls - research.calls
     server = BoundedTaskMCP(Workflow(Client(home), 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
@@ -192,6 +194,7 @@ def main():
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
     parser.add_argument('--prepare-source-read', metavar='TASK_ID')
+    parser.add_argument('--prepared-read-guidance', action='store_true')
     parser.add_argument('--prepare-initial-trace', action='store_true')
     parser.add_argument('--terminal-writer', choices=('inline', 'tool'))
     parser.add_argument('--trace-answer-guidance', action='store_true')
@@ -210,6 +213,7 @@ def main():
                            read_only=args.read_only, context_budget=budget,
                            startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup),
                            trace_answer_guidance=args.trace_answer_guidance,
+                           prepared_read_guidance=args.prepared_read_guidance,
                            initial_source_read=bool(args.prepare_source_read))
     async def serve_source():
         if not args.prepare_source_read:
@@ -225,7 +229,8 @@ def main():
             return False
         if not args.direct_path:
             server._source_remaining = receipt['research_budget']['remaining']
-        packet = {'kind': 'source_read', 'version': 1, 'task_id': args.prepare_source_read,
+        guided = args.prepared_read_guidance and not args.direct_path and receipt['outcome'] == 'delivered'
+        packet = {'kind': 'source_read', 'version': 2 if guided else 1, 'task_id': args.prepare_source_read,
                   'question_sha256': hashlib.sha256(args.question.encode()).hexdigest(),
                   'suffix': delivered[0] if delivered else '', **receipt}
         if args.terminal_writer:
@@ -257,6 +262,8 @@ def main():
                     if trace is not None:
                         packet = {'kind': 'reader_trace', 'task_id': args.prepare_initial_lookup,
                                   'question_sha256': packet['question_sha256'], **trace}
+                        if args.prepared_read_guidance and server._reader_completed:
+                            packet['version'] = 2
                 print(json.dumps(packet, separators=(',', ':')), flush=True)
                 await server.run_stdio_async()
 

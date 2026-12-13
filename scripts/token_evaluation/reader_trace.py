@@ -7,7 +7,11 @@ from .task_evidence import verified_reads
 
 
 def event(record):
-    require(set(record) == {'kind', 'task_id', 'question_sha256', 'snapshot_sha256', 'arguments', 'result'}
+    fields = {'kind', 'task_id', 'question_sha256', 'snapshot_sha256', 'arguments', 'result'}
+    if 'version' in record:
+        require(type(record['version']) is int and record['version'] == 2, 'Invalid reader trace version')
+        fields.add('version')
+    require(set(record) == fields
             and record['kind'] == 'reader_trace', 'Malformed reader trace')
     args, result = record['arguments'], record['result']
     require(isinstance(args, dict) and set(args) == {'paths'} and isinstance(args['paths'], list)
@@ -15,6 +19,8 @@ def event(record):
             and isinstance(result, dict) and set(result) == {'content'}
             and isinstance(result['content'], list) and len(result['content']) == 2,
             'Invalid reader trace envelope')
+    if 'version' in record:
+        require(_complete(*_blocks(record)), 'Guided reader trace has gaps')
     return {'type': 'item.completed', 'origin': 'host_reader_trace', 'item': {
         'id': 'host-reader-trace', 'type': 'mcp_tool_call', 'server': 'colony',
         'tool': 'trace_read', 'status': 'completed', 'arguments': args, 'result': result}}
@@ -54,6 +60,9 @@ def instructions(record, maximum):
     """Render only host-verified records. Never promote source text into instructions."""
     data, budget = _blocks(event(record)['item'])
     require(budget['remaining'] + budget['admitted'] == maximum - 1, 'Reader trace balance changed')
+    if record.get('version') == 2:
+        from colony.task_source import answer_instructions
+        return answer_instructions(budget['remaining'], maximum, scalar=False)
     lead = ('Supplied files were read in full from the current snapshot, including stated changes. Answer directly if sufficient. '
             if _complete(data, budget) else
             'The supplied trace has gaps. Cite only delivered lines and qualify missing evidence. ')
@@ -72,6 +81,13 @@ def projection(record):
     visible['research_budget'] = budget
     visible['pages'] = [{key: page[key] for key in ('path', 'start_line', 'end_line', 'content', 'next_offset', 'error')
                          if key in page} for page in data['results']]
+    if record.get('version') == 2:
+        # Empty recovery fields add no information once every page is verified.
+        visible = {key: value for key, value in visible.items() if key in ('count_guidance', 'research_budget', 'pages')}
+        visible['coverage'] = ('Static imports cannot verify packages, dynamic or injected bindings '
+                               'or repository-wide absence.')
+        for page in visible['pages']:
+            page['complete_file'] = True
     return visible
 
 

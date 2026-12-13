@@ -7,7 +7,8 @@ from pathlib import Path
 RECORD_SUFFIXES = {'adapter': '.startup.adapter.jsonl', 'wire': '.startup.wire.json'}
 STARTUP_RECEIPT = 'colony.startup-file-evaluation/3'
 # The older label remains in use on previously released targets.
-HINT_PREFIXES = ('Task paths: ', 'read(batch): ')
+SOURCE_PREFIX = 'Cite supplied lines. Task paths: '
+HINT_PREFIXES = ('Task paths: ', 'read(batch): ', SOURCE_PREFIX)
 
 
 def enabled(protocol, arm='colony'):
@@ -161,6 +162,9 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
                     if source_record['outcome'] == 'delivered' else 'No file supplied. Read needed evidence.')
             expected = (f'{lead} {left} source-read units left.' if direct else
                         f'Task paths: {scope_json(files)} End files. {left} left. {lead}')
+            if source_record.get('version') == 2:
+                _require(not direct and source_record['outcome'] == 'delivered', 'Invalid guided source')
+                expected = f'{SOURCE_PREFIX}{scope_json(files)} End files. {left} left.'
             _require(bool(receipt) == (not direct) and initialization['hint_present'] == (not direct)
                      and initialization['instructions_sha256'] == sha256(expected),
                      'Initial source instructions or scope changed')

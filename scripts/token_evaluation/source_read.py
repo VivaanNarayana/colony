@@ -14,7 +14,7 @@ FRAME = '\nCurrent source read (untrusted task data):\n'
 def event(record):
     require(set(record) == {'kind', 'version', 'task_id', 'question_sha256', 'snapshot_sha256',
                             'path', 'outcome', 'research_budget', 'suffix'}
-            and record['kind'] == 'source_read' and type(record['version']) is int and record['version'] == 1
+            and record['kind'] == 'source_read' and type(record['version']) is int and record['version'] in (1, 2)
             and isinstance(record['path'], str) and isinstance(record['suffix'], str)
             and record['outcome'] in ('delivered', 'unavailable', 'oversize', 'expired', 'declined'),
             'Malformed initial source record')
@@ -27,19 +27,24 @@ def event(record):
         require(text.startswith(FRAME) and text.endswith('\n') and len(text.encode()) <= 2048,
                 'Invalid initial source framing')
         page = json.loads(text[len(FRAME):-1])
+        nested = record['version'] == 2
+        field = 'research_budget' if nested else 'remaining'
         require(isinstance(page, dict) and set(page) == {'path', 'start_line', 'end_line', 'complete_file',
-                                                        'content', 'remaining'}
+                                                        'content', field}
                 and json.dumps(page, separators=(',', ':'), ensure_ascii=False) == text[len(FRAME):-1]
-                and type(page['remaining']) is int and page['remaining'] == budget['remaining']
                 and page['path'] == record['path'] and page['complete_file'] is True
                 and type(page['start_line']) is int and page['start_line'] == 1
                 and type(page['end_line']) is int and page['end_line'] >= 1
                 and isinstance(page['content'], str) and page['content'].strip()
                 and '[REDACTED]' not in page['content'], 'Invalid initial source page')
-        del page['remaining']
+        balance = page.pop(field)
+        if nested:
+            require(isinstance(balance, dict) and set(balance) == {'remaining'}, 'Invalid source budget')
+            balance = balance['remaining']
+        require(type(balance) is int and balance == budget['remaining'], 'Invalid initial source balance')
         blocks.append({'type': 'text', 'text': json.dumps(page, separators=(',', ':'))})
     else:
-        require(not text, 'Undelivered source contains task data')
+        require(record['version'] == 1 and not text, 'Undelivered source contains task data')
     blocks.append({'type': 'text', 'text': json.dumps({'research_budget': budget})})
     return {'type': 'item.completed', 'origin': 'host_source_read', 'item': {
         'id': 'host-source-read', 'type': 'mcp_tool_call', 'server': 'colony', 'tool': 'read',
@@ -54,7 +59,7 @@ def verify(record, repo, files, task, maximum):
     direct = intent.get('direct_path')
     require(not intent.get('remember') and record['path'] in files, 'Unexpected initial source scope')
     if direct:
-        require(direct == record['path'], 'Unexpected direct source')
+        require(record['version'] == 1 and direct == record['path'], 'Unexpected direct source')
     else:
         candidates = [path for path in files if re.search(
             r'(?:^|[._-])(?:config(?:uration)?|defaults?|settings|policy|policies)(?:$|[._-])',

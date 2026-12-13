@@ -113,7 +113,7 @@ def test_failed_delivery_retains_debit_and_never_retries(identity, case, monkeyp
     if case == "secret":
         path.write_text('password = "correcthorsebatterystaple"')
     allowed = {"settings.py", "README.md"}
-    server, charges = adapter(identity, allowed=allowed.__contains__)
+    server, charges = adapter(identity, allowed=allowed.__contains__, prepared_read_guidance=True)
     read = server.evidence.read
 
     def late_change(*args, **kwargs):
@@ -150,6 +150,7 @@ def test_failed_delivery_retains_debit_and_never_retries(identity, case, monkeyp
     assert prepare(server) == (None, []) and len(charges) == 2
     init = initialize(server)
     assert "4 left." in init and "Current file supplied" not in init and "5 left." not in init
+    assert "Cite supplied" not in init and server._prepared_limit() is None
 
 
 def test_large_source_excluded_before_reservation_and_late_preparation_skipped(identity):
@@ -160,3 +161,39 @@ def test_large_source_excluded_before_reservation_and_late_preparation_skipped(i
     server._stdio_started = True
     (identity[1] / "settings.py").write_text("TIMEOUT = 31")
     assert prepare(server) == (None, []) and not charges
+
+
+@pytest.mark.parametrize("options", [{}, {"max_files": 8}])
+def test_guided_source_caps_import_expansion_and_keeps_explicit_reads_fresh(identity, options):
+    repo = identity[1]
+    (repo / "handler.py").write_text("from settings import TIMEOUT")
+    paths = ("handler.py", "settings.py")
+    server, charges = adapter(identity, paths=paths, prepared_read_guidance=True, limit=4, trace_reads=True)
+
+    def catalog():
+        return {tool.name: tool.inputSchema["properties"] for tool in asyncio.run(server.list_tools())}
+
+    original = catalog()
+    receipt, messages = prepare(server)
+    assert receipt["outcome"] == "delivered" and len(messages) == 1
+    assert json.loads(messages[0].splitlines()[-1])["research_budget"] == {"remaining": 2}
+    assert initialize(server).startswith("Cite supplied lines.")
+    first = catalog()
+    assert first["read"]["batch"]["anyOf"][0]["maxItems"] == 2
+    (repo / "settings.py").write_text("TIMEOUT = 99")
+    page = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(page[0].text)["content"] == "TIMEOUT = 99"
+    assert "latest research budget" in initialize(server)
+    assert catalog()["trace_read"]["max_files"]["default"] == 1
+    result = asyncio.run(server.call_tool("trace_read", {"paths": ["handler.py"], **options}))
+    trace = json.loads(result[0].text)
+    assert trace["read_accounting"] == {"admitted": 1, "denied": 0, "succeeded": 1}
+    assert trace["pending_paths"] == ["settings.py"] and len(charges) == 4
+    assert set(catalog()) == {"research"}
+    assert first["trace_read"]["max_files"]["maximum"] == 2
+    assert original["trace_read"]["max_files"]["maximum"] == 8
+    assert original["read"]["batch"]["anyOf"][0]["maxItems"] == 8
+    # Even a stale catalog gets explicit per-root denials at exhaustion.
+    forced = asyncio.run(server.call_tool("trace_read", {"paths": list(paths)}))
+    assert json.loads(forced[0].text)["read_accounting"] == {"admitted": 0, "denied": 2, "succeeded": 0}
+    assert len(charges) == 4

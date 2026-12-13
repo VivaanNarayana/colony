@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/35` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/36` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -291,7 +291,26 @@ the main and no-Colony arms unchanged. It can be combined with initial lookups,
 caller traces, reader traces and terminal writers. Source preparation runs
 first and yields to those routes when ineligible.
 
-Contract 35 records each attempted host read in `initial_source_read` version 1.
+Contract 36 freezes `--prepared-read-guidance` on the candidate by default
+with `--initial-source-read`. Use `--no-prepared-read-guidance` for a control.
+It can also be enabled explicitly with `--initial-reader-trace` alone.
+Only delivered scalar defaults and complete independent reader traces use
+version 2. Direct paths and withheld scalar reads keep version 1. Incomplete
+traces keep the original projection, offsets and warnings. Cold writers and
+same-setup lookups keep their existing publication and lookup behavior.
+
+Python hosts can set `TaskMCP(..., prepared_read_guidance=True)` with a live
+`read_remaining` callback and per-entry admission. After accepting verified
+evidence, use `colony.task_source.answer_instructions(remaining, maximum,
+scalar=...)` in the first input. Keep source text in the untrusted data frame.
+Return `research_budget.remaining` with subsequent research results. The
+catalog limits batches, trace roots and import expansion to the live balance.
+At zero only memory lookup remains available on these routes. Hosts must
+retain every attempted entry and denial even when a client has cached an
+older catalog. A later request always goes through normal authorization,
+research accounting and fresh source access.
+
+Each attempted single-file read is recorded in `initial_source_read`.
 The collector verifies the attempt ID, question, frozen snapshot, full page,
 serialized prompt suffix, remaining allowance and startup instructions.
 A withheld page has an empty suffix and no citable evidence. Activity reports
