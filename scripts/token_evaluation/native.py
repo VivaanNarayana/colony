@@ -431,7 +431,9 @@ def execute_live(run_dir, authorization, auth_home):
                         start = time.monotonic()
                         mode = selected['target'].get('terminal_writer')
                         indexed = selected['target'].get('indexed_terminal_save', False)
-                        writer = (terminal.HostWriter(mode, indexed=indexed) if mode and arm != 'no_colony'
+                        normalize = selected['target'].get('prepared_read_guidance', False)
+                        writer = (terminal.HostWriter(mode, indexed=indexed, normalize_citations=normalize)
+                                  if mode and arm != 'no_colony'
                                   and task['phase'] == 'learn' and initial_trace.trace_enabled(selected, task, arm) else None)
                         prepared = nullcontext()
                         if initial_trace.enabled(selected, task, arm):
@@ -506,7 +508,8 @@ def execute_live(run_dir, authorization, auth_home):
                         answer = extract_answer(log, protocol["output"]["answer_policy"])
                         if terminal_receipt is not None:
                             answer = terminal.bind(answer, terminal_receipt, indexed=indexed,
-                                                   cited_pages=cited_pages, bound_facts=writer.bound_facts)
+                                                   cited_pages=cited_pages, bound_facts=writer.bound_facts,
+                                                   normalize_citations=normalize)
                         row = {**{k: invocation[k] for k in ("id", "arm", "workload", "task")}, "state": state,
                                "seconds": time.monotonic() - start, "events": log.name,
                                "events_sha256": _sha(log), "answer_sha256": answer["answer_sha256"]}

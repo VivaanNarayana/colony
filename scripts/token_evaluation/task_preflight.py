@@ -26,6 +26,8 @@ async def check(team, protocol, repo, env):
         subprocess.run([protocol['target']['python'], '-I', '-c',
                         'import inspect; from colony.task_mcp import TaskMCP; '
                         'from colony.task_source import answer_instructions; '
+                        'from colony.recall import followup_trace_matches; '
+                        'from colony.client import Client; assert callable(Client._memory_probe); '
                         'inspect.signature(TaskMCP).bind(None, "", prepared_read_guidance=True, read_remaining=None)'],
                        env=env, check=True, timeout=15, capture_output=True)
     if protocol['target'].get('initial_source_read'):

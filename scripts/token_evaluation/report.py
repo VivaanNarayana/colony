@@ -363,6 +363,7 @@ def _load(run_dir):
             trace = invocation.get('initial_caller_trace')
             initial = cited_answer.batch(target, trace)
             answer = bind(answer, terminal_record['receipt'], indexed=target.get('indexed_terminal_save', False),
+                          normalize_citations=target.get('prepared_read_guidance', False),
                           bound_facts=initial is not None, cited_pages=cited_answer.delivered_pages(
                               initial, trace, path,
                               root / 'workspaces' / key[0] / key[1] / task['snapshot'], current['files'], task))
@@ -378,6 +379,11 @@ def _load(run_dir):
             completed=state == 'completed', reader_budget=reader_budget,
             source_record=host_trace if initial_trace.source_record(host_trace) else None,
             direct=bool(task.get('host_intent', {}).get('direct_path')))
+        if 'writer_probe' in startup_observation:
+            _require(arm_protocol(manifest, key[0])['target'].get('prepared_read_guidance')
+                     and key[0] != 'no_colony' and task['phase'] == 'learn'
+                     and (startup_observation['writer_probe']['route'] == 'terminal')
+                     == bool(invocation.get('terminal_writer')), "Unexpected writer probe route")
         if configured:
             startup_files.update(p.name for p in startup.paths(root, identity).values() if p.is_file())
         if startup_observation['charged_units']:
@@ -664,7 +670,8 @@ def report(run_dir, quality_path, output_path):
     for row in rows:
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
-        if (row["task"] == "useful_hit" and row.get("initial_lookup")
+        if (row["task"] == "useful_hit" and (row.get("initial_lookup")
+                                             or row.get("initial_reader_trace", {}).get("fallback"))
                 and arm_protocol(manifest, row["arm"])["target"].get("cited_answer_save")):
             row["first_prompt_handoff"] = first_prompt_handoff(
                 row, writers.get((row["arm"], row["workload"])), task.get("oracle", {}).get("citations"))

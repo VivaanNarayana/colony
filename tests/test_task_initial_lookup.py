@@ -195,3 +195,59 @@ def test_only_pinned_complete_evidence_uses_direct_answer_route(identity, monkey
         assert asyncio.run(server.call_tool("read", {"path": "executor.py"}))
     else:
         assert outcome == expected and not ordinary and not compact
+
+
+@pytest.mark.parametrize("case", [
+    "unknown", "no_setup", "not_named", "explicit_sends", "direct", "ambiguous", "changed",
+    "missing_key", "decoy", "not_wired", "redacted", "healthy", "control",
+])
+def test_followup_fallback_requires_confirmed_empty_and_verified_setup(identity, monkeypatch, case):
+    client, repo, _ = identity
+    fixture = Path(__file__).parent / "token_evaluations/fixtures/gateway/v1"
+    files = ["handler.py", "client.py", "settings.py", "transport.py", "README.txt"]
+    for name in files:
+        (repo / name).write_bytes((fixture / name).read_bytes())
+    question = "For the same production setup, summarize the maximum inventory request count and effective timeout."
+    if case == "ambiguous":
+        files.append("router.py")
+        (repo / files[-1]).write_text("pass")
+    elif case == "no_setup":
+        question = "For the same setup, how many requests occur?"
+    elif case == "not_named":
+        question = "As before, how many requests occur?"
+    elif case == "explicit_sends":
+        question = "For the same production setup, give the request count and underlying sends."
+    elif case == "missing_key":
+        question = question.replace("production", "test")
+    elif case == "decoy":
+        path = repo / "settings.py"
+        path.write_text(path.read_text().replace("ENVIRONMENTS.get", "OTHER.get") + "\nOTHER = {}")
+    elif case == "not_wired":
+        path = repo / "handler.py"
+        path.write_text(path.read_text().replace('config["attempts"]', '99'))
+    elif case == "redacted":
+        path = repo / "client.py"
+        path.write_text(path.read_text() + '\npassword = "correcthorsebatterystaple"')
+    charges = []
+    server = task(identity, monkeypatch, question=question, availability="unknown" if case == "unknown" else "empty",
+                  direct_path="handler.py" if case == "direct" else None, prepared_read_guidance=case != "control",
+                  startup_files=files, startup_file_unit_limit=6, startup_file_admission=lambda: charges.append(1) or 5,
+                  read_path_allowed=files.__contains__, read_admission=lambda: charges.append(1) or True,
+                  read_remaining=lambda: 6 - len(charges))
+    assert asyncio.run(server.prepare_initial_reader_trace()) is None
+    assert prepare(server) == ("ineligible", [])
+    if case == "changed":
+        server._availability_until = 0
+        monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    trace = asyncio.run(server.prepare_initial_reader_trace())
+    if case not in ("healthy", "missing_key", "decoy", "not_wired", "redacted"):
+        assert trace is None and not charges
+        return
+    assert trace["fallback"]["caller_verified"] == (case == "healthy")
+    assert bool(server._reader_completed) == (case == "healthy")
+    assert len(charges) == 4
+    assert asyncio.run(server.prepare_initial_reader_trace()) is None
+    assert ("Trace has gaps" in server._prepared_startup) == (case != "healthy")
+    (repo / "settings.py").write_text("changed = True")
+    result = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(result[0].text)["content"] == "changed = True" and len(charges) == 5

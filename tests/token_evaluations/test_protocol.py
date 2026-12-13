@@ -33,7 +33,7 @@ def manifest(tmp_path):
 def test_prepared_prompt_uses_pinned_host_implementation(tmp_path):
     import hashlib
 
-    from colony import task_source
+    from colony import recall, task_source
     from scripts.token_evaluation.protocol import verify_active_collector
 
     spec = manifest(tmp_path)
@@ -42,6 +42,10 @@ def test_prepared_prompt_uses_pinned_host_implementation(tmp_path):
         verify_active_collector(spec)
     spec['target']['runtime_hashes']['colony/task_source.py'] = hashlib.sha256(
         Path(task_source.__file__).read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match='pinned candidate'):
+        verify_active_collector(spec)
+    spec['target']['runtime_hashes']['colony/recall.py'] = hashlib.sha256(
+        Path(recall.__file__).read_bytes()).hexdigest()
     verify_active_collector(spec)
     with pytest.raises(ValueError, match='requires source or reader'):
         validate_manifest(spec)

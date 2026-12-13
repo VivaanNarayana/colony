@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/36"
+CONTRACT = "colony.token-evaluation/37"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -74,10 +74,11 @@ def verify_active_collector(manifest):
     target = manifest.get("target", {})
     if isinstance(target, dict) and target.get("prepared_read_guidance") is True:
         # Prompt construction runs in the collector process, outside the target interpreter.
-        from colony import task_source
+        from colony import recall, task_source
         hashes = target.get("runtime_hashes")
-        require(isinstance(hashes, dict) and hashes.get("colony/task_source.py")
-                == hashlib.sha256(Path(task_source.__file__).read_bytes()).hexdigest(),
+        require(isinstance(hashes, dict) and all(
+            hashes.get(f"colony/{Path(module.__file__).name}") == hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+            for module in (task_source, recall)),
                 "Prepared prompt implementation differs from the pinned candidate")
 
 

@@ -368,3 +368,62 @@ def test_notification_failure_preserves_tool_error_and_publication_invalidation(
         assert json.loads(result[0].text)["content"]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("states,expected", [
+    (["empty"], True), (["transient", "empty"], True), (["transient", "present"], False),
+    (["transient", "transient"], False), (["present"], False), (["invalid_response"], False),
+    (["unauthorized"], False), (["unavailable"], False), (["invalidated"], False),
+    (["deadline"], False), (["revoked"], False),
+])
+def test_guided_writer_retries_only_a_transient_probe(identity, monkeypatch, states, expected):
+    from types import SimpleNamespace
+
+    client, repo, _ = identity
+    files = ["dispatcher.py", "policy.py", "executor.py"]
+    (repo / files[0]).write_text("from executor import run\nfrom policy import config\n")
+    (repo / files[1]).write_text("config = 4\n")
+    (repo / files[2]).write_text("def run(): pass\n")
+    now = [0.0]
+    monkeypatch.setattr("colony.task_mcp.time", SimpleNamespace(monotonic=lambda: now[0]))
+    charges, probes = [], []
+    server = TaskMCP(
+        Workflow(client, "team", repo), "How many submissions occur?",
+        startup_files=files, startup_file_unit_limit=6, startup_file_admission=lambda: charges.append("list") or 5,
+        read_admission=lambda: charges.append("file") or True, read_path_allowed=files.__contains__,
+        read_remaining=lambda: 6 - len(charges), prepared_read_guidance=True,
+    )
+
+    def post(url, **kwargs):
+        assert url.endswith("/memory/availability") and not charges
+        probes.append(1)
+        result = states[len(probes) - 1]
+        if result == "transient":
+            raise httpx.ReadTimeout("private diagnostic")
+        if result == "revoked":
+            server.evidence.close()
+        if result == "invalidated":
+            server._availability_generation += 1
+        if result == "deadline":
+            now[0] += 3
+        body = {"contract": "colony.memory-availability/1", "namespace": "team", "repository_id": None,
+                "state": "present" if result == "present" else "empty"}
+        if result == "invalid_response":
+            body["namespace"] = "private"
+        return httpx.Response(403 if result == "unavailable" else 200, json=body, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    if states == ["unauthorized"]:
+        client.url = "https://wrong.invalid"
+    trace = asyncio.run(server.prepare_initial_caller_trace(terminal=True))
+    assert bool(trace) == server.terminal_writer_ready == expected
+    assert len(probes) == (0 if states == ["unauthorized"] else len(states))
+    assert charges == (["list", "file", "file", "file"] if expected else [])
+    assert server.writer_probe["attempts"] == (["unauthorized"] if states == ["revoked"] else states)
+    assert "private" not in json.dumps(server.writer_probe)
+    if expected:
+        assert server._read_remaining() == 2 and server.reserve_terminal_publication()
+        assert server.finish_terminal_writer(None)["reason"] == "writer_skipped"
+        assert not server.finish_terminal_writer(None)["stored"]
+    else:
+        assert not server.reserve_terminal_publication()

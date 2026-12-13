@@ -95,9 +95,12 @@ def _verify_guidance(record, enabled, *, direct=False):
     elif reader_record(record):
         from .reader_trace import budget_for
         complete = bool(budget_for(record)['completed_paths'])
+        if 'fallback' in record and not enabled:
+            raise ValueError('Unexpected empty lookup fallback')
     else:
         return
-    if (record.get('version') == 2) != (enabled and complete):
+    expected = 3 if reader_record(record) else 2
+    if (record.get('version') == expected) != (enabled and complete):
         raise ValueError('Prepared read guidance version changed')
 
 

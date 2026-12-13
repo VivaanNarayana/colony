@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/36` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/37` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -20,8 +20,8 @@ With `--initial-reader-trace`, independent read-only count questions can receive
 charged caller trace in the first prompt. This requires `--initial-lookup` and
 `--startup-file-list`. The candidate enables it by default with compact lookup,
 startup listing, trace answer guidance and cited-answer save. Use
-`--no-initial-reader-trace` for the control. Same-setup questions keep the lookup
-route. The host requires one caller and, for internal counts, an explicitly
+`--no-initial-reader-trace` for the control. Same-setup questions try lookup first. Contract 37 also permits a
+limited fallback after confirmed empty memory. The host requires one caller and, for internal counts, an explicitly
 selected adapter. The entire allowed scope must fit 8 KiB and the remaining
 file allowance. The trace returns current lines, coverage limits and the actual
 remaining budget. Each attempted file is charged. The collector verifies the
@@ -291,13 +291,31 @@ the main and no-Colony arms unchanged. It can be combined with initial lookups,
 caller traces, reader traces and terminal writers. Source preparation runs
 first and yields to those routes when ineligible.
 
-Contract 36 freezes `--prepared-read-guidance` on the candidate by default
+Contract 37 freezes `--prepared-read-guidance` on the candidate by default
 with `--initial-source-read`. Use `--no-prepared-read-guidance` for a control.
 It can also be enabled explicitly with `--initial-reader-trace` alone.
-Only delivered scalar defaults and complete independent reader traces use
-version 2. Direct paths and withheld scalar reads keep version 1. Incomplete
-traces keep the original projection, offsets and warnings. Cold writers and
-same-setup lookups keep their existing publication and lookup behavior.
+Delivered scalar defaults use version 2. Direct paths and withheld scalar
+reads keep version 1. Complete guided reader traces use version 3 and tell
+the reader to answer from the supplied current pages unless something is
+missing or changed. Incomplete traces retain offsets and gap warnings.
+Use the pinned contract 36 collector to replay earlier runs.
+
+With guidance enabled, a cold terminal writer can retry one transient
+availability failure within a shared 2.5 second deadline before charging
+for research. The startup journal records bounded outcomes, elapsed time
+and the selected route. Publication remains one-shot. Structured citation
+version 2 expands positive single lines to closed ranges and renders an
+exactly repeated trailing reference list once. The host verifies the
+authored decision against delivered evidence and retains the raw answer
+hash. A skipped save stays skipped.
+
+When a same-setup lookup confirms empty memory, a named outer-count
+question can use a charged caller trace. Only complete, current pages
+with verified caller wiring and a matching configuration lookup qualify
+for direct-answer guidance. Count instructions distinguish caller requests
+from unverified internal sends and per-call timeouts from total deadlines.
+The receipt records the lookup miss separately from the trace. Only a
+delivered lookup counts as a handoff.
 
 Python hosts can set `TaskMCP(..., prepared_read_guidance=True)` with a live
 `read_remaining` callback and per-entry admission. After accepting verified

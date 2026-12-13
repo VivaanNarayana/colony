@@ -98,7 +98,10 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         async def _initialization_instructions(self, fallback):
             instructions = await super()._initialization_instructions(fallback)
             if startup is not None:
-                startup.initialize(instructions, reader_remaining=self._reader_remaining,
+                probe = getattr(self, 'writer_probe', None)
+                if probe is not None:
+                    probe = {**probe, 'route': 'terminal' if self.terminal_writer_ready else 'ordinary'}
+                startup.initialize(instructions, reader_remaining=self._reader_remaining, writer_probe=probe,
                                    source_remaining=self._source_remaining,
                                    completed_paths=getattr(self, '_reader_completed', ()))
             return instructions
@@ -263,7 +266,7 @@ def main():
                         packet = {'kind': 'reader_trace', 'task_id': args.prepare_initial_lookup,
                                   'question_sha256': packet['question_sha256'], **trace}
                         if args.prepared_read_guidance and server._reader_completed:
-                            packet['version'] = 2
+                            packet['version'] = 3
                 print(json.dumps(packet, separators=(',', ':')), flush=True)
                 await server.run_stdio_async()
 

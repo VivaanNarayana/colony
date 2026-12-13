@@ -41,6 +41,20 @@ def _reader_instructions(scope, remaining, completed):
     return f'Task paths: {scope} End files. {remaining} left. {guidance}'
 
 
+def _validate_probe(probe):
+    allowed = {'empty', 'present', 'transient', 'unauthorized', 'invalid_response',
+               'deadline', 'invalidated', 'unavailable'}
+    _require(isinstance(probe, dict) and set(probe) == {'version', 'route', 'elapsed_ms', 'attempts'}
+             and type(probe['version']) is int and probe['version'] == 1
+             and probe['route'] in ('terminal', 'ordinary') and type(probe['elapsed_ms']) is int
+             and probe['elapsed_ms'] >= 0, 'invalid writer probe')
+    attempts = probe['attempts']
+    _require(isinstance(attempts, list) and 1 <= len(attempts) <= 2
+             and all(isinstance(s, str) and s in allowed for s in attempts)
+             and (len(attempts) == 1 or attempts[0] == 'transient')
+             and (probe['route'] != 'terminal' or attempts[-1] == 'empty'), 'invalid writer probe outcome')
+
+
 class StartupJournal:
     def __init__(self, path, files):
         self.path = path
@@ -60,10 +74,14 @@ class StartupJournal:
         self.charged = True
         self.remaining = receipt['remaining_units']
 
-    def initialize(self, instructions, *, reader_remaining=None, completed_paths=(), source_remaining=None):
+    def initialize(self, instructions, *, reader_remaining=None, completed_paths=(), source_remaining=None,
+                   writer_probe=None):
         if not self.initialized:
             hint_present = instructions.startswith(HINT_PREFIXES)
             extra = {}
+            if writer_probe is not None:
+                _validate_probe(writer_probe)
+                extra['writer_probe'] = writer_probe
             if reader_remaining is not None:
                 if (not self.charged or type(reader_remaining) is not int or not 0 <= reader_remaining < self.remaining
                         or instructions != _reader_instructions(self.scope, reader_remaining, completed_paths)):
@@ -150,6 +168,9 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
                  'invalid or unmatched charge receipt')
     if values:
         fields = {'instructions_sha256', 'hint_present'}
+        if isinstance(values[0], dict) and 'writer_probe' in values[0]:
+            _validate_probe(values[0]['writer_probe'])
+            fields.add('writer_probe')
         if reader_budget is not None:
             fields.add('reader_remaining')
         _require(len(values) == 1 and _record(values[0], 'initialize', identity, fields),
@@ -200,6 +221,7 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
         status = 'ineligible' if forwarded else 'initialization_unobserved'
     return {
         **(receipt or {}),
+        **({'writer_probe': initialization['writer_probe']} if initialization and 'writer_probe' in initialization else {}),
         **({'reader_remaining': initialization['reader_remaining']} if delivered and reader_budget is not None else {}),
         'status': status,
         'charged_units': int(receipt is not None),

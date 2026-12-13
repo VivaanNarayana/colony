@@ -1,0 +1,118 @@
+{
+  "worker-pr51-28ba4a2-42-colony": {
+    "facts": [
+      {
+        "text": "For a priority queue with no job overrides, policy precedence selects 4 attempts and a 250 ms delay: defaults are overridden by queue policy, then by job overrides. [policy.py:1-7]",
+        "refs": [
+          "policy.py:1-7"
+        ]
+      },
+      {
+        "text": "The dispatcher passes the selected attempt count and delay to the executor. The executor submits up to 4 times; when each result is retryable, it waits 250 ms after the first three submissions and returns after the fourth. So the trace is 4 submissions and 3 waits of 250 ms each (750 ms total waiting). [dispatcher.py:5-7; executor.py:1-6]",
+        "refs": [
+          "dispatcher.py:5-7",
+          "executor.py:1-6"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Applies to priority-queue jobs with no per-job overrides, when each submission returns a retryable result."
+    }
+  },
+  "worker-pr51-28ba4a2-r3-colony": {
+    "facts": [
+      {
+        "text": "For the priority queue, policy selects 4 attempts and a 250 ms delay: queue settings override defaults, and with no job overrides, nothing supersedes those values. [policy.py:1-6]",
+        "refs": [
+          "policy.py:1-6"
+        ]
+      },
+      {
+        "text": "Dispatch passes the selected attempt count and delay to the executor. [dispatcher.py:1-7]",
+        "refs": [
+          "dispatcher.py:1-7"
+        ]
+      },
+      {
+        "text": "The executor submits once per attempt and waits after each retryable result except the final one. So with always-retryable results, it makes 4 submissions and 3 waits of 250 ms each (750 ms total wait time), then returns the final result. [executor.py:1-6]",
+        "refs": [
+          "executor.py:1-6"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Applies to priority-queue jobs with no per-job overrides when every backend result is retryable."
+    }
+  },
+  "gateway-single-911a3bd-42-main": {
+    "facts": [
+      {
+        "text": "For production with no overrides, configuration merges defaults first, then production settings, then overrides. The resulting timeout is 1500 ms and attempts is 3. [settings.py:1-5]",
+        "refs": [
+          "settings.py:1-5"
+        ]
+      },
+      {
+        "text": "The handler passes that timeout and attempt count to fetch. fetch makes one GET per attempt and retries while responses are 503, returning on a non-503 or the final attempt. Thus, if all responses are 503, there are 3 requests, each using a 1500 ms timeout. The timeout is passed to each transport call; the code does not enforce a total deadline. [handler.py:4-7] [client.py:1-5]",
+        "refs": [
+          "handler.py:4-7",
+          "client.py:1-5"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Gateway request behavior: production environment, no overrides, all responses are 503."
+    }
+  },
+  "gateway-single-1fd1469-42-colony": {
+    "facts": [
+      {
+        "text": "At the handler, production configuration is built from defaults, then environment settings, then overrides; with no overrides, production uses timeout_ms 1500 and attempts 3.",
+        "refs": [
+          "settings.py:1-5",
+          "handler.py:4-6"
+        ]
+      },
+      {
+        "text": "The client makes up to three transport requests to /inventory. Each passes timeout_ms=1500 to transport.get; after a 503 it retries until the final attempt, then returns that response. Thus, if every response is 503, three requests occur, each using the 1500 ms transport timeout. The code does not establish a total deadline.",
+        "refs": [
+          "handler.py:7",
+          "client.py:1-5"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Gateway request behavior for production requests with no configuration overrides."
+    }
+  },
+  "gateway-single-1fd1469-42-main": {
+    "facts": [
+      {
+        "text": "For production with no overrides, configuration precedence is defaults, then the production environment, then overrides. Production sets timeout_ms to 1500; attempts remains at the default of 3. (settings.py:1-5)",
+        "refs": [
+          "settings.py:1-5"
+        ]
+      },
+      {
+        "text": "The handler passes the resolved timeout and attempt count to fetch. (handler.py:4-7)",
+        "refs": [
+          "handler.py:4-7"
+        ]
+      },
+      {
+        "text": "If each response is 503, fetch makes 3 requests to /inventory, each using timeout_ms=1500. It stops on a non-503 response or after the final attempt. The timeout applies to each transport.get call; this code does not enforce a total deadline. (client.py:1-5)",
+        "refs": [
+          "client.py:1-5"
+        ]
+      }
+    ],
+    "publication": {
+      "mode": "cited_answer",
+      "applicability": "Applies to the production handler path when no overrides are supplied."
+    }
+  }
+}
