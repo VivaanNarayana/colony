@@ -63,6 +63,9 @@ def test_mask_and_cached_accounting_no_adoption(run):
     result = report(root, root / "quality.json", root / "report.json")
     assert result["arms"]["colony"]["known_usage"]["gross_tokens"] == 120
     assert result["arms"]["colony"]["known_usage"]["uncached_input_plus_output"] == 80
+    assert all(r["uncached_input_tokens"] == 60 and r["completed_requests_sha256"] == digest([])
+               for r in result["attempts"])
+    assert all("completed_requests_sha256" not in r and "uncached_input_tokens" not in r for r in public)
     assert result["adoption"] is False
     assert result["observed_token_reduction"] is None
     assert result["certifying"] is False
@@ -701,3 +704,37 @@ def test_structural_failure_and_unresolved_semantics_block_either_arm_without_dr
                and result["arms"][arm]["successful_workflows"] == 0
                and result["arms"][arm]["gross_tokens_per_successful_workflow"] is None
                for arm in ("colony", "no_colony"))
+
+
+@pytest.mark.parametrize("finding", [
+    "The limit is two.",
+    "The caller retries forever.",
+    "For this setup, the second step follows the first (f.py:1-2).",
+])
+def test_saved_finding_packet_binds_only_selected_lines(run, finding):
+    from scripts.token_evaluation.quality import validate_packet
+    from scripts.token_evaluation.report import _finding_subject
+
+    root, _, _ = run
+    subject = json.loads((root / "masked/answers.json").read_text())[0]
+    source = "first\nsecond\nthird"
+    files = {"f.py": hashlib.sha256(source.encode()).hexdigest()}
+    subject["current_sources"] = [{"path": "f.py", "sha256": files["f.py"], "content": source}]
+    subject["source_sha256"] = digest({"snapshot": subject["snapshot"], "files": files})
+    _finding_subject(subject, {"content": finding,
+                              "spans": [{"path": "f.py", "start": 1, "end": 2}]})
+    validate_packet([subject])
+    assert subject["observed_current_evidence"][0]["content"] == "first\nsecond"
+    assert subject["answer"] == finding
+    assert "mechanism" in subject["rubric"]["complete"]
+    assert "cite paths and lines" in subject["rubric"]["complete"]
+    assert not subject["tool_receipts"]
+
+
+def test_unlisted_terminal_receipt_rejected(run):
+    from scripts.token_evaluation.report import _load
+
+    root, _, _ = run
+    put(root / "control/unbound.terminal.json", {})
+    with pytest.raises(ValueError, match="Unlisted terminal receipt"):
+        _load(root)

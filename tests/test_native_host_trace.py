@@ -300,3 +300,22 @@ def test_stalled_sink_remains_bounded_and_only_queues_allowlisted_metadata(monke
     values = [json.loads(line) for line in text.splitlines()]
     assert len(values) == module.EVENT_LIMIT + 1
     assert values[-1]['event'] == 'summary' and values[-1]['metadata_dropped'] > 0
+
+
+def test_opt_in_prefix_sizes_distinguish_description_changes_without_echoing_content():
+    stream = io.StringIO()
+    trace = Trace(stream, False, prefix_metrics=True)
+    observe(trace, 'request', id=1, method='initialize')
+    observe(trace, 'response', id=1, result={'instructions': 'private input'})
+    for i, description in enumerate(['private input', 'longer private input'], 2):
+        observe(trace, 'request', id=i, method='tools/list')
+        observe(trace, 'response', id=i, result={'tools': [
+            {'name': 'read', 'description': description, 'inputSchema': {'type': 'object'}}]})
+    raw = stream.getvalue()
+    assert 'private input' not in raw
+    records = list(map(json.loads, raw.splitlines()))
+    assert records[0]['event'] == 'initialization_size' and records[0]['bytes'] == 13
+    catalogs = [r for r in records if r['event'] == 'catalog_size']
+    schemas = [r for r in records if r['event'] == 'schema_size']
+    assert catalogs[0]['sha256'] != catalogs[1]['sha256'] and catalogs[0]['bytes'] < catalogs[1]['bytes']
+    assert schemas[0] == schemas[1]

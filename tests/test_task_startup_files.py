@@ -386,3 +386,44 @@ def test_manifest_preview_depends_on_availability_but_read_does_not(identity, mo
         assert instructions == fallback and not admissions
     result = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
     assert json.loads(result[0].text)["content"] == (repo / "settings.py").read_text().rstrip("\n")
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_reader_startup_uses_actual_admissions_once(identity, monkeypatch, failure):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    files = ["handler.py", "settings.py"]
+    (repo / "handler.py").write_text("from settings import attempts\n")
+    (repo / "settings.py").write_bytes(b"\xff" if failure else b"attempts = 4\n")
+    receipts, charges = [], []
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True),
+                     "How many requests are made?", startup_files=files, startup_file_unit_limit=6,
+                     startup_file_admission=lambda: 5, startup_file_receipt=receipts.append,
+                     read_path_allowed=files.__contains__, read_admission=lambda: charges.append(1) or True)
+    original = {t.name: t for t in asyncio.run(server.list_tools())}
+    trace = asyncio.run(server.prepare_initial_reader_trace())
+    result = json.loads(trace['result']['content'][0]['text'])
+    assert result['read_accounting'] == {'admitted': 2, 'succeeded': 2 - int(failure), 'denied': 0}
+    assert receipts[0]['remaining_units'] == 5
+    first, fallback = check_startup(server)
+    assert "End files. 3 left." in first and "5 left." not in first
+    if failure:
+        assert "Trace has gaps" in first and '"read"' not in first
+    else:
+        assert '{"handler.py":"read","settings.py":"read"}' in first
+        (repo / "settings.py").write_text("attempts = 9\n")
+        refresh = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+        assert json.loads(refresh[0].text)["content"] == "attempts = 9"
+    assert len(first) <= STARTUP_PREVIEW_CHARS
+    assert asyncio.run(server.prepare_initial_reader_trace()) is None
+    assert check_startup(server)[0] == fallback
+    assert "left." not in fallback and "Start trace_read" not in fallback
+    assert len(receipts) == 1 and charges == [1] * (2 if failure else 3)
+    for _ in range(2):
+        updated = {t.name: t for t in asyncio.run(server.list_tools())}
+        for name in ("read", "trace_read"):
+            assert updated[name].inputSchema == original[name].inputSchema
+            assert updated[name].description != original[name].description
+            assert "missing" in updated[name].description
+    assert "Batch config" in original["read"].description
+    assert "Start at" in original["trace_read"].description

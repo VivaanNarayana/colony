@@ -24,6 +24,10 @@ def task_args(protocol, repo, team, task, files, *, startup_journal=None):
         args += ['--remember']
     if role == 'b':
         args += ['--read-only']
+    elif protocol['target'].get('initial_lookup') and protocol['target'].get('initial_caller_trace'):
+        args += ['--writer-handoff']
+    if role == 'b' and protocol['target'].get('trace_answer_guidance'):
+        args.append('--trace-answer-guidance')
     if startup_journal is not None:
         args += ['--startup-journal', str(startup_journal)]
     return args

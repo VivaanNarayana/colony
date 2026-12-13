@@ -362,7 +362,8 @@ class Client:
         if path_allowed is not None:
             if repo is None:
                 raise ValueError("Restricted lookups require an explicit repository")
-            path_allowed = PinnedSourcePaths(path_allowed)
+            if not isinstance(path_allowed, PinnedSourcePaths):
+                path_allowed = PinnedSourcePaths(path_allowed)
         if repository_id is not None:
             from colony.git_context import capture
 

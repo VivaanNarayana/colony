@@ -61,12 +61,14 @@ class Research:
         return {"research_budget": {"admitted": admitted, "denied": denied,
                 "succeeded": succeeded, "remaining": self.max_calls - self.calls}}
 
-    def failure(self, admitted, denied, *, limited=False, tool_error=False, hint=None):
+    def failure(self, admitted, denied, *, limited=False, tool_error=False, hint=None, prior_refs=None):
         message = ("Research call limit reached" if limited else
                    hint or "Research request failed; check allowed paths, ranges and argument types")
         error = ToolError if tool_error else ValueError
-        raise error(json.dumps({"error": message, **self.receipt(admitted, denied)},
-                               separators=(',', ':'))) from None
+        payload = {"error": message, **self.receipt(admitted, denied)}
+        if prior_refs:
+            payload["prior_evidence_refs"] = prior_refs
+        raise error(json.dumps(payload, separators=(',', ':'))) from None
 
     def annotate(self, result, admitted, denied):
         # One small block on the existing response, never an additional tool call.

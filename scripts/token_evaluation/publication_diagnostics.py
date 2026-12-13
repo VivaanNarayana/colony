@@ -1,6 +1,7 @@
 """Optional host metadata. Never input to semantic grading or performance acceptance."""
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -41,11 +42,19 @@ def _partial_observation(lines):
         raise ValueError('Too many metadata events')
     referenced = notified = refreshed = False
     attempts = outcomes = 0
+    wire = {}
     for line in lines:
         value = json.loads(line)
         if not isinstance(value, dict) or not isinstance(value.get('event'), str):
             raise ValueError('Invalid metadata event')
         event = value['event']
+        if event in {'initialization_size', 'catalog_size', 'schema_size'}:
+            if (set(value) != {'event', 'bytes', 'sha256'} or type(value['bytes']) is not int
+                    or not 0 <= value['bytes'] <= 2**22 or not isinstance(value['sha256'], str)
+                    or not re.fullmatch('[a-f0-9]{64}', value['sha256'])):
+                raise ValueError('Invalid size observation')
+            wire.setdefault(event.removesuffix('_size'), []).append(value['sha256'])
+            continue
         keys = schemas.get(event)
         if (keys is None or set(value) != keys | {'event'}
                 or any(type(value[k]) is not bool for k in keys)):
@@ -66,14 +75,16 @@ def _partial_observation(lines):
                 raise ValueError('Missing attempt')
     return {
         'status': 'partial_metadata', 'summary_present': False,
-        'publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
+        **({'wire_sha256': wire} if wire else {}),
+        'tool_publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
         'observed': {'referenced_read': referenced, 'refreshed_with_publish': refreshed,
                      'publication_attempts': attempts, 'publication_outcomes': outcomes},
     }
 
 
 def observation(root, identity, expected):
-    unavailable = {'status': 'unavailable', 'model_visible_catalog': 'unobserved',
+    unavailable = {'status': 'unavailable', 'tool_publication_activity': 'unobserved',
+                   'model_visible_catalog': 'unobserved',
                    'abstention_reason': 'unobserved'}
     path = trace_path(root, identity)
     raw = _read(path)
@@ -100,10 +111,23 @@ def observation(root, identity, expected):
                 or value.get('model_visible_catalog') != 'unobserved'
                 or value.get('abstention_reason') != 'unobserved'):
             return unavailable
+        wire = _partial_observation(lines[:-1]).get('wire_sha256')
         # Never forward arbitrary diagnostic text into reports or reviewer packets.
         return {**unavailable, 'status': ('incomplete_metadata' if value['metadata_dropped']
                                          else value['status']),
+                'tool_publication_activity': 'attempt_observed' if value['attempts'] else 'no_attempt_observed',
+                **({'wire_sha256': wire} if wire else {}),
                 'attempts': value['attempts'], 'eligible': value['eligible'],
                 'pending_requests': value['pending_requests'], 'sha256': expected}
     except (OSError, ValueError, TypeError, RecursionError):
         return unavailable
+
+
+def host_publication(record):
+    """Report the bound terminal decision independently of model tool telemetry."""
+    if record['outcome'] == 'rejected' and record['receipt'].get('reason') in (
+            'invalid_envelope', 'invalid_decision', 'invalid_citation_format'):
+        decision = 'invalid'
+    else:
+        decision = 'skip' if record['decision'] is None else 'save'
+    return {'decision': decision, 'outcome': record['outcome'], 'reason': record['receipt'].get('reason')}

@@ -79,11 +79,27 @@ def template(args):
     target['adapter'] = args.adapter
     if getattr(args, 'startup_file_list', False):
         target['startup_file_list'] = True
+    if getattr(args, 'trace_answer_guidance', False):
+        target['trace_answer_guidance'] = True
+    compact = getattr(args, 'compact_initial_lookup', None)
+    if compact is True or (compact is None and getattr(args, 'initial_lookup', False) and getattr(args, 'cited_answer_save', False)):
+        target['compact_initial_lookup'] = True
+    reader_trace = getattr(args, 'initial_reader_trace', None)
+    if reader_trace is True or (reader_trace is None and target.get('compact_initial_lookup')
+                                and target.get('startup_file_list') and target.get('trace_answer_guidance')
+                                and getattr(args, 'cited_answer_save', False)):
+        target['initial_reader_trace'] = True
+    if getattr(args, 'cited_answer_save', False):
+        target['cited_answer_save'] = True
+    if getattr(args, 'terminal_writer', None):
+        target['terminal_writer'] = args.terminal_writer
+    if getattr(args, 'initial_lookup', False):
+        target['initial_lookup'] = True
     if getattr(args, 'initial_caller_trace', False):
         target['initial_caller_trace'] = True
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
-        if any(main_flags) or getattr(args, 'main_startup_file_list', False):
+        if getattr(args, 'main_indexed_terminal_save', False) or getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
             raise ValueError("Paired mode cannot also declare main")
         main_target = None
     else:
@@ -93,6 +109,16 @@ def template(args):
         if args.main_adapter is None:
             raise ValueError('Explicit --main-adapter required')
         main_target['adapter'] = args.main_adapter
+        if getattr(args, 'main_trace_answer_guidance', False):
+            main_target['trace_answer_guidance'] = True
+        if getattr(args, 'main_indexed_terminal_save', False):
+            main_target['indexed_terminal_save'] = True
+        if getattr(args, 'main_legacy_terminal_prompt', False):
+            main_target['legacy_terminal_prompt'] = True
+        if getattr(args, 'main_terminal_writer', None):
+            main_target['terminal_writer'] = args.main_terminal_writer
+        if getattr(args, 'main_initial_lookup', False):
+            main_target['initial_lookup'] = True
         if getattr(args, 'main_startup_file_list', False):
             main_target['startup_file_list'] = True
         if getattr(args, 'initial_caller_trace', False):
@@ -133,6 +159,8 @@ def template(args):
         value['host_discovery'] = _read(args.host_discovery)
         from .host_discovery import validate_host_discovery
         validate_host_discovery(value)
+    if getattr(args, "arm_order_offset", 0):
+        value["arm_order_offset"] = args.arm_order_offset
     validate_manifest(value)
     return {"manifest": _write(args.output, value), "protocol_sha256": digest(value),
             "native_sessions_started": 0}
@@ -202,9 +230,23 @@ def parser():
     command.add_argument("--catalog", help='Custom frozen catalog; task mode defaults to the prospective explicit-path catalog')
     for flag in ("target-python", "target-repo", "revision", "client", "model", "output"):
         command.add_argument("--" + flag, required=True)
+    command.add_argument("--arm-order-offset", type=int, default=0, help="Rotate the first arm on independent repeats")
     command.add_argument("--paired", action="store_true", help="Explicit two-arm diagnostic; default is candidate/main/one No-Colony")
     command.add_argument('--adapter', choices=('ordinary', 'task'), required=True)
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))
+    command.add_argument('--trace-answer-guidance', action='store_true')
+    command.add_argument('--main-trace-answer-guidance', action='store_true')
+    command.add_argument('--main-indexed-terminal-save', action='store_true', help='Freeze the indexed comparison recipe')
+    command.add_argument('--cited-answer-save', action='store_true', help='Allow explicit whole-answer saves on complete inline traces')
+    command.add_argument('--terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--main-legacy-terminal-prompt', action='store_true',
+                         help='Retain the /24 writer prompt in the comparison arm')
+    command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--initial-reader-trace', action=argparse.BooleanOptionalAction,
+                         help='Prepare bounded caller traces for independent read-only count questions')
+    command.add_argument('--compact-initial-lookup', action=argparse.BooleanOptionalAction, help='Deliver verified complete follow-up evidence once')
+    command.add_argument('--initial-lookup', action='store_true', help='Prepare eligible read-only lookups on candidate')
+    command.add_argument('--main-initial-lookup', action='store_true', help='Prepare eligible read-only lookups on main')
     command.add_argument('--startup-file-list', action='store_true',
                          help='Enable charged startup filenames only on the candidate task adapter')
     command.add_argument('--initial-caller-trace', action='store_true',
@@ -239,6 +281,7 @@ def parser():
     command.add_argument("--authorization", required=True)
     command.add_argument("--auth-home", required=True)
     command = commands.add_parser("mask", help="Create arm-masked answers plus a private binding map")
+    command.add_argument("--saved-findings", action="store_true", help="Separately mask acknowledged task findings and their selected source spans")
     command.add_argument("--run", required=True)
     command.add_argument("--output", required=True)
     command = commands.add_parser("quality-template", help="Public-only independent-review template with unset semantic judgments")
@@ -286,7 +329,7 @@ def main(argv=None):
         elif args.command == "run":
             value = runner.execute(args.run, args.authorization, args.auth_home, args.execute_native)
         elif args.command == "mask":
-            value = report.mask(args.run, args.output)
+            value = report.mask(args.run, args.output, saved_findings=args.saved_findings)
         elif args.command == "quality-template":
             value = {"quality_template": quality_template(args.packet, args.output, args.slot)}
         elif args.command == "combine-reviews":

@@ -31,7 +31,7 @@ def observe(tmp_path, events, *, suffix=''):
 def test_abrupt_shutdown_retains_only_observed_facts(tmp_path):
     result = observe(tmp_path, EVENTS, suffix='\n')
     assert result['status'] == 'partial_metadata' and not result['summary_present']
-    assert result['publication_activity'] == 'no_attempt_observed'
+    assert result['tool_publication_activity'] == 'no_attempt_observed'
     assert result['observed'] == {'referenced_read': True, 'refreshed_with_publish': True,
                                   'publication_attempts': 0, 'publication_outcomes': 0}
     assert result['model_visible_catalog'] == result['abstention_reason'] == 'unobserved'
@@ -40,10 +40,17 @@ def test_abrupt_shutdown_retains_only_observed_facts(tmp_path):
     assert observation(tmp_path, 'attempt', '0' * 64)['status'] == 'unavailable'
 
 
+def test_wire_hashes_follow_observed_refresh_order(tmp_path):
+    events = [dict(event='catalog_size', sha256=k * 64, bytes=42) for k in 'ab']
+    assert observe(tmp_path, events)['wire_sha256'] == {'catalog': ['a' * 64, 'b' * 64]}
+    events[0]['sha256'] = 'not a hash'
+    assert 'wire_sha256' not in observe(tmp_path, events)
+
+
 def test_partial_attempts_do_not_invent_outcomes_or_preserve_stale_refresh(tmp_path):
     events = EVENTS + [{'event': 'publication_attempt'}, {'event': 'tools_list_changed'}]
     result = observe(tmp_path, events)
-    assert result['publication_activity'] == 'attempt_observed'
+    assert result['tool_publication_activity'] == 'attempt_observed'
     assert result['observed']['publication_attempts'] == 1
     assert result['observed']['publication_outcomes'] == 0
     assert not result['observed']['refreshed_with_publish']
@@ -80,8 +87,8 @@ def test_event_order_bounds_and_truncation_fail_closed(tmp_path):
 
 def test_new_collector_does_not_reinterpret_historical_protocols(tmp_path):
     spec = manifest(tmp_path)
-    assert spec['contract'] == 'colony.token-evaluation/20'
-    for version in (15, 16, 19):
+    assert spec['contract'] == 'colony.token-evaluation/34'
+    for version in (15, 16, 19, 33):
         with pytest.raises(ValueError, match='original pinned collector'):
             validate_contract({**spec, 'contract': f'colony.token-evaluation/{version}'})
 
@@ -108,3 +115,17 @@ def test_partial_diagnostics_do_not_change_grades_usage_or_reviewer_packet(run, 
                 for entry in json.loads((directory / 'answers.json').read_text())}
     assert subjects(root / 'packet-after') == subjects(root / 'masked')
     assert (root / 'masked/answers.json').read_bytes() == packet_before
+
+
+@pytest.mark.parametrize('outcome,receipt', [
+    ('stored', {'stored': True, 'id': 'gateway'}),
+    ('rejected', {'stored': False, 'reason': 'invalid_evidence_selection'}),
+])
+def test_host_save_is_reported_separately_from_zero_model_calls(tmp_path, outcome, receipt):
+    from scripts.token_evaluation.publication_diagnostics import host_publication
+
+    result = observe(tmp_path, EVENTS)
+    assert result['tool_publication_activity'] == 'no_attempt_observed'
+    assert result['observed']['publication_attempts'] == 0
+    host = host_publication({'decision': {'content': 'private'}, 'outcome': outcome, 'receipt': receipt})
+    assert host == {'decision': 'save', 'outcome': outcome, 'reason': receipt.get('reason')}

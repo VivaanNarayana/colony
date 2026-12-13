@@ -1,0 +1,56 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "publication": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fact_indices": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "applicability": {
+              "type": "string"
+            },
+            "evidence_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "fact_indices",
+            "applicability",
+            "evidence_refs"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "facts",
+    "sources",
+    "publication"
+  ],
+  "additionalProperties": false
+}

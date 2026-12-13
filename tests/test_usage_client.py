@@ -4,11 +4,13 @@ import os
 import subprocess
 import time
 import uuid
+import warnings
 
 import httpx
 import pytest
 from cryptography.fernet import Fernet
 
+from colony import usage
 from colony.cli import execute, parser
 from colony.client import Client, MemoryUnavailable
 from colony.mcp import create_mcp
@@ -114,8 +116,11 @@ def test_logger_failures_preserve_success_and_original_error(observed_client, mo
         raise OSError("private-logger-sentinel")
 
     monkeypatch.setattr(client.usage, "record", broken)
-    assert client.ask("private-question") is expected
-    assert client.usage.status()["gap"] is True
+    message = r"^Local usage recording failed; reports may have gaps\.$"
+    with pytest.warns(RuntimeWarning, match=message) as caught:
+        assert client.ask("private-question") is expected
+    assert len(caught) == 1
+    assert UsageJournal(client.home).status()["gap"] is True
     error = httpx.HTTPStatusError(
         "private-server-sentinel",
         request=httpx.Request("POST", "https://example.invalid"),
@@ -126,12 +131,17 @@ def test_logger_failures_preserve_success_and_original_error(observed_client, mo
         raise error
 
     monkeypatch.setattr(client, "request", denied)
-    with pytest.raises(httpx.HTTPStatusError) as exc:
-        client.ask("private-question")
+    with warnings.catch_warnings(record=True) as repeated:
+        warnings.simplefilter("always")
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            client.ask("private-question")
+    assert not repeated
     assert exc.value is error
     warning = capsys.readouterr().err
     assert "usage may be incomplete" in warning
-    assert "sentinel" not in warning
+    for text in (warning, str(caught[0].message)):
+        assert "sentinel" not in text and "private-question" not in text
+        assert str(client.home) not in text
 
 
 def test_uncertain_mutation_replay_has_one_logical_id(observed_client, monkeypatch):
@@ -184,14 +194,33 @@ def test_memory_action_is_recorded_and_permission_errors_remain_errors(
 
 def test_mcp_uses_same_local_collection_without_changing_tool_schema(observed_client, monkeypatch):
     client = observed_client
-    monkeypatch.setattr(Client, "request", lambda *args: {"hit": False})
+    requests = []
+
+    def request(self, route, payload):
+        requests.append((route, json.dumps(payload)))
+        return {"hit": False}
+
+    monkeypatch.setattr(Client, "request", request)
     server = create_mcp(client.home)
-    before = asyncio.run(server.list_tools())
+
+    def invoke():
+        schemas = [tool.model_dump_json() for tool in asyncio.run(server.list_tools())]
+        reply = asyncio.run(server.call_tool("ask", {"question": "private-question"}))
+        return schemas, json.dumps(reply, default=lambda item: item.model_dump())
+
+    baseline = invoke()
     client.usage.enable()
-    asyncio.run(server.call_tool("ask", {"question": "private-question"}))
-    after = asyncio.run(server.list_tools())
-    assert [t.model_dump() for t in before] == [t.model_dump() for t in after]
-    assert UsageJournal(client.home).events()[0]["outcome"] == "miss"
+    assert invoke() == baseline
+    with usage._queue(client.home).turn(usage._Write("manage")), pytest.warns(RuntimeWarning):
+        assert invoke() == baseline
+
+    def broken(self, **kwargs):
+        raise OSError("private")
+
+    monkeypatch.setattr(UsageJournal, "record", broken)
+    assert invoke() == baseline
+    assert requests == [requests[0]] * 4
+    assert [e["outcome"] for e in UsageJournal(client.home).events()] == ["miss"]
 
 
 def test_cli_report_and_review_need_no_identity(tmp_path):
