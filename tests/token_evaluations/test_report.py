@@ -295,6 +295,8 @@ def test_interrupted_unknown_usage_never_zero(run):
     arm = result["arms"]["colony"]
     assert arm["total_usage"] is None
     assert arm["unknown_usage_attempts"] == 1
+    pair, = result['matched_task_usage']
+    assert pair['candidate']['usage'] is pair['delta'] is pair['cache_changed'] is None
     assert arm["gross_tokens_per_successful_workflow"] is None
     assert result["billing"] is None
 
@@ -738,3 +740,49 @@ def test_unlisted_terminal_receipt_rejected(run):
     put(root / "control/unbound.terminal.json", {})
     with pytest.raises(ValueError, match="Unlisted terminal receipt"):
         _load(root)
+
+
+def test_no_call_cache_delta_is_private_and_separate_from_gross(run):
+    root, _, _ = run
+    rewrite_events(root, 'b', lambda events: events[-1]['usage'].update(cached_input_tokens=0))
+    result = report(root, root / 'quality.json', root / 'report.json')
+    pair, = result['matched_task_usage']
+    assert pair['no_model_calls'] and pair['cache_changed']
+    assert pair['baseline_arm'] == 'no_colony' and pair['candidate']['messages'] == 2
+    assert pair['delta'] == dict(input_tokens=0, output_tokens=0, cached_input_tokens=-40,
+                                 gross_tokens=0, uncached_input_plus_output=40)
+    for row in json.loads((root / 'masked/answers.json').read_text()):
+        assert not {'matched_task_usage', 'agent_messages', 'read_overlap', 'prompt_sha256'}.intersection(row)
+
+
+def test_mixed_read_overlap_is_byte_bound_and_keeps_refresh_intent(tmp_path):
+    from scripts.token_evaluation.read_diagnostics import read_counts
+
+    sources = {'policy.py': 'start\nmiddle\nlast', 'README.txt': 'facts'}
+    files = {path: hashlib.sha256(text.encode()).hexdigest() for path, text in sources.items()}
+    for path, text in sources.items():
+        (tmp_path / path).write_bytes(text.encode())
+
+    def read(*ranges):
+        batch, pages = [], []
+        for path, start, end in ranges:
+            batch.append(dict(path=path, start=start, end=end))
+            lines = sources[path].splitlines()
+            pages.append(dict(path=path, start_line=start, end_line=min(end, len(lines)),
+                              content='\n'.join(lines[start - 1:end]), complete_file=start == 1 and end >= len(lines)))
+        result = dict(content=[dict(type='text', text=json.dumps(dict(results=pages)))])
+        return dict(type='item.completed', item=dict(type='mcp_tool_call', server='colony', tool='read',
+                    status='completed', arguments=dict(batch=batch), result=result))
+
+    first = read(('policy.py', 1, 2))
+    mixed = read(('policy.py', 2, 20), ('README.txt', 1, 1))
+    full = read(('policy.py', 1, 20))
+    task = dict(question='Please reread the current policy.')
+    counts, overlap = read_counts([first, mixed, full], tmp_path, files, task)
+    assert counts == dict(new_read_lines=4, repeated_read_lines=4, repeated_source_pages=0)
+    assert overlap == dict(lookup_lines=0, new_lines=4, repeated_lines=4, fully_repeated_calls=1,
+                           partially_repeated_calls=1, new_calls=1, explicit_refresh_requested=True)
+    (tmp_path / 'policy.py').write_bytes(b'changed')
+    _, changed = read_counts([first, mixed, full], tmp_path, files, dict(question='Explain "reread this".'))
+    assert changed['new_lines'] == 1 and changed['repeated_lines'] == 0
+    assert changed['explicit_refresh_requested'] is None

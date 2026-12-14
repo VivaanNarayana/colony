@@ -27,12 +27,13 @@ from .protocol import (
 from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
 from .quality import CONTRACT as QUALITY_CONTRACT
 from .read_contract import arguments, split_reads, trace_batch
+from .read_diagnostics import read_counts
 from .receipt import validate_native_receipts
 from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
 from .tool_receipts import collect as collect_tool_receipts
 from .tool_receipts import digest as receipt_digest
-from .usage import native_usage
+from .usage import matched_task_usage, native_usage
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "gross_tokens",
           "uncached_input_plus_output")
@@ -275,26 +276,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
 
 def source_read_counts(events, root, files, task):
     """Separate exact page repeats from new and overlapping verified source lines."""
-    seen, lines = set(), set()
-    counts = dict(repeated_source_pages=0, new_read_lines=0, repeated_read_lines=0)
-    for event in events:
-        item = event.get('item', {})
-        if (event.get('type') != 'item.completed' or item.get('type') != 'mcp_tool_call'
-                or item.get('server') != 'colony' or item.get('tool') not in {'read', 'trace_read'}
-                or item.get('status') != 'completed'):
-            continue
-        for value in _objects(item):
-            for spans, source, page in verified_reads(item, value, root, files, task):
-                if source and spans:
-                    key = (source['ref'], source['content_hash'], page['start_line'], page['end_line'],
-                           page.get('start_offset'), page.get('end_offset'))
-                    counts['repeated_source_pages'] += key in seen
-                    seen.add(key)
-                    for span in spans:
-                        line = (source['ref'], source['content_hash'], span['start'])
-                        counts['repeated_read_lines' if line in lines else 'new_read_lines'] += 1
-                        lines.add(line)
-    return counts
+    return read_counts(events, root, files, task)[0]
 
 
 def repeated_source_pages(events, root, files, task):
@@ -431,13 +413,15 @@ def _load(run_dir):
                      "Host caller trace outside admitted task scope")
             if not initial_trace.reader_record(host_trace):
                 _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
+        messages = sum(e.get('type') == 'item.completed' and e.get('item', {}).get('type') == 'agent_message'
+                       for e in event_values)
         requests = [[item.get(k) for k in ('server', 'tool', 'arguments')]
                     for event in event_values if event.get('type') == 'item.completed'
                     and (item := event.get('item', {})).get('type') == 'mcp_tool_call']
         event_values, receipt_projection = _review_receipts(
             root, manifest, invocation, task, current, event_values)
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
-                     "state": state, "seconds": seconds, "phase": task["phase"],
+                     "state": state, "seconds": seconds, "phase": task["phase"], "agent_messages": messages,
                      "question_sha256": hashlib.sha256(task["question"].encode("utf-8")).hexdigest(),
                      "output_sha256": digest({"output": manifest["output"],
                                               "output_instruction": instruction(manifest["output"])}),
@@ -452,7 +436,9 @@ def _load(run_dir):
                      **native_usage(path)})
         if current and key[0] != 'no_colony' and selected.get('target', {}).get('adapter') == 'task':
             source_root = root / 'workspaces' / key[0] / key[1] / current['id']
-            rows[-1]['activity'].update(source_read_counts(event_values, source_root, current['files'], task))
+            counts, overlap = read_counts(event_values, source_root, current['files'], task, host_trace=host_trace)
+            rows[-1]['activity'].update(counts)
+            rows[-1]['read_overlap'] = overlap
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
         diagnostics = answer_diagnostics.check(answer['text'], task, host_trace)
@@ -832,6 +818,7 @@ def report(run_dir, quality_path, output_path):
                                               if r['arm'] == arm and 'terminal_publication' in r))
                                         for arm in evaluation_arms(manifest)},
               "output": manifest["output"], "arms": arms, "attempts": rows,
+              "matched_task_usage": matched_task_usage(rows, FIELDS),
               "comparisons": comparisons,
               "primary_comparison": comparisons.get("candidate_vs_main"),
               "quality_policy": review_policy(), "quality_reviews": quality["reviews"],

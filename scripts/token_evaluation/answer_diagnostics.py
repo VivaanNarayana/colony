@@ -29,7 +29,8 @@ def _explicit_waits(text, count, delay):
     if not any(re.search(pattern, text) for pattern in count_patterns):
         return False
     return bool(re.search(
-        rf"(?:\b{waits}\b(?:\s+(?:of|for|is|are|each|lasts?|lasting|up to|at|delay|duration|times|between)){{0,3}}"
+        rf"(?:\bwait schedule\s+(?:is|of)\s+{duration}|"
+        rf"\b{waits}\b(?:\s+(?:of|for|is|are|each|lasts?|lasting|up to|at|delay|duration|times|between)){{0,3}}"
         rf"[, :=-]+{duration}|"
         rf"{duration}[\s-]+(?:each|per wait|between|{waits})\b|"
         rf"\b(?:each|per wait|delay)\s*(?:is|of|=|:)?\s*{duration})", text))

@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/41` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/42` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -285,7 +285,29 @@ Replay uses the frozen offset when checking the actual invocation order.
 
 ### Verified evidence guidance
 
-Contract 41 adds the candidate-only flag `--verified-evidence-guidance`.
+Contract 42 tells readers to use verified current lines directly on compact
+schedule lookups and complete independent schedule traces. Confirmation
+reads are discouraged. Missing evidence, requested refreshes and known
+changes after capture still warrant research within the remaining allowance.
+The prompt preserves numeric wait counts, delays and both stopping conditions.
+Use the original pinned collector for contract 41 receipts.
+
+Private attempt records now include `agent_messages`. For task-adapter
+attempts, `read_overlap` compares each model read or trace with earlier
+verified lines, including complete compact lookups. The key is file path,
+current content hash and line number. Only verified lines count. Mixed batches
+with new and repeated lines count as partially repeated. The existing activity
+counters keep their original definitions. A matching line alone cannot establish
+why the caller requested it. The explicit refresh flag is true for recognized
+direct requests and null when intent is unknown.
+
+The private `matched_task_usage` table pairs the candidate with each baseline
+by workload and task. It shows candidate minus baseline differences, prompt
+hashes, message and MCP call counts, and whether cache credit changed without
+any model MCP calls. Incomplete receipts retain their known attempt totals
+with null paired deltas. No diagnostic changes evidence credit or scoring.
+
+Contract 41 introduced the candidate-only flag `--verified-evidence-guidance`.
 It defaults off and requires `--initial-inventory-read` and its preparation
 settings. Keep the pinned contract 40 collector for earlier runs.
 
