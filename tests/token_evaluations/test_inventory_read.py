@@ -21,7 +21,7 @@ from scripts.token_evaluation import (
 from scripts.token_evaluation.research import Research
 
 
-@pytest.mark.parametrize('enabled', [True, False])
+@pytest.mark.parametrize('enabled', [True, False, 'verified'])
 def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     catalog = Path(__file__).parent / 'fixtures/task-adapter-catalog.json'
     client = tmp_path / 'client.exe'
@@ -34,6 +34,7 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         '--main-target-repo', 'repo', '--main-revision', 'main', '--track', 'natural', '--format', 'json',
         '--startup-file-list', '--initial-caller-trace', '--initial-lookup', '--initial-source-read',
         '--trace-answer-guidance', '--cited-answer-save', '--terminal-writer', 'inline',
+        *(['--verified-evidence-guidance'] if enabled == 'verified' else []),
         '--initial-inventory-read' if enabled else '--match-main-preparation', '--output', str(output)])
 
     def target(python, repo, revision, *flags):
@@ -55,6 +56,19 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     assert all(baseline['target'][flag] for flag in ('initial_source_read', 'initial_reader_trace', 'initial_lookup',
                'initial_caller_trace', 'trace_answer_guidance', 'compact_initial_lookup', 'prepared_read_guidance',
                'terminal_writer', 'cited_answer_save', 'startup_file_list'))
+    assert 'verified_evidence_guidance' not in baseline['target']
+    assert frozen['target'].get('verified_evidence_guidance', False) is (enabled == 'verified')
+    if enabled == 'verified':
+        for bad in ('main', 'disabled', 'missing'):
+            changed = copy.deepcopy(frozen)
+            if bad == 'main':
+                changed['main_target']['verified_evidence_guidance'] = True
+            elif bad == 'disabled':
+                changed['target']['verified_evidence_guidance'] = False
+            else:
+                del changed['target']['initial_inventory_read']
+            with pytest.raises(ValueError):
+                protocol.validate_manifest(changed)
     routes = []
     for workload in frozen['workloads']:
         for task in workload['tasks']:
@@ -186,3 +200,17 @@ def test_snapshot_metadata_needs_the_entire_isolated_fixture(tmp_path):
     sizes = {}
     native._copy_snapshot(run, 'colony', workload, snapshot, tmp_path / 'active', inventory_sizes=sizes)
     assert not sizes
+
+
+@pytest.mark.parametrize('sources, missing', [([], True), (['  '], True), (None, True), (['z.txt:1-2'], False)])
+def test_snapshot_requires_sources_without_supplying_a_verdict(bundle, sources, missing):
+    from scripts.token_evaluation.answer_diagnostics import check
+    record, _, task = bundle
+    prompt = inventory_read.instructions(record, 4, verified=True)
+    assert 'For absence, cite all file ranges' in prompt and 'No confirmation reads' in prompt
+    assert '600 metres' not in prompt and '600 metres' in record['suffix']
+    raw = json.dumps({'facts': ['Height is 600 metres.'], 'sources': sources})
+    assert check(raw, task, record) == {'inventory_sources_missing': missing}
+    withheld = dict(record, outcome='unavailable', suffix='')
+    assert inventory_read.instructions(withheld, 4, verified=True) == inventory_read.instructions(withheld, 4)
+    assert check(raw, task, withheld) == {}

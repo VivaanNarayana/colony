@@ -12,7 +12,7 @@ import secrets
 from collections import Counter
 from pathlib import Path
 
-from . import initial_trace, reader_trace, source_read, startup
+from . import answer_diagnostics, initial_trace, reader_trace, source_read, startup
 from .adapters import allowed_tool, research_call, research_units
 from .evidence import _objects, _research, covers, evaluate_mechanisms, verify_current_reads
 from .output import instruction
@@ -410,12 +410,12 @@ def _load(run_dir):
         _require(trace_keys == ({journal_key} if host_trace is not None else set())
                  and (host_trace is None or result[journal_key] == digest(host_trace)), "Host trace journal changed")
         selected = arm_protocol(manifest, key[0])
-        if (invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
-                or initial_trace.reader_record(host_trace) or initial_trace.lookup_record(host_trace)
-                or initial_trace.inventory_record(host_trace) or initial_trace.source_record(host_trace)):
+        if not initial_trace.reader_record(host_trace) and (
+                invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
+                or initial_trace.lookup_record(host_trace) or initial_trace.inventory_record(host_trace)
+                or initial_trace.source_record(host_trace)):
             from .receipt import _prompt
             _prompt(root, invocation, selected, task, key[0])
-        host_events = initial_trace.events(host_trace)
         if initial_trace.inventory_record(host_trace):
             from .inventory_read import verify
             _require(configured and current, "Initial inventory requires startup accounting")
@@ -429,16 +429,13 @@ def _load(run_dir):
             _require(configured and initial_trace.enabled(selected, task, key[0])
                      and current and startup_observation['transport_forwarded'] == 1,
                      "Host caller trace outside admitted task scope")
-            if initial_trace.reader_record(host_trace):
-                reader_trace.verify_sources(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
-                                            current['files'], task['question'], maximum)
-            else:
+            if not initial_trace.reader_record(host_trace):
                 _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
         requests = [[item.get(k) for k in ('server', 'tool', 'arguments')]
                     for event in event_values if event.get('type') == 'item.completed'
                     and (item := event.get('item', {})).get('type') == 'mcp_tool_call']
-        event_values[:0] = host_events
-        receipt_projection = collect_tool_receipts(event_values, current["files"] if current else {})
+        event_values, receipt_projection = _review_receipts(
+            root, manifest, invocation, task, current, event_values)
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
                      "state": state, "seconds": seconds, "phase": task["phase"],
                      "question_sha256": hashlib.sha256(task["question"].encode("utf-8")).hexdigest(),
@@ -458,6 +455,9 @@ def _load(run_dir):
             rows[-1]['activity'].update(source_read_counts(event_values, source_root, current['files'], task))
         # native_usage hashes all agent messages; preserve declared answer selection.
         rows[-1].update(answer)
+        diagnostics = answer_diagnostics.check(answer['text'], task, host_trace)
+        if diagnostics:
+            rows[-1]['answer_diagnostics'] = diagnostics
         if 'terminal_publication' in answer:
             receipt = answer['terminal_publication']['receipt']
             rows[-1]['activity']['host_terminal_stored'] = int(receipt.get('stored') is True)
@@ -495,6 +495,24 @@ def _load(run_dir):
     return run, manifest, rows
 
 
+def _review_receipts(root, manifest, invocation, task, current, events):
+    """Reconstruct host evidence. Log events alone cannot attest to the visible prompt."""
+    trace = initial_trace.invocation_record(invocation)
+    verified = None
+    if initial_trace.reader_record(trace):
+        from .receipt import _prompt
+        arm = invocation['arm']
+        selected = arm_protocol(manifest, arm)
+        _prompt(root, invocation, selected, task, arm)
+        source_root = root / 'workspaces' / arm / invocation['workload'] / current['id']
+        reader_trace.verify_sources(trace, source_root, current['files'], task['question'],
+                                    selected['research']['max_calls'])
+        if trace.get('version') == 3:
+            verified = trace
+    events = initial_trace.events(trace) + events
+    return events, collect_tool_receipts(events, current['files'] if current else {}, verified_reader_trace=verified)
+
+
 def review_subject(run_dir, run, manifest, row, case):
     """Rebuild reviewer subject from frozen bytes, not submitted grading claims."""
     binding = {key: row[key] for key in BINDINGS}
@@ -516,16 +534,24 @@ def review_subject(run_dir, run, manifest, row, case):
                       if json.loads(line)["id"] == row["id"])
         events = [json.loads(line) for line in (Path(run_dir) / "logs" / record.get("result", record)["events"])
                   .read_text(encoding="utf-8").splitlines()]
-        if any(record.get(key + '_sha256') for key in initial_trace.RECORD_KEYS):
+        result = record.get("result", record)
+        invocation = {}
+        trace_keys = {k + '_sha256' for k in initial_trace.RECORD_KEYS if k + '_sha256' in result}
+        if trace_keys:
             invocation = _read(Path(run_dir) / "control" / (row["id"] + "-invocation.json"))
             trace = initial_trace.invocation_record(invocation)
-            _require(record[initial_trace.record_key(trace) + "_sha256"] == digest(trace), "Host trace journal changed")
-            events[:0] = initial_trace.events(trace)
-        receipt_projection = collect_tool_receipts(events, current["files"])
+            key = initial_trace.record_key(trace) + "_sha256"
+            _require(trace is not None and trace_keys == {key} and result[key] == digest(trace),
+                     "Host trace journal changed")
+            if initial_trace.reader_record(trace):
+                _require(all(invocation.get(k) == row[k] for k in ('id', 'arm', 'workload', 'task')),
+                         "Reader trace identity changed")
+        events, receipt_projection = _review_receipts(
+            Path(run_dir), manifest, invocation, task, current, events)
         # Only evidence delivered before the selected final answer is available.
         final = max((n for n, event in enumerate(events) if event.get("type") == "item.completed"
                      and event.get("item", {}).get("type") == "agent_message"), default=0)
-        if record.get('initial_lookup_sha256') and initial_trace.verified_reader(trace):
+        if result.get('initial_lookup_sha256') and initial_trace.verified_reader(trace):
             events[0], = initial_trace.events(trace, attest_sources=True)
         spans = []
         task_pages = {}
@@ -560,7 +586,7 @@ def review_subject(run_dir, run, manifest, row, case):
         receipt_projection = collect_tool_receipts(events, {})
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
-    if any(record.get(key + '_sha256') for key in initial_trace.RECORD_KEYS):
+    if current and trace_keys:
         evidence_limit += " Host-prepared data is credited only when present in the retained task input."
     return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
             "observed_current_evidence": observed,

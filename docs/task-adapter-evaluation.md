@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/40` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/41` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -283,6 +283,33 @@ reader guidance fixed. Repeat with template option `--arm-order-offset` set to
 Replay uses the frozen offset when checking the actual invocation order.
 
 
+### Verified evidence guidance
+
+Contract 41 adds the candidate-only flag `--verified-evidence-guidance`.
+It defaults off and requires `--initial-inventory-read` and its preparation
+settings. Keep the pinned contract 40 collector for earlier runs.
+
+* Delivered inventories request matching source lines, or all file ranges
+  for a snapshot-wide absence claim. Withheld frames keep the uncertainty guidance.
+* Complete cited writers can copy each page's inclusive `cite` range into
+  the fact references. Unsupported paths keep the original page fields.
+  An invalid range still fails the save. Only the original live references
+  and an authorized decision can publish.
+* Independent complete schedule traces and verified compact schedule lookups
+  ask for numeric caller and wait maxima. No expected values enter the prompt.
+  Further research is available for gaps and later changes within the same budget.
+
+The private attempt field `answer_diagnostics` flags missing inventory sources
+and checks explicit wait counts and per-wait milliseconds against the frozen
+oracle after collection. This conservative text check can miss paraphrases.
+It never contributes to grading, research allowance or handoff credit.
+
+For either prepared arm, the first trace receipt can include the fixed
+`coverage_note` shown in a verified version 3 prompt. Use the receipt only
+to check claims about the trace's limits. Repository claims still require
+observed lines. Rebuilding the receipt checks the retained prompt, current
+snapshot and task identity. Finding-only reviews omit these receipts.
+
 ### Verified inventory on the first turn
 
 Contract 40 adds an optional candidate flag --initial-inventory-read. Use
@@ -293,7 +320,7 @@ preparation settings to main, including caller and reader traces, compact
 lookup, terminal writer, cited save and guidance when enabled. Use
 --match-main-preparation without the inventory flag for the matched control.
 The inventory comparison rejects mismatched options, except for the two
-runtime pins, interpreter paths and the candidate switch. Pin matching
+runtime pins, interpreter paths and the candidate switches. Pin matching
 prompt helpers in both runtimes. No-Colony receives no preparation.
 
 Only the entire isolated, frozen fixture qualifies. Check membership at

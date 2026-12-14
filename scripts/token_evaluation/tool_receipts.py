@@ -290,12 +290,12 @@ def _call_budget(item):
     return None
 
 
-def collect(events, files):
+def collect(events, files, *, verified_reader_trace=None):
     """Select only completed MCP events preceding the selected final message."""
     final = max((i for i, e in enumerate(events) if e.get("type") == "item.completed"
                  and e.get("item", {}).get("type") == "agent_message"), default=0)
     receipts, omitted = [], 0
-    for event in events[:final]:
+    for index, event in enumerate(events[:final]):
         item = event.get("item", {})
         if event.get("type") != "item.completed" or item.get("type") != "mcp_tool_call":
             continue
@@ -314,6 +314,11 @@ def collect(events, files):
             if budget is not None and batch.get("batch_index", 0) == 0:
                 outcome["research_budget"] = budget
             outcome.update(arguments_available=available, arguments_truncated=truncated)
+            if index == 0 and verified_reader_trace is not None:
+                from . import reader_trace
+                if verified_reader_trace.get('version') != 3 or event != reader_trace.event(verified_reader_trace):
+                    raise ValueError("Reader coverage receipt changed")
+                outcome["coverage_note"] = reader_trace.COVERAGE_NOTE
             receipts.append({
                 "id": "tool-" + str(len(receipts) + 1),
                 "tool": name,
@@ -374,6 +379,8 @@ def validate(receipts, limits, files):
             extra |= {"saved_answer_available", "saved_answer"}
         if tool in {"push", "publish"}:
             extra.add("submitted_finding")
+        if n == 1 and receipt["tool"] == "colony.trace_read":
+            extra.add("coverage_note")
         require(base <= set(outcome) <= base | extra | {"error"})
         for key, value in outcome.items():
             if key in {"saved_answer", "submitted_finding"}:
@@ -391,6 +398,19 @@ def validate(receipts, limits, files):
                         and scrub(value["text"], limit) == value["text"])
                 require(value["trust"] == trust
                         and type(value["redacted"]) is bool and type(value["truncated"]) is bool)
+            elif key == "coverage_note":
+                from .reader_trace import COVERAGE_NOTE
+                counts = outcome.get("research_budget")
+                paths = outcome.get("returned_paths")
+                require(value == COVERAGE_NOTE and receipt["status"] == "completed"
+                        and outcome["result_available"] is True and outcome["is_error"] is False
+                        and outcome["arguments_available"] is True and outcome["arguments_truncated"] is False
+                        and "error" not in outcome and outcome.get("paths_truncated") is False
+                        and valid_counts(counts) and counts["denied"] == 0
+                        and isinstance(paths, list) and all(isinstance(p, str) for p in paths)
+                        and counts["admitted"] == counts["succeeded"] == len(paths) == len(set(paths))
+                        and 1 <= len(args.get("paths", [])) <= 2
+                        and paths[:len(args["paths"])] == args["paths"])
             elif key == "research_budget":
                 require(valid_counts(value))
             elif key == "returned_paths":

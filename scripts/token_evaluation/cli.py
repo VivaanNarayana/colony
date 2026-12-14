@@ -105,6 +105,8 @@ def template(args):
     inventory = getattr(args, "initial_inventory_read", False)
     if inventory:
         target["initial_inventory_read"] = True
+    if getattr(args, "verified_evidence_guidance", False):
+        target["verified_evidence_guidance"] = True
     match_main = getattr(args, "match_main_preparation", False)
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
@@ -257,6 +259,8 @@ def parser():
     command.add_argument('--main-legacy-terminal-prompt', action='store_true',
                          help='Retain the /24 writer prompt in the comparison arm')
     command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--verified-evidence-guidance', action='store_true',
+                         help='Use verified citation and schedule guidance on the candidate only')
     command.add_argument('--initial-inventory-read', action='store_true',
                          help='Prepare complete small repository snapshots on the candidate and match main preparation')
     command.add_argument('--match-main-preparation', action='store_true',

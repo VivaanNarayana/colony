@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/40"
+CONTRACT = "colony.token-evaluation/41"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -205,13 +205,19 @@ def _validate_manifest(manifest):
             require(target["prepared_read_guidance"] is True
                     and (target.get("initial_source_read") or target.get("initial_reader_trace")),
                     "Prepared guidance requires source or reader preparation")
+        if "verified_evidence_guidance" in target:
+            require(target is manifest["target"] and target is not manifest.get("main_target")
+                    and target["verified_evidence_guidance"] is True
+                    and target.get("initial_inventory_read") is True,
+                    "Verified evidence guidance requires candidate inventory preparation")
         if "initial_inventory_read" in target:
             require(target is manifest["target"] and target is not manifest.get("main_target")
                     and target["initial_inventory_read"] is True
                     and target.get("initial_source_read") and target.get("prepared_read_guidance")
                     and target.get("initial_lookup"), "Inventory preparation requires guided task sources and lookup")
             if "main_target" in manifest:
-                excluded = {"revision", "python", "runtime_hashes", "initial_inventory_read"}
+                excluded = {"revision", "python", "runtime_hashes", "initial_inventory_read",
+                            "verified_evidence_guidance"}
 
                 def options(t, excluded=excluded):
                     return {k: v for k, v in t.items() if k not in excluded}

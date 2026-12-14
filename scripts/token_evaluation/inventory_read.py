@@ -23,12 +23,15 @@ def eligible(task, files, maximum):
             and sum(len(p) for p in files) < 4096 and eligible_question(task['question']))
 
 
-def instructions(record, maximum):
+def instructions(record, maximum, *, verified=False):
     left = (record['batch'] or record['listing'])['remaining']
     scope = ('Use the complete repository snapshot below. Cite matching paths and lines. '
              'Limit absence claims to this snapshot. Do not reread for confirmation. '
              if record['outcome'] == 'delivered' else
              'Snapshot unavailable. Do not infer absence from incomplete evidence. ')
+    if verified and record['outcome'] == 'delivered':
+        scope = ('Complete snapshot. Cite matching lines in sources. For absence, cite all file ranges '
+                 'and limit claims to this snapshot. No confirmation reads. ')
     budget = (f'{left} of {maximum} repository units left for gaps or changes. '
               'Each file, batch entry, listing or search costs one even on failure. '
               if left else 'No repository research remaining. ')

@@ -12,11 +12,14 @@ from .research_budget import source_blocks
 from .task_evidence import handle, verified_reads
 
 SKIP_REASONS = ("standalone_value", "unsupported_or_mixed", "sensitive", "already_saved", "not_reusable")
-INSTRUCTION = (
-    "Give each fact plain text and its supporting path:start-end refs. Save reusable behavior with "
+_SAVE = (
+    "Save reusable behavior with "
     "cited_answer and scope, including derived counts or timings. Otherwise select a skip reason. "
     "Do not claim storage."
 )
+INSTRUCTION = "Give each fact plain text and its supporting path:start-end refs. " + _SAVE
+COPY_INSTRUCTION = ("Give each fact plain text. Copy supporting cite strings into refs. "
+                    "Use path:start-end for narrower spans. " + _SAVE)
 CITATION = re.compile(r"([\w.-]+(?:/[\w.-]+)*):([1-9][0-9]{0,8})-([1-9][0-9]{0,8})")
 # The parenthesized form also accepts the inline citations in historical public answers.
 CITATION_GROUP = re.compile(r"\[([^\[\]]+)\]|\(([^()]+)\)")
@@ -34,6 +37,12 @@ def batch(target, record):
         if (not pages or payload.get("pending_paths") != [] or payload.get("pending_truncated") is not False
                 or payload.get("unresolved_paths") or payload.get("read_accounting", {}).get("denied") != 0):
             return None
+        if target.get("verified_evidence_guidance") and (
+                payload.get("unresolved_truncated")
+                or len({p["evidence_ref"] for p in pages}) != len(pages)
+                or any(type(p["start_line"]) is not int or "[REDACTED]" in p["content"]
+                       or "start_offset" in p or "end_offset" in p for p in pages)):
+            return None
         bounds = {}
         for page in pages:
             path = page["path"]
@@ -48,6 +57,15 @@ def batch(target, record):
     except (KeyError, TypeError, ValueError, AttributeError):
         pass
     return None
+
+
+def copyable(bounds):
+    """Only complete, singly issued pages can replace the individual range fields."""
+    return bool(bounds) and all(
+        len(spans) == 1 and spans[0][0] == 1 and spans[0][2]
+        and CITATION.fullmatch(f"{path}:1-{spans[0][1]}")
+        and not {".", ".."}.intersection(path.split("/"))
+        for path, spans in bounds.items())
 
 
 def delivered_pages(initial, record, log, source_root, files, task):
