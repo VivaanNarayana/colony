@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/39"
+CONTRACT = "colony.token-evaluation/42"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -71,15 +71,21 @@ def verify_active_collector(manifest):
     collector = manifest.get("collector")
     require(isinstance(collector, dict) and collector.get("files") == collector_hashes(),
             "Pin the complete active collector with matching source hashes")
-    target = manifest.get("target", {})
-    if isinstance(target, dict) and target.get("prepared_read_guidance") is True:
-        # Prompt construction runs in the collector process, outside the target interpreter.
+    for key, label in (("target", "candidate"), ("main_target", "main")):
+        target = manifest.get(key, {})
+        if not isinstance(target, dict) or target.get("prepared_read_guidance") is not True:
+            continue
+        # The collector renders prompts. Match the actual helper bytes for both interpreters.
         from colony import recall, task_mcp, task_source
+        helpers = [task_source, recall, task_mcp]
+        if target.get("initial_inventory_read"):
+            from colony import task_inventory
+            helpers.append(task_inventory)
         hashes = target.get("runtime_hashes")
         require(isinstance(hashes, dict) and all(
             hashes.get(f"colony/{Path(module.__file__).name}") == hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
-            for module in (task_source, recall, task_mcp)),
-                "Prepared prompt implementation differs from the pinned candidate")
+            for module in helpers),
+                f"Prepared prompt implementation differs from the pinned {label}")
 
 
 def attempt_id(workload, task, arm):
@@ -196,9 +202,29 @@ def _validate_manifest(manifest):
                     and manifest["output"].get("answer_policy") == "last_agent_message",
                     "Terminal writer requires an unbudgeted task caller trace and final JSON answer")
         if "prepared_read_guidance" in target:
-            require(target is manifest["target"] and target["prepared_read_guidance"] is True
+            require(target["prepared_read_guidance"] is True
                     and (target.get("initial_source_read") or target.get("initial_reader_trace")),
                     "Prepared guidance requires source or reader preparation")
+        if "verified_evidence_guidance" in target:
+            require(target is manifest["target"] and target is not manifest.get("main_target")
+                    and target["verified_evidence_guidance"] is True
+                    and target.get("initial_inventory_read") is True,
+                    "Verified evidence guidance requires candidate inventory preparation")
+        if "initial_inventory_read" in target:
+            require(target is manifest["target"] and target is not manifest.get("main_target")
+                    and target["initial_inventory_read"] is True
+                    and target.get("initial_source_read") and target.get("prepared_read_guidance")
+                    and target.get("initial_lookup"), "Inventory preparation requires guided task sources and lookup")
+            if "main_target" in manifest:
+                excluded = {"revision", "python", "runtime_hashes", "initial_inventory_read",
+                            "verified_evidence_guidance"}
+
+                def options(t, excluded=excluded):
+                    return {k: v for k, v in t.items() if k not in excluded}
+
+                require(isinstance(manifest["main_target"], dict)
+                        and options(target) == options(manifest["main_target"]),
+                        "Inventory comparison requires matching main settings")
         if "initial_source_read" in target:
             require(target["initial_source_read"] is True and target.get("startup_file_list") is True
                     and not target.get("mcp_args"), "Source preparation requires unbudgeted task startup")

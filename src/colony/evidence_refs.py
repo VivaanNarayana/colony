@@ -275,16 +275,42 @@ class EvidenceSession:
         """Resolve all references atomically or fail; never substitute new hashes."""
         return self._resolve(references, self.path_allowed)
 
-    def validate_reader_trace(self, references: list[str]) -> None:
+    def validate_inventory(self, pages, pins):
+        """Bind every complete page to its live issued observation and pinned source."""
+        refs = [p.get("evidence_ref") for p in pages]
+        if (len(refs) != len(pins) or not all(isinstance(ref, str) for ref in refs)
+                or len(set(refs)) != len(refs)):
+            raise EvidenceError("Invalid inventory references")
+        entries = dict(zip(refs, zip(pages, pins, strict=True), strict=True))
+
+        def check(handle, obs, raw):
+            page, pin = entries[handle]
+            lines = raw.decode("utf-8").splitlines()
+            text = "\n".join(lines)
+            if (obs.ref != pin.path or obs.digest != pin.sha256 or not obs.target
+                    or page.get("path") != pin.path or page.get("complete_file") is not True
+                    or any(k in page for k in ("error", "start_offset", "end_offset", "next_offset"))
+                    or len(raw) != pin.size or not text.strip() or "[REDACTED]" in text
+                    or page.get("content") != text
+                    or type(page.get("start_line")) is not int or type(page.get("end_line")) is not int
+                    or page["start_line"] != 1 or page["end_line"] != len(lines)
+                    or (obs.visible_start, obs.visible_end) != (1, len(lines))
+                    or (obs.start_offset, obs.end_offset) != (0, len(text))):
+                raise EvidenceError("Incomplete inventory")
+
+        self.validate_reader_trace(refs, _check=check)
+        return refs
+
+    def validate_reader_trace(self, references: list[str], *, _check=None) -> None:
         """Recheck issued observations at handoff without granting publication rights."""
         with self._lock:
-            self._resolve(references, self.path_allowed, publishing=False)
+            self._resolve(references, self.path_allowed, publishing=False, check=_check)
             self._authorize()
             now = time.monotonic()
             if any(self._observations[ref].expires <= now for ref in references):
                 raise UnknownEvidenceReference("Prepared trace expired")
 
-    def _resolve(self, references, path_allowed, *, publishing=True):
+    def _resolve(self, references, path_allowed, *, publishing=True, check=None):
         with self._lock:
             self._authorize(publishing=publishing)
             if not isinstance(references, list) or not 1 <= len(references) <= 50:
@@ -301,6 +327,8 @@ class EvidenceSession:
                         raise ValueError()
                 except (OSError, ValueError):
                     raise EvidenceError("Observed evidence changed or became unavailable") from None
+                if check is not None:
+                    check(handle, observation, data)
                 sources[observation.ref] = Source(ref=observation.ref, content_hash=observation.digest)
             return list(sources.values())
 

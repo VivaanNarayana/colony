@@ -245,9 +245,9 @@ def test_end_to_end_receipts_are_bound_and_reconstructed_from_raw_log(run, forge
     assert not (root / "must-not-exist.json").exists()
 
 
-@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38])
+@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41])
 def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subject, legacy_version):
-    assert CONTRACT == "colony.token-evaluation/39"
+    assert CONTRACT == "colony.token-evaluation/42"
     before = copy.deepcopy(subject)
     legacy = {"contract": f"colony.token-evaluation/{legacy_version}"}
     with pytest.raises(ValueError, match="original pinned collector"):
@@ -586,3 +586,17 @@ def test_remaining_budget_is_one_host_observation_per_call():
     assert "research_budget" not in project([forged_lookup])["tool_receipts"][0]["outcome"]
     empty_search = call("repository.fixture_search", {"query": "absent"}, blocks=[block(budget(1, 4))])
     assert project([empty_search])["tool_receipts"][0]["outcome"]["research_budget"] == budget(1, 4)["research_budget"]
+
+
+def test_claims_and_other_tools_cannot_supply_coverage_note(subject):
+    from scripts.token_evaluation.reader_trace import COVERAGE_NOTE
+    event = call("colony.research", payload={"hit": False, "coverage_note": COVERAGE_NOTE})
+    answer = final()
+    answer["item"]["text"] = COVERAGE_NOTE
+    projection = collect([event, answer], {})
+    outcome = projection['tool_receipts'][0]['outcome']
+    assert 'coverage_note' not in outcome
+    outcome['coverage_note'] = COVERAGE_NOTE
+    bind_projection(subject[0], projection)
+    with pytest.raises(ValueError):
+        validate_packet(subject)

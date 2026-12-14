@@ -47,7 +47,8 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
 
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
                   direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
-                  trace_answer_guidance=False, initial_source_read=False, prepared_read_guidance=False):
+                  trace_answer_guidance=False, initial_source_read=False, prepared_read_guidance=False,
+                  initial_inventory_read=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -67,7 +68,12 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         trace_denied += 1
         return False
 
-    class BoundedTaskMCP(TaskMCP):
+    base = TaskMCP
+    if initial_inventory_read:
+        from colony.task_inventory import InventoryTaskMCP
+        base = InventoryTaskMCP
+
+    class BoundedTaskMCP(base):
         async def _trace(self, arguments):
             nonlocal trace_paths, trace_denied
             before = research.calls
@@ -197,6 +203,7 @@ def main():
     parser.add_argument('--context-budget', type=int)
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
     parser.add_argument('--startup-journal', type=Path)
+    parser.add_argument('--prepare-inventory-read', type=json.loads)
     parser.add_argument('--prepare-source-read', metavar='TASK_ID')
     parser.add_argument('--prepared-read-guidance', action='store_true')
     parser.add_argument('--prepare-initial-trace', action='store_true')
@@ -218,7 +225,38 @@ def main():
                            startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup),
                            trace_answer_guidance=args.trace_answer_guidance,
                            prepared_read_guidance=args.prepared_read_guidance,
+                           initial_inventory_read=args.prepare_inventory_read is not None,
                            initial_source_read=bool(args.prepare_source_read))
+
+    async def serve_inventory():
+        from colony.task_inventory import FilePin, RepositorySnapshot
+        if (not args.prepared_read_guidance or args.prepare_source_read != args.prepare_initial_lookup
+                or args.context_budget is not None or args.startup_journal is None):
+            raise ValueError('Invalid inventory preparation')
+        pins = tuple(FilePin(*pin) for pin in args.prepare_inventory_read)
+        files = {f.path: f.sha256 for f in pins}
+        generation = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':'),
+                                               ensure_ascii=False).encode()).hexdigest()
+        snapshot = RepositorySnapshot(generation, pins, True, True,
+                                      lambda g: g == generation and Research.complete_scope(args.repo, files))
+
+        async def list_files():
+            result = await server.call_tool('fixture_files', {})
+            return getattr(result, 'content', result)[0].text.splitlines()
+
+        delivered = []
+        receipt = await server.prepare_initial_inventory_read(snapshot, list_files,
+                                                              lambda text: delivered.append(text) or True)
+        if receipt is None:
+            return False
+        packet = {'kind': 'inventory_read', 'version': 1, 'task_id': args.prepare_initial_lookup,
+                  'question_sha256': hashlib.sha256(args.question.encode()).hexdigest(),
+                  'snapshot_sha256': generation, 'paths': sorted(files),
+                  'suffix': delivered[0] if delivered else '', **receipt}
+        print(json.dumps(packet, separators=(',', ':')), flush=True)
+        await server.run_stdio_async()
+        return True
+
     async def serve_source():
         if not args.prepare_source_read:
             return False
@@ -246,6 +284,8 @@ def main():
     try:
         if args.prepare_initial_lookup:
             async def serve_lookup():
+                if args.prepare_inventory_read is not None and await serve_inventory():
+                    return
                 if await serve_source():
                     return
                 packet = {'kind': 'lookup', 'task_id': args.prepare_initial_lookup,

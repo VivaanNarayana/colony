@@ -296,3 +296,49 @@ def test_normalization_never_repairs_ambiguous_or_unsupported_bindings(text, ref
     assert terminal.split(raw, **opts)[1] == {'rejection': 'invalid_citation_format'}
     data['publication'] = 'unsupported_or_mixed'
     assert terminal.split(json.dumps(data), **opts)[1] is None
+
+
+@pytest.mark.parametrize('errors', [2, 1, 0])
+def test_copyable_bounds_never_repair_a_wrong_endpoint(errors):
+    from scripts.token_evaluation import initial_trace
+    pages = [dict(page(name), end_line=n, content='\n'.join(['line'] * n))
+             for name, n in [('src/dispatcher.py', 7), ('executor.py', 6), ('policy.py', 6)]]
+    record = trace(pages)
+    retained = copy.deepcopy(record)
+    target = dict(cited_answer_save=True, verified_evidence_guidance=True)
+    bounds = cited_answer.batch(target, record)
+    frame = initial_trace.prompt_suffix(record, target, 'Question', True, bounds)
+    projected = json.loads(frame.removeprefix(initial_trace.TRACE_FRAME))
+    rows = json.loads(projected['result']['content'][0]['text'])['results']
+    assert [p['cite'] for p in rows] == ['src/dispatcher.py:1-7', 'executor.py:1-6', 'policy.py:1-6']
+    assert all(set(p) == {'cite', 'complete_file', 'content'} for p in rows)
+    assert record == retained and 'issued-' not in frame
+    facts = [{'text': f'Fact {i}', 'refs': [row['cite'], 'policy.py:1-7' if i < errors else 'policy.py:1-6']}
+             for i, row in enumerate(rows[:2])]
+    raw = json.dumps({'facts': facts, 'publication': {'mode': 'cited_answer', 'applicability': 'scope'}})
+    _, decision, _ = terminal.split(raw, bound_facts=True, cited_pages=bounds, normalize_citations=True)
+    if errors:
+        assert decision['evidence_refs'] == []
+        assert ['policy.py', 1, 7] in decision['cited_ranges']
+    else:
+        assert set(decision['evidence_refs']) == {p['evidence_ref'] for p in pages}
+    with pytest.raises(ValueError, match='batch changed'):
+        initial_trace.prompt_suffix(record, target, 'Question', True, {**bounds, 'policy.py': [(1, 7, 'wrong')]})
+
+
+@pytest.mark.parametrize('name', ['a b.py', '../a.py', 'sub/./a.py', '/absolute.py'])
+def test_uncopyable_path_preserves_old_projection(name):
+    from scripts.token_evaluation import initial_trace
+    record = trace([page(name)])
+    target = dict(cited_answer_save=True, verified_evidence_guidance=True)
+    bounds = cited_answer.batch(target, record)
+    assert bounds and not cited_answer.copyable(bounds)
+    assert initial_trace.prompt_suffix(record, target, 'Q', True, bounds) == initial_trace.suffix(
+        record, terminal=True, bound_facts=True)
+
+
+@pytest.mark.parametrize('change', [dict(content='one\n[REDACTED]'), dict(start_line=True),
+                                    dict(start_offset=1), dict(evidence_ref='issued-a.py')])
+def test_verified_batch_rejects_ambiguous_or_withheld_lines(change):
+    pages = [page('a.py'), dict(page('b.py'), **change)]
+    assert cited_answer.batch(dict(cited_answer_save=True, verified_evidence_guidance=True), trace(pages)) is None

@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/39` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/42` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -20,7 +20,7 @@ With `--initial-reader-trace`, independent read-only count questions can receive
 charged caller trace in the first prompt. This requires `--initial-lookup` and
 `--startup-file-list`. The candidate enables it by default with compact lookup,
 startup listing, trace answer guidance and cited-answer save. Use
-`--no-initial-reader-trace` for the control. Same-setup questions try lookup first. Contract 39 also permits a
+`--no-initial-reader-trace` for the control. Same-setup questions try lookup first. Contract 40 also permits a
 limited fallback after confirmed empty memory. The host requires one caller and, for internal counts, an explicitly
 selected adapter. The entire allowed scope must fit 8 KiB and the remaining
 file allowance. The trace returns current lines, coverage limits and the actual
@@ -283,6 +283,81 @@ reader guidance fixed. Repeat with template option `--arm-order-offset` set to
 Replay uses the frozen offset when checking the actual invocation order.
 
 
+### Verified evidence guidance
+
+Contract 42 tells readers to use verified current lines directly on compact
+schedule lookups and complete independent schedule traces. Confirmation
+reads are discouraged. Missing evidence, requested refreshes and known
+changes after capture still warrant research within the remaining allowance.
+The prompt preserves numeric wait counts, delays and both stopping conditions.
+Use the original pinned collector for contract 41 receipts.
+
+Private attempt records now include `agent_messages`. For task-adapter
+attempts, `read_overlap` compares each model read or trace with earlier
+verified lines, including complete compact lookups. The key is file path,
+current content hash and line number. Only verified lines count. Mixed batches
+with new and repeated lines count as partially repeated. The existing activity
+counters keep their original definitions. A matching line alone cannot establish
+why the caller requested it. The explicit refresh flag is true for recognized
+direct requests and null when intent is unknown.
+
+The private `matched_task_usage` table pairs the candidate with each baseline
+by workload and task. It shows candidate minus baseline differences, prompt
+hashes, message and MCP call counts, and whether cache credit changed without
+any model MCP calls. Incomplete receipts retain their known attempt totals
+with null paired deltas. No diagnostic changes evidence credit or scoring.
+
+Contract 41 introduced the candidate-only flag `--verified-evidence-guidance`.
+It defaults off and requires `--initial-inventory-read` and its preparation
+settings. Keep the pinned contract 40 collector for earlier runs.
+
+* Delivered inventories request matching source lines, or all file ranges
+  for a snapshot-wide absence claim. Withheld frames keep the uncertainty guidance.
+* Complete cited writers can copy each page's inclusive `cite` range into
+  the fact references. Unsupported paths keep the original page fields.
+  An invalid range still fails the save. Only the original live references
+  and an authorized decision can publish.
+* Independent complete schedule traces and verified compact schedule lookups
+  ask for numeric caller and wait maxima. No expected values enter the prompt.
+  Further research is available for gaps and later changes within the same budget.
+
+The private attempt field `answer_diagnostics` flags missing inventory sources
+and checks explicit wait counts and per-wait milliseconds against the frozen
+oracle after collection. This conservative text check can miss paraphrases.
+It never contributes to grading, research allowance or handoff credit.
+
+For either prepared arm, the first trace receipt can include the fixed
+`coverage_note` shown in a verified version 3 prompt. Use the receipt only
+to check claims about the trace's limits. Repository claims still require
+observed lines. Rebuilding the receipt checks the retained prompt, current
+snapshot and task identity. Finding-only reviews omit these receipts.
+
+### Verified inventory on the first turn
+
+Contract 40 adds an optional candidate flag --initial-inventory-read. Use
+--adapter task, --track natural, --startup-file-list, --initial-source-read
+and --initial-lookup with prepared guidance enabled and no adaptive context
+arguments. For three arms use --main-adapter task. The template mirrors
+preparation settings to main, including caller and reader traces, compact
+lookup, terminal writer, cited save and guidance when enabled. Use
+--match-main-preparation without the inventory flag for the matched control.
+The inventory comparison rejects mismatched options, except for the two
+runtime pins, interpreter paths and the candidate switches. Pin matching
+prompt helpers in both runtimes. No-Colony receives no preparation.
+
+Only the entire isolated, frozen fixture qualifies. Check membership at
+export, in the active copy and on replay. The adapter tries a complete
+repository question before source or memory preparation. It charges the
+ordinary listing and one batch, with no separate startup charge. It sends a
+single untrusted frame to the first prompt and keeps the references private.
+A withheld delivery retains attempted charges and receives no source credit.
+The private initial_inventory_read record binds the attempt, question,
+snapshot, ordered paths, references, both balances and exact suffix. Replay
+checks the prompt, initialization hash, file contents, complete line ranges
+and charges. The report separates both host operations from model calls
+and aggregates inventory outcomes. Inspect covered_reader_requests and
+repeated_source_pages for avoidable reads. This route earns no handoff credit.
+
 ### Single-file first input
 
 Use `--initial-source-read` with the candidate task adapter and
@@ -291,17 +366,17 @@ the main and no-Colony arms unchanged. It can be combined with initial lookups,
 caller traces, reader traces and terminal writers. Source preparation runs
 first and yields to those routes when ineligible.
 
-Contract 39 freezes `--prepared-read-guidance` on the candidate by default
+Contract 40 freezes `--prepared-read-guidance` on the candidate by default
 with `--initial-source-read`. Use `--no-prepared-read-guidance` for a control.
 It can also be enabled explicitly with `--initial-reader-trace` alone.
 Delivered scalar defaults use version 2. Direct paths and withheld scalar
 reads keep version 1. Complete guided reader traces use version 3 and tell
 the reader to answer from the supplied current pages unless something is
 missing or changed. Incomplete traces retain offsets and gap warnings.
-Contract 39 asks independent readers to cite supplied lines without
+Contract 40 asks independent readers to cite supplied lines without
 confirmation reads. Actual gaps and later changes still require fresh
 evidence. Replay each earlier run with its original pinned collector,
-including contract 38 for the previous lookup, exception and coverage guidance.
+including contract 39 for the previous prepared read guidance.
 
 For independent readers asking for a submission bound and a wait schedule,
 the verified trace replaces its generic count guidance with an explicit

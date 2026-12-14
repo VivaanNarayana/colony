@@ -75,8 +75,7 @@ def _prompt(root, invocation, protocol, task, arm):
     if record is not None:
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     if record is not None or active:
-        suffix = initial_trace.suffix(record, terminal=active, bound_facts=bool(pages),
-                                      legacy=protocol['target'].get('legacy_terminal_prompt'))
+        suffix = initial_trace.prompt_suffix(record, protocol['target'], task['question'], active, pages)
         _require(text.endswith(suffix), "initial caller trace delivery changed")
         if suffix:
             text = text[:-len(suffix)]
@@ -164,6 +163,11 @@ def validate_native_receipts(root, run, manifest, rows):
                                          terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
             row["first_prompt_bytes"] = _prompt(root, invocation, selected, task, row["arm"])
+            if 'initial_inventory_read' in invocation:
+                from .inventory_read import verify
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                verify(invocation['initial_inventory_read'], source_root, snapshot['files'], task,
+                       selected['research']['max_calls'])
             if 'initial_source_read' in invocation:
                 from .source_read import verify
                 source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
