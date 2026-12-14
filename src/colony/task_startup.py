@@ -130,14 +130,24 @@ class StartupFiles:
         return json.dumps({path: "read" if path in completed else "other" for path in self.paths},
                           separators=(",", ":"))
 
-    def reader_instructions(self, admitted, completed):
-        """Only a charged inventory can be reused after a prepared reader trace."""
+    def _trace_remaining(self, admitted):
+        """Only a charged, unchanged inventory can be reused after a trace."""
         scope = self._scope()
         if not self.receipt or self.receipt["scope_digest"] != hashlib.sha256(scope.encode("ascii")).hexdigest():
-            raise ValueError("Reader inventory changed")
+            raise ValueError("Trace inventory changed")
         remaining = self.receipt["remaining_units"] - admitted
         if remaining < 0:
-            raise ValueError("Invalid reader trace balance")
+            raise ValueError("Invalid prepared trace balance")
+        return remaining
+
+    def writer_instructions(self, admitted, remaining):
+        if type(remaining) is not int or remaining != self._trace_remaining(admitted):
+            raise ValueError("Writer trace balance changed")
+        return self._prefix(self._scope(), remaining) + "Caller trace supplied. Read gaps only."
+
+    def reader_instructions(self, admitted, completed):
+        remaining = self._trace_remaining(admitted)
+        scope = self._scope()
         if not completed:
             return self._prefix(scope, remaining) + "Trace has gaps. Check missing evidence."
         if len(completed) != admitted or len(set(completed)) != admitted or not set(completed).issubset(self.paths):
@@ -213,11 +223,14 @@ class StartupFiles:
         argument = json.dumps(roots, separators=(",", ":")) if roots else "[outermost caller]"
         return f"First trace_read(paths={argument}). Follow its imports. Cite wiring; stop at the requested layer."
 
-    def _default_guidance(self, remaining):
-        definitions = [p for p in self.paths if re.search(
+    def default_candidates(self):
+        return [p for p in self.paths if isinstance(p, str) and re.search(
             r"(?:^|[._-])(?:config(?:uration)?|defaults?|settings|policy|policies)(?:$|[._-])",
             Path(p).stem, re.I,
         )]
+
+    def _default_guidance(self, remaining):
+        definitions = self.default_candidates()
         if remaining < 1:
             return "No source-read units remain."
         if len(definitions) == 1:

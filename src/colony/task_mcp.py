@@ -24,12 +24,42 @@ from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidenceReference
 from colony.models import ContextBudget
-from colony.recall import SAME_SETUP, followup_caller, suggested_path
+from colony.recall import (
+    SAME_SETUP,
+    followup_caller,
+    followup_setup,
+    followup_trace_matches,
+    suggested_path,
+)
 from colony.task_reads import ReadAccess
+from colony.task_source import MAX_SOURCE_FRAME, candidate_available, guidance, prepare_page
 from colony.task_startup import StartupFiles, StartupWriter, load_file_manifest
 from colony.validation import PinnedSourcePaths, repo_contents, repo_file
 from colony.workflow import Workflow
 
+_WAIT_SCHEDULE_GUIDANCE = (
+    "State maximum caller submissions, maximum wait count, delay and stopping rule. "
+    "Cite configuration, caller and loop. Omit adapter internals and multipliers."
+)
+_EXCEPTION_GUIDANCE = (
+    "State requested defaults only. Follow actual calls. "
+    "If the first adapter call raises uncaught, stop. One adapter call, zero wrapper retries. "
+    "Never multiply by a ceiling. Name which method retries which call. "
+    "For S>0 sends, count S-1 retries."
+)
+_COVERAGE_GUIDANCE = (
+    "Answer from the cited files alone. Cite a matching passage for each fact. "
+    "If no passage supports the requested fact, say it cannot be determined from these files. "
+    "Report repository-wide absence only if every listed file was read fully. "
+    "For absence, cite only the examined paths and line ranges. If asked about scope, "
+    "preserve explicit exclusions. If coverage is incomplete, identify the gap. "
+    "Use memory or report a budget only if requested."
+)
+_GUIDED_COVERAGE = (
+    "Cite matching paths and lines for each fact. Claim absence only with a complete referenced read "
+    "of every listed file. Search misses do not count. Name gaps and limit conclusions to examined files. "
+    "Unsupported facts remain unknown. Preserve exclusions. Use memory or report a budget only if requested."
+)
 RETRY_OUTCOME = "Escaping exceptions stop repeats. Attempts = first try + retries. "
 RETRY_GUIDANCE = "Report wire counts only when requested and bound. " + RETRY_OUTCOME
 ANSWER_POLICY = (
@@ -138,6 +168,17 @@ def _outer_count_request(prose):
         and re.search(r"\b(?:count|bound|limit|maximum|at most|how many)\b", prose, re.I) is not None
         and not re.search(r"\b(?:wire|underlying|inner|internal|concrete|physical|sends?|adapters?|"
                           r"connection|both|each layer)\b", prose, re.I)
+    )
+
+
+def _requests_wait_schedule(prose: str) -> bool:
+    """Narrow an outer count question to a submission bound with intervening waits."""
+    return bool(
+        re.search(r"\b(?:submissions?\s+(?:bound|limit|maximum)|"
+                  r"(?:maximum|at most)\s+(?:[\w-]+\s+){0,3}submissions?)\b", prose, re.I)
+        and re.search(r"\b(?:(?:wait|delay|backoff)\s+schedule|wait\s+count|"
+                      r"(?:how many|number of)\s+(?:intervening\s+)?waits)\b", prose, re.I)
+        and not re.search(r"\b(?:raises?|raised|throws?|thrown|exceptions?)\b", prose, re.I)
     )
 
 
@@ -337,7 +378,7 @@ class TaskMCP(FastMCP):
                  empty_memory_routing: bool = True, trace_reads: bool = False,
                  read_admission=None, read_path_allowed=None, read_remaining=None, startup_files=None,
                  startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None,
-                 trace_answer_guidance=False):
+                 trace_answer_guidance=False, prepared_read_guidance=False):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
         self.workflow = workflow
@@ -359,6 +400,10 @@ class TaskMCP(FastMCP):
             context_budget = ContextBudget.model_validate(context_budget)
         self.evidence = EvidenceSession(workflow, path_allowed=read_path_allowed)
         self._initial_lookup_supported = context_budget is None and workflow.repository_id is None
+        self._initial_source_started = False
+        self._source_guidance = None
+        self._source_delivered = False
+        self._source_initialized = False
         self._initial_lookup_started = False
         self._initial_lookup_delivered = False
         self._stdio_started = False
@@ -368,8 +413,11 @@ class TaskMCP(FastMCP):
         self._availability_state = "unknown"
         self._recall_first = False
         self._availability_generation = 0
+        self.writer_probe = None
         self._read_access = ReadAccess(self.evidence, read_admission)
         self._read_remaining = read_remaining
+        self.prepared_read_guidance = prepared_read_guidance
+        self._advertised_limit = None
         # Trusted host classification; tool/source arguments cannot promote this.
         self._may_publish = not workflow.read_only and (remember or direct_path is None)
         self._remember = remember
@@ -394,6 +442,8 @@ class TaskMCP(FastMCP):
                           and SAME_SETUP.match(prose) is not None)
         independent_reader = ordinary_source and workflow.read_only and not self._followup
         self._followup_source_ready = False
+        self._empty_followup = False
+        self._fallback_trace = None
         count_task = ordinary_source and (workflow.read_only or self._may_publish)
         outer_count = count_task and _outer_count_request(prose)
         self._outer_count = outer_count
@@ -421,10 +471,14 @@ class TaskMCP(FastMCP):
             self._base_instructions += " " + PUBLICATION_POLICY
 
         count_guidance = None
+        self._verified_count_guidance = None
         if outer_count:
             scope = ("Save and answer at the caller interface only." if self._may_publish
                      else "The requested count ends at the caller's method call.")
-            if re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
+            if prepared_read_guidance and self._followup and re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
+                detail = ("Cite wiring, loop and timeout scope. An injected dependency has no proven internal "
+                          "send limit. Omit internal counts and unproven total deadlines.")
+            elif re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
                 detail = ("Cite config, wiring and loop. Omit unbound adapter counts. State where the timeout applies. "
                           "Claim a total deadline only if the traced code enforces it.")
             elif self._may_publish:
@@ -434,6 +488,8 @@ class TaskMCP(FastMCP):
                           "the caller receives. Cite configuration, wiring and loop.")
             else:
                 detail = "Cite the configuration, caller and loop. Omit internal counts, hypothetical multipliers and adapter examples."
+                if prepared_read_guidance and independent_reader and _requests_wait_schedule(prose):
+                    self._verified_count_guidance = _WAIT_SCHEDULE_GUIDANCE
             count_guidance = scope + " " + detail
         elif count_task and re.search(
             r"\b(?:retr(?:y|ies|yable)|attempts?|submissions?|(?:request|call|send) count)\b"
@@ -445,6 +501,8 @@ class TaskMCP(FastMCP):
                               "Retries exclude the first attempt; an unreached call has zero retries.")
 
         if count_guidance and not outer_count and re.search(r"\b(?:raises?|raised|throws?|thrown)\b", prose, re.I):
+            if prepared_read_guidance and independent_reader:
+                self._verified_count_guidance = _EXCEPTION_GUIDANCE
             count_guidance = ("Start with the first adapter call. If it raises and the wrapper has no matching handler, "
                               "stop there: 1 adapter call, zero wrapper retries. Let S be the sends reached inside that "
                               "one call: total wire attempts = S, adapter retries = S - 1. The wrapper ceiling never "
@@ -463,6 +521,7 @@ class TaskMCP(FastMCP):
         self._batch_refs = {}
         self._terminal_writer = False
         self._inline_terminal_trace = False
+        self.writer_remaining = None
         self._prior_refs = {}
         self._terminal_finished = False
         self._terminal_only_publication = False
@@ -491,13 +550,8 @@ class TaskMCP(FastMCP):
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
                 if self._containment:
-                    response = {"coverage_guidance": (
-                        "Answer from the cited files alone. Cite a matching passage for each fact. "
-                        "If no passage supports the requested fact, say it cannot be determined from these files. "
-                        "Report repository-wide absence only if every listed file was read fully. "
-                        "For absence, cite only the examined paths and line ranges. If asked about scope, "
-                        "preserve explicit exclusions. If coverage is incomplete, identify the gap. "
-                        "Use memory or report a budget only if requested."), **response}
+                    coverage = _GUIDED_COVERAGE if self.prepared_read_guidance else _COVERAGE_GUIDANCE
+                    response = {"coverage_guidance": coverage, **response}
                 if self._may_publish:
                     first = not self._publication_ready and not self._publication_attempted
                     self._publication_ready = True
@@ -647,7 +701,9 @@ class TaskMCP(FastMCP):
             self.add_tool(function, name=name, annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
                           structured_output=False)
 
-        if trace_reads or self._caller_read:
+        fallback = (prepared_read_guidance and self._followup and outer_count and self._startup_source_route
+                    and not remember and read_admission is not None and followup_setup(question))
+        if trace_reads or self._caller_read or fallback:
             from colony.task_reads import trace_read as read_bundle
 
             def trace_read(paths: Annotated[list[str], Field(min_length=1, max_length=8)],
@@ -658,7 +714,12 @@ class TaskMCP(FastMCP):
                 Continue partial pages using read and next_offset; coverage is not exhaustive.
                 """
                 begin_read()
-                result = read_bundle(self.evidence, self._read_access, paths, max_files)
+                with self._read_access.lock:
+                    limit = self._prepared_limit()
+                    if limit is not None:
+                        # Bound inferred imports. Explicit roots still reach per-entry admission.
+                        max_files = min(max_files, max(limit, len(set(paths))))
+                    result = read_bundle(self.evidence, self._read_access, paths, max_files)
                 if (trace_answer_guidance and independent_reader
                         and not result.get("unresolved_paths")
                         and not result["pending_paths"] and not result["pending_truncated"]
@@ -672,8 +733,15 @@ class TaskMCP(FastMCP):
                 trace_read.__doc__ = ("Start at the outermost caller. Omit max_files to follow its imports. "
                                       "Add an explicitly selected adapter for internal counts. "
                                       "Answer from sufficient returned lines; charge each file.")
-            self.add_tool(trace_read, annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
-                          structured_output=False)
+            def register_trace():
+                self.add_tool(trace_read, annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
+                              structured_output=False)
+
+            if trace_reads or self._caller_read:
+                register_trace()
+            if fallback:
+                # Do not enlarge the tool catalog for successful memory lookups.
+                self._fallback_trace = register_trace if not trace_reads else lambda: None
 
         def publish(content: str, applicability: str, evidence_refs: list[str],
                     kind: Literal["behavior", "value"] = "behavior") -> dict:
@@ -771,13 +839,58 @@ class TaskMCP(FastMCP):
                     return {"stored": False, "reason": "invalid_evidence_selection"}
             return self._publish_finding_locked(**decision)
 
-    async def _refresh_availability(self):
+    async def _probe_writer(self, generation):
+        """Retry only a transient cold-start probe, before any work is charged."""
+        started = time.monotonic()
+        deadline = started + 2.5
+        probes = []
+        self.writer_probe = {"version": 1, "attempts": probes}
+        workflow, startup = self.workflow, self._startup_files
+        paths = startup.paths
+
+        def current():
+            self.evidence._authorize(publishing=True)
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            if (generation != self._availability_generation or self._stdio_started
+                    or self._publication_attempted or startup.decided or startup.paths != paths):
+                probes.append("invalidated")
+                return False
+            return True
+
+        try:
+            async with asyncio.timeout(2.5):
+                for _ in range(2):
+                    if not current():
+                        return "unknown"
+                    status = await asyncio.to_thread(workflow.client._memory_probe,
+                                                     workflow.namespace, workflow.repository_id)
+                    if not current():
+                        return "unknown"
+                    if status not in ("empty", "present", "transient", "unauthorized", "invalid_response"):
+                        status = "unavailable"
+                    probes.append(status)
+                    if status != "transient":
+                        return status
+        except TimeoutError:
+            probes.append("deadline")
+        except EvidenceError:
+            probes.append("unauthorized")
+        except Exception:
+            probes.append("unavailable")
+        finally:
+            self.writer_probe["elapsed_ms"] = int(1000 * (time.monotonic() - started))
+        return "unknown"
+
+    async def _refresh_availability(self, *, cold_writer=False):
         if not self._availability_enabled:
             return False
         # Revalidate identity even while the time-bounded hint is cached.
         try:
             self.evidence._authorize()
         except EvidenceError:
+            if cold_writer:
+                self.writer_probe = {"version": 1, "attempts": ["unauthorized"], "elapsed_ms": 0}
             state = "unknown"
         else:
             if time.monotonic() < self._availability_until:
@@ -785,8 +898,11 @@ class TaskMCP(FastMCP):
             self._availability_generation += 1
             generation = self._availability_generation
             try:
-                state = await asyncio.to_thread(self.workflow.client.memory_availability,
-                                                self.workflow.namespace, self.workflow.repository_id)
+                if cold_writer:
+                    state = await self._probe_writer(generation)
+                else:
+                    state = await asyncio.to_thread(self.workflow.client.memory_availability,
+                                                    self.workflow.namespace, self.workflow.repository_id)
                 self.evidence._authorize()
             except Exception:
                 state = "unknown"
@@ -799,10 +915,43 @@ class TaskMCP(FastMCP):
         self._availability_until = time.monotonic() + (3 if state == "empty" else 30)
         return changed
 
+    def _prepared_limit(self):
+        prepared = (self.writer_remaining is not None if self._may_publish
+                    else self._reader_completed or self._source_delivered)
+        if (not self.prepared_read_guidance or self.direct_path is not None or not prepared
+                or not callable(self._read_remaining)):
+            return None
+        try:
+            remaining = self._read_remaining()
+        except Exception:
+            # A failed balance probe must not discard a completed tool result.
+            return 0
+        return min(8, remaining) if type(remaining) is int and remaining > 0 else 0
+
+    @staticmethod
+    def _budgeted_tools(tools, limit):
+        for tool in tools:
+            if not limit and tool.name in {"read", "trace_read", "fixture_files", "fixture_search"}:
+                continue
+            if tool.name in {"read", "trace_read"}:
+                # Catalogs may be cached across requests. Never edit the registered tool.
+                tool = tool.model_copy(deep=True)
+                props = tool.inputSchema["properties"]
+                if tool.name == "read":
+                    for variant in props["batch"]["anyOf"]:
+                        if variant["type"] == "array":
+                            variant["maxItems"] = limit
+                    if limit == 1:
+                        tool.description = "One unit left. Use path for a missing fact or later change."
+                else:
+                    props["paths"]["maxItems"] = limit
+                    props["max_files"].update(maximum=limit, default=limit)
+            yield tool
+
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
-        if self._reader_trace_supplied:
+        if self._reader_trace_supplied or self._source_delivered or self.writer_remaining is not None:
             descriptions = {
                 "read": ('Only missing lines or changes since capture. Use path or batch=[{"path":"..."}]. '
                          'One unit per entry. Continue a partial page at next_offset with the same path and range.'),
@@ -814,6 +963,9 @@ class TaskMCP(FastMCP):
         elif self._recall_first and self._recall_read_description is not None:
             tools = [t.model_copy(update={"description": self._recall_read_description})
                      if t.name == "read" else t for t in tools]
+        self._advertised_limit = self._prepared_limit()
+        if self._advertised_limit is not None:
+            tools = list(self._budgeted_tools(tools, self._advertised_limit))
         can_publish = (self._publication_ready and self._may_publish and not self._publication_attempted
                        and not self._terminal_only_publication)
         if self._availability_state == "empty":
@@ -827,6 +979,8 @@ class TaskMCP(FastMCP):
 
     def _startup_instructions(self):
         # Put the first action for this route in the native namespace preview.
+        if self._source_guidance:
+            return self._source_guidance
         lookup = "Use research when saved findings could help."
         if self.direct_path is not None:
             return "Call read() for the requested file first. " + self._base_instructions + " " + lookup
@@ -846,7 +1000,12 @@ class TaskMCP(FastMCP):
                     "Cite the caller and delivered lines. " + self._base_instructions)
         empty = self._availability_state == "empty"
         if self._containment:
-            lead = "Chain listing to read(batch) before search. Gaps leave absence unknown. Skip memory unless requested. Omit unrequested budget figures."
+            if self.prepared_read_guidance:
+                lead = ("List first. Batch all files before search if they fit. Gaps leave absence unknown. "
+                        "Skip unrequested memory and budget details.")
+            else:
+                lead = ("Chain listing to read(batch) before search. Gaps leave absence unknown. "
+                        "Skip memory unless requested. Omit unrequested budget figures.")
             if empty:
                 lead += " Memory was empty."
             return lead + " " + self._base_instructions
@@ -886,6 +1045,7 @@ class TaskMCP(FastMCP):
             async with asyncio.timeout(timeout):
                 await self._select_startup_route()
                 if not self._recall_first or self._stdio_started:
+                    self._empty_followup = self._availability_state == "empty" and not self._stdio_started
                     return "ineligible"
                 self.evidence._authorize()
                 attempted = True
@@ -937,18 +1097,78 @@ class TaskMCP(FastMCP):
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
 
-    async def prepare_initial_reader_trace(self):
-        """Use the ordinary charged trace once for an independent, read-only count question."""
+    async def prepare_initial_source_read(self, deliver, *, max_bytes=MAX_SOURCE_FRAME, timeout=5.0):
+        """Offer one current page before stdio. Return a receipt only for attempted reads."""
+        if (not callable(deliver) or type(max_bytes) is not int or not 1 <= max_bytes <= MAX_SOURCE_FRAME
+                or type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0):
+            raise ValueError("Invalid initial source configuration")
+        with self._publication_lock:
+            if self._initial_source_started or self._stdio_started or self._initial_lookup_started:
+                return None
+            self._initial_source_started = True
         startup = self._startup_files
+        direct = self.direct_path is not None
+        if (not self._initial_lookup_supported or self._may_publish or self._remember or self._caller_read
+                or not callable(self._read_access.admit) or not callable(self._read_remaining)
+                or not callable(self.evidence.path_allowed) or (startup and startup.decided)
+                or not (direct or (self._scalar_default and startup and self._startup_source_route))):
+            return None
+        if direct and (_requests_saved_finding(self.question, respect_file_first=False)
+                       or _requests_repository_containment(self.question, respect_file_first=False)
+                       or re.search(r"\b(?:remember|publish|save|recall|trace|tool|tools|invoke)\b|\bread\s*\(",
+                                    self.question, re.I)):
+            return None
+        candidates = [self.direct_path] if direct else startup.default_candidates()
+        if len(candidates) != 1:
+            return None
+        path, deadline = candidates[0], time.monotonic() + timeout
+        try:
+            self.evidence._authorize()
+            left = self._read_remaining()
+            if (type(left) is not int or left < (1 if direct else 2)
+                    or not candidate_available(self.evidence, path, max_bytes)):
+                return None
+            if not direct:
+                async with asyncio.timeout(timeout):
+                    await self._select_startup_route()
+                    if self._stdio_started or startup.decided:
+                        return None
+                    preview = await self._prepare_startup_instructions("")
+                if not preview:
+                    return None
+                self._prepared_startup = preview
+                if startup.receipt["remaining_units"] != self._read_remaining() or self._read_remaining() < 1:
+                    return None
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if self._stdio_started or time.monotonic() >= deadline:
+            return None
+        self._prepared_startup = None
+        record = prepare_page(self, path, deliver, deadline, max_bytes)
+        self._source_delivered = record["outcome"] == "delivered"
+        self._source_guidance = guidance(record, include_balance=direct)
+        if not direct:
+            prefix = startup._prefix(startup._scope(), record["research_budget"]["remaining"])
+            if self.prepared_read_guidance and self._source_delivered:
+                self._source_guidance = "Cite supplied lines. " + prefix.rstrip()
+            else:
+                self._source_guidance = prefix + self._source_guidance
+        return record
+
+    async def prepare_initial_reader_trace(self):
+        """Charge a reader trace once, preserving first priority for a real lookup."""
+        startup = self._startup_files
+        fallback = self._followup and self._empty_followup and self._fallback_trace is not None
         if (not self.workflow.read_only or not self._initial_lookup_supported or not self._empty_memory_routing
-                or not self._caller_read or not self._startup_source_route or self._followup or self._remember
+                or not (self._caller_read or fallback) or not self._startup_source_route or self._remember
                 or self._stdio_started or startup is None or startup.decided):
             return None
         roots = startup.reader_roots(self.question, self._outer_count)
         if not roots or not startup.fits_reader_trace(self.evidence):
             return None
         await self._select_startup_route()
-        if self._recall_first or self._stdio_started or startup.decided:
+        if (self._recall_first or self._stdio_started or startup.decided
+                or (fallback and self._availability_state != "empty")):
             return None
         preview = await self._prepare_startup_instructions("")
         if not preview:
@@ -956,6 +1176,8 @@ class TaskMCP(FastMCP):
         self._prepared_startup = preview
         if startup.receipt["remaining_units"] < len(startup.paths):
             return None
+        if fallback:
+            self._fallback_trace()
         arguments = {"paths": roots}
         before = self._read_access.admitted
         # Never fall back to the pre-trace balance after an interrupted read.
@@ -971,10 +1193,19 @@ class TaskMCP(FastMCP):
                 and all(p.get("complete_file") is True and p.get("evidence_ref") and p.get("start_line") == 1
                         and not {"error", "next_offset", "start_offset", "end_offset"}.intersection(p)
                         and isinstance(p.get("content"), str) and "[REDACTED]" not in p["content"] for p in pages)):
-            self._reader_completed = tuple(page["path"] for page in pages)
+            if self.prepared_read_guidance:
+                self.evidence.validate_reader_trace([page["evidence_ref"] for page in pages])
+            if not fallback or followup_trace_matches(self.question, pages):
+                self._reader_completed = tuple(page["path"] for page in pages)
+                # Refine the existing one-shot cue only after live evidence validation.
+                if self._verified_count_guidance and not fallback and "count_guidance" in trace:
+                    trace["count_guidance"] = self._verified_count_guidance
+                    blocks[0].text = _compact_json(trace)
         self._prepared_startup = startup.reader_instructions(admitted, self._reader_completed)
         self._reader_trace_supplied = True
-        return {"arguments": arguments, "result": {"content": [
+        metadata = {"fallback": {"lookup": "ineligible", "availability": "empty",
+                                 "caller_verified": bool(self._reader_completed)}} if fallback else {}
+        return {**metadata, "arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 
     async def prepare_initial_caller_trace(self, *, for_handoff=False, terminal=False):
@@ -985,8 +1216,12 @@ class TaskMCP(FastMCP):
                 or not startup.caller_root):
             return None
         self._availability_enabled = self._empty_memory_routing
-        await self._refresh_availability()
-        if self._availability_state != "empty":
+        guided = terminal and self.prepared_read_guidance
+        if guided and not for_handoff and not callable(self._read_remaining):
+            return None
+        await self._refresh_availability(cold_writer=guided)
+        if (self._availability_state != "empty" or self._stdio_started or startup.decided
+                or self._publication_attempted):
             return None
         preview = await self._prepare_startup_instructions("")
         if not preview:
@@ -1009,15 +1244,29 @@ class TaskMCP(FastMCP):
                 "before returning your answer.")
             return None
         arguments = {"paths": [startup.caller_root]}
+        before = self._read_access.admitted
+        self._prepared_startup = "Check the latest research budget before reading."
         blocks = await self.call_tool("trace_read", arguments)
-        self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
-                                  "Publish from supported lines before final. " + self._base_instructions)
-        if terminal:
+        if guided:
+            # Keep the inventory receipt immutable. Activate catalog limits only after the host trace.
+            admitted = self._read_access.admitted - before
+            remaining = self._read_remaining()
+            self._prepared_startup = startup.writer_instructions(admitted, remaining)
+            self.writer_remaining = remaining
+        elif terminal:
             self._prepared_startup = prefix + "Caller trace supplied. Read gaps only."
+        else:
+            self._prepared_startup = (prefix + "Caller trace supplied in task data. Use its remaining budget. "
+                                      "Publish from supported lines before final. " + self._base_instructions)
         return {"arguments": arguments, "result": {"content": [
             block.model_dump(exclude_none=True, by_alias=True) for block in blocks]}}
 
     async def _initialization_instructions(self, fallback):
+        if self._source_guidance:
+            if self._source_initialized:
+                return "Check the latest research budget. Read missing or changed evidence."
+            self._source_initialized = True
+            return self._source_guidance
         if self._prepared_startup is not None:
             preview, self._prepared_startup = self._prepared_startup, None
             return preview
@@ -1106,7 +1355,11 @@ class TaskMCP(FastMCP):
                 self._availability_until = 0
                 availability_changed |= self._availability_state != "unknown"
                 self._availability_state = "unknown"
-            if availability_changed or before != (self._publication_ready, self._publication_attempted):
+            # A host may have reserved a batch before dispatching this tool.
+            budget_changed = self._advertised_limit is not None and self._advertised_limit != self._prepared_limit()
+            if budget_changed:
+                self._advertised_limit = None
+            if availability_changed or budget_changed or before != (self._publication_ready, self._publication_attempted):
                 try:
                     context = self.get_context().request_context
                 except ValueError:  # In-process Python calls have no transport session.

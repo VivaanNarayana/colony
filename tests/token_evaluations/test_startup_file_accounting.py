@@ -250,3 +250,43 @@ def test_forwarded_reader_labels_must_match_verified_coverage(tmp_path):
     for paths_read in ([], ['policy.py'], files, ['outside.py']):
         with pytest.raises(ValueError, match='Startup file accounting'):
             inspect(paths_read)
+
+
+def test_writer_rejects_stale_balance_even_with_matching_wire_and_journal_hashes(tmp_path):
+    files = ['caller.py', 'config.py', 'loop.py']
+    paths = startup.paths(tmp_path, 'writer')
+    paths['adapter'].parent.mkdir()
+    scope = startup.scope_json(files)
+    journal = startup.StartupJournal(paths['adapter'], files)
+    journal.charge({'session_id': 'b' * 32, 'scope_digest': startup.sha256(scope),
+                    'charged_units': 1, 'remaining_units': 5})
+    stale = startup._writer_instructions(scope, 5)
+    with pytest.raises(ValueError, match='writer startup balance'):
+        journal.initialize(stale, writer_remaining=2)
+    journal.initialize(startup._writer_instructions(scope, 2), writer_remaining=2)
+    charge, init = paths['adapter'].read_text().splitlines()
+    forged = {**json.loads(init), 'instructions_sha256': startup.sha256(stale)}
+    paths['adapter'].write_text(charge + '\n' + json.dumps(forged))
+    paths['wire'].write_text(json.dumps({'attempt_id': 'writer', 'instructions_sha256': startup.sha256(stale)}))
+    with pytest.raises(ValueError, match='writer balance'):
+        startup.inspect(tmp_path, 'writer', startup.hashes(paths), files, 6, configured=True,
+                        completed=True, writer_budget=dict(admitted=3, remaining=2, denied=0, succeeded=3))
+
+
+def test_writer_probe_is_bound_to_private_startup_record(tmp_path):
+    paths = startup.paths(tmp_path, 'writer')
+    paths['adapter'].parent.mkdir()
+    journal = startup.StartupJournal(paths['adapter'], ['a.py'])
+    probe = dict(version=1, route='ordinary', attempts=['transient', 'present'], elapsed_ms=1042)
+    journal.initialize('Read current evidence.', writer_probe=probe)
+    observation = startup.inspect(tmp_path, 'writer', startup.hashes(paths), ['a.py'], 6,
+                                  configured=True, completed=False)
+    assert observation['writer_probe'] == probe
+    assert not observation['charged_units']
+    for changed in [dict(route='terminal'), dict(attempts=['unauthorized', 'empty']),
+                    dict(attempts=['transient'] * 3), dict(elapsed_ms=-1), dict(error='private')]:
+        record = json.loads(paths['adapter'].read_bytes())
+        record['writer_probe'] = {**probe, **changed}
+        paths['adapter'].write_text(json.dumps(record) + '\n', encoding='utf8')
+        with pytest.raises(ValueError, match='writer probe'):
+            startup.inspect(tmp_path, 'writer', startup.hashes(paths), ['a.py'], 6, configured=True, completed=False)

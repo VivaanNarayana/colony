@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/34"
+CONTRACT = "colony.token-evaluation/39"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -71,6 +71,15 @@ def verify_active_collector(manifest):
     collector = manifest.get("collector")
     require(isinstance(collector, dict) and collector.get("files") == collector_hashes(),
             "Pin the complete active collector with matching source hashes")
+    target = manifest.get("target", {})
+    if isinstance(target, dict) and target.get("prepared_read_guidance") is True:
+        # Prompt construction runs in the collector process, outside the target interpreter.
+        from colony import recall, task_mcp, task_source
+        hashes = target.get("runtime_hashes")
+        require(isinstance(hashes, dict) and all(
+            hashes.get(f"colony/{Path(module.__file__).name}") == hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+            for module in (task_source, recall, task_mcp)),
+                "Prepared prompt implementation differs from the pinned candidate")
 
 
 def attempt_id(workload, task, arm):
@@ -186,6 +195,13 @@ def _validate_manifest(manifest):
                     and uses_host_schema(manifest["output"])
                     and manifest["output"].get("answer_policy") == "last_agent_message",
                     "Terminal writer requires an unbudgeted task caller trace and final JSON answer")
+        if "prepared_read_guidance" in target:
+            require(target is manifest["target"] and target["prepared_read_guidance"] is True
+                    and (target.get("initial_source_read") or target.get("initial_reader_trace")),
+                    "Prepared guidance requires source or reader preparation")
+        if "initial_source_read" in target:
+            require(target["initial_source_read"] is True and target.get("startup_file_list") is True
+                    and not target.get("mcp_args"), "Source preparation requires unbudgeted task startup")
         if "initial_reader_trace" in target:
             require(target["initial_reader_trace"] is True and target.get("initial_lookup") is True
                     and target.get("startup_file_list") is True and not target.get("mcp_args"),

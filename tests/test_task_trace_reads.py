@@ -522,3 +522,114 @@ def test_initial_reader_trace_skips_ineligible_scope_before_charging(identity, c
     )
     assert asyncio.run(server.prepare_initial_reader_trace()) is None
     assert not server.evidence._observations
+
+
+WAIT_QUESTION = "Give the submission bound and intervening wait schedule."
+
+
+def prepared_reader(identity, monkeypatch, question, *, guided=True, extra_paths=()):
+    client, repo, _ = identity
+    fixture_sources(repo)
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "empty")
+    paths = ["handler.py", "policy.py", "executor.py", *extra_paths]
+    allowed = set(paths)
+    charges = []
+    server = TaskMCP(
+        Workflow(client, "team", repo, read_only=True), question,
+        startup_files=paths, startup_file_unit_limit=6, startup_file_admission=lambda: 5,
+        read_admission=lambda: charges.append(1) or True, read_remaining=lambda: 5 - len(charges),
+        read_path_allowed=allowed.__contains__, prepared_read_guidance=guided,
+    )
+    return server, repo, charges, allowed
+
+
+@pytest.mark.parametrize("question,explicit", [
+    (WAIT_QUESTION, True),
+    ("Report the maximum number of job submissions and the backoff schedule.", True),
+    ("What is the submission limit and how many intervening waits occur?", True),
+    ("Give the maximum submissions, wait count and duration.", True),
+    ("Give the maximum backend submissions and delay schedule.", True),
+    ("What is the maximum delay before submission?", False),
+    ("Give the submission bound and delay per attempt.", False),
+    ('Give the submission bound. Explain the phrase "wait schedule".', False),
+    ("Give the submission bound and describe `wait count`.", False),
+    ("Give the submission bound, wait schedule and timeout.", False),
+    ("Give the submission bound and wait schedule if submit raises.", False),
+    ("Give the request limit and wait schedule.", False),
+])
+def test_prepared_wait_count_requires_a_bounded_submission_schedule(identity, monkeypatch, question, explicit):
+    server, _, charges, _ = prepared_reader(identity, monkeypatch, question)
+    record = asyncio.run(server.prepare_initial_reader_trace())
+    trace = json.loads(record["result"]["content"][0]["text"])
+    assert ("maximum wait count" in trace["count_guidance"]) is explicit
+    assert len(charges) == 3 and asyncio.run(server.prepare_initial_reader_trace()) is None
+
+
+def test_wait_count_trace_charges_refresh_and_does_not_repeat_guidance(identity, monkeypatch):
+    server, repo, charges, _ = prepared_reader(identity, monkeypatch, WAIT_QUESTION)
+    record = asyncio.run(server.prepare_initial_reader_trace())
+    trace = json.loads(record["result"]["content"][0]["text"])
+    assert "maximum wait count" in trace["count_guidance"]
+    assert [p["path"] for p in trace["results"]].count("policy.py") == 1
+    assert len(charges) == 3
+    # Changing an observed dependency must still allow a fresh, charged read.
+    (repo / "policy.py").write_text("value=7\n")
+    page = call(server, "read", path="policy.py")
+    assert page["content"] == "value=7" and "count_guidance" not in page
+    assert len(charges) == 4
+
+
+@pytest.mark.parametrize("question,generic,extra_paths", [
+    (WAIT_QUESTION, "The requested count ends at the caller", ()),
+    ("How many attempts occur using Backend from backend.py when send raises?",
+     "Start with the first adapter call.", ("backend.py",)),
+])
+@pytest.mark.parametrize("case", ["ordinary", "disabled", "redacted", "unresolved"])
+def test_count_guidance_stays_generic_outside_verified_traces(identity, monkeypatch, case, question, generic, extra_paths):
+    server, repo, _, _ = prepared_reader(identity, monkeypatch, question, guided=case != "disabled",
+                                         extra_paths=extra_paths)
+    if case == "redacted":
+        (repo / "policy.py").write_text('password = "correcthorsebatterystaple"\n')
+    elif case == "unresolved":
+        (repo / "executor.py").write_text("import missing_dependency\n")
+    if case == "ordinary":
+        trace = call(server, paths=["handler.py"])
+    else:
+        record = asyncio.run(server.prepare_initial_reader_trace())
+        trace = json.loads(record["result"]["content"][0]["text"])
+        assert bool(server._reader_completed) == (case == "disabled")
+    assert generic in trace["count_guidance"]
+    assert "maximum wait count" not in trace["count_guidance"]
+    assert "Never multiply by a ceiling" not in trace["count_guidance"]
+
+
+@pytest.mark.parametrize("question", ["How many requests are made?", WAIT_QUESTION])
+@pytest.mark.parametrize("change", ["content", "expired", "revoked", "target"])
+def test_prepared_trace_rechecks_current_observations_before_handoff(identity, monkeypatch, change, question):
+    from dataclasses import replace
+
+    server, repo, charges, allowed = prepared_reader(identity, monkeypatch, question)
+    dispatch = server.call_tool
+
+    async def change_after_capture(name, arguments):
+        blocks = await dispatch(name, arguments)
+        ref = json.loads(blocks[0].text)["results"][0]["evidence_ref"]
+        observations = server.evidence._observations
+        if change == "content":
+            (repo / "handler.py").write_text("changed = True")
+        elif change == "revoked":
+            allowed.remove("handler.py")
+        elif change == "target":
+            observations[ref] = replace(observations[ref], target=str(repo / "executor.py"))
+        else:
+            observations[ref] = replace(observations[ref], expires=0)
+        return blocks
+
+    monkeypatch.setattr(server, "call_tool", change_after_capture)
+    with pytest.raises(EvidenceError):
+        asyncio.run(server.prepare_initial_reader_trace())
+    assert not server._reader_completed and server._prepared_limit() is None
+    assert len(charges) == 3 and "Cite reads" not in server._prepared_startup
+    if change == "content":
+        fresh = asyncio.run(dispatch("read", {"path": "handler.py"}))
+        assert json.loads(fresh[0].text)["content"] == "changed = True" and len(charges) == 4

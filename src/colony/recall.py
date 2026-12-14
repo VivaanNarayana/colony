@@ -97,7 +97,26 @@ def _function(module, name):
     return None
 
 
-def _passes_config(module, consumer, config, consumer_path, config_path):
+def _uses_setup(module, resolver, setup):
+    """Only accept a named configuration read by the resolver from its input."""
+    if len(resolver.body) != 1 or not isinstance(resolver.body[0], ast.Return):
+        return False
+    params = {p.arg for p in (*resolver.args.posonlyargs, *resolver.args.args)}
+    lookups = {call.func.value.id for call in ast.walk(resolver.body[0])
+               if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+               and call.func.attr == "get" and isinstance(call.func.value, ast.Name)
+               and call.args and isinstance(call.args[0], ast.Name) and call.args[0].id in params}
+    for node in module.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in lookups - params and isinstance(node.value, ast.Dict)):
+            continue
+        if any(isinstance(key, ast.Constant) and key.value == setup and isinstance(value, ast.Dict)
+               for key, value in zip(node.value.keys, node.value.values, strict=True)):
+            return True
+    return False
+
+
+def _passes_config(module, consumer, config, consumer_path, config_path, setup=None):
     """Recognize a direct resolver assignment and a return call using its unmodified values."""
     imports = {}
     functions = []
@@ -134,7 +153,9 @@ def _passes_config(module, consumer, config, consumer_path, config_path):
         return False
     config_ref, resolver = imports.get(resolve.func.id, (None, None))
     loop_ref, loop = imports.get(invoke.func.id, (None, None))
-    if (config_ref != config_path or loop_ref != consumer_path or _function(config, resolver) is None):
+    resolve_fn = _function(config, resolver)
+    if (config_ref != config_path or loop_ref != consumer_path or resolve_fn is None
+            or (setup is not None and not _uses_setup(config, resolve_fn, setup))):
         return False
     target = _function(consumer, loop)
     if target is None or target.args.vararg or target.args.kwarg or target.args.kwonlyargs:
@@ -161,7 +182,7 @@ def _passes_config(module, consumer, config, consumer_path, config_path):
     return bool(required) and required <= forwarded
 
 
-def followup_caller(evidence, files, refs):
+def followup_caller(evidence, files, refs, *, setup=None):
     """Find one attached flat Python caller; all inspected text is already hash-checked and scrubbed."""
     if len(evidence) != 2 or any(span["line"] != 1 for span in evidence):
         return None
@@ -189,6 +210,31 @@ def followup_caller(evidence, files, refs):
     ref, module = candidates[0]
     consumed, resolved = (_module(span["text"]) for span in evidence)
     if (consumed and resolved and ref[:-3].isidentifier()
-            and _passes_config(module, consumed, resolved, loop, config)):
+            and _passes_config(module, consumed, resolved, loop, config, setup)):
         return ref
     return None
+
+
+def followup_setup(question):
+    """Only a named setup can be reconstructed after an empty lookup."""
+    prefix = SAME_SETUP.match(question)
+    if prefix is None:
+        return None
+    match = re.match(r"\s+([a-z][\w-]*)(?:\s+(?:job|request))?\s+setup\s*,",
+                     question[prefix.end():], re.I)
+    return match[1] if match else None
+
+
+def followup_trace_matches(question, pages):
+    """Require an attached caller, its loop and configuration with the named key."""
+    setup = followup_setup(question)
+    if not setup or len(pages) != 3 or not all(p.get("complete_file") is True
+                                             and isinstance(p.get("content"), str) for p in pages):
+        return False
+    caller, *deps = pages
+    for loop, config in (deps, reversed(deps)):
+        spans = [{"ref": p["path"], "line": 1, "text": p["content"]} for p in (loop, config)]
+        path = caller["path"]
+        if followup_caller(spans, {path: caller["content"]}, {path}, setup=setup) == path:
+            return True
+    return False

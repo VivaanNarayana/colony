@@ -30,6 +30,31 @@ def manifest(tmp_path):
             'research': {'max_calls': 2}, 'output': {'contract': OUTPUT_CONTRACT, 'answer_policy': 'last_agent_message', 'format': 'json'}, 'workloads': workloads}
 
 
+def test_prepared_prompt_uses_pinned_host_implementation(tmp_path):
+    import hashlib
+
+    from colony import recall, task_mcp, task_source
+    from scripts.token_evaluation.protocol import verify_active_collector
+
+    spec = manifest(tmp_path)
+    spec['target']['prepared_read_guidance'] = True
+    with pytest.raises(ValueError, match='pinned candidate'):
+        verify_active_collector(spec)
+    spec['target']['runtime_hashes']['colony/task_source.py'] = hashlib.sha256(
+        Path(task_source.__file__).read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match='pinned candidate'):
+        verify_active_collector(spec)
+    spec['target']['runtime_hashes']['colony/recall.py'] = hashlib.sha256(
+        Path(recall.__file__).read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match='pinned candidate'):
+        verify_active_collector(spec)
+    spec['target']['runtime_hashes']['colony/task_mcp.py'] = hashlib.sha256(
+        Path(task_mcp.__file__).read_bytes()).hexdigest()
+    verify_active_collector(spec)
+    with pytest.raises(ValueError, match='requires source or reader'):
+        validate_manifest(spec)
+
+
 def test_valid_and_source_start(tmp_path):
     value = manifest(tmp_path)
     assert validate_manifest(value) is value

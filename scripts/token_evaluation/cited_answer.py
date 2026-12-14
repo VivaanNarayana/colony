@@ -107,7 +107,35 @@ def _fact_citations(fact):
     return cited
 
 
-def project_facts(facts):
+SINGLE_LINE = re.compile(r"([\w.-]+(?:/[\w.-]+)*):([1-9][0-9]{0,8})")
+
+
+def _normalize_binding(text, refs):
+    """Only structured refs carry authority. Never extract new refs from prose."""
+    ranges = []
+    for ref in refs:
+        single = SINGLE_LINE.fullmatch(ref)
+        canonical = ref + "-" + single[2] if single else ref
+        match = CITATION.fullmatch(canonical)
+        if (not match or any(part in (".", "..") for part in match[1].split("/"))
+                or int(match[2]) > int(match[3])):
+            return text, refs
+        ranges.append(canonical)
+    if not ranges or len(set(ranges)) != len(ranges):
+        return text, refs
+
+    # Strip exactly one matching trailing list. Other embedded citations still
+    # fail the ordinary plain-text check below, even if a suffix also matched.
+    for left, right in (("[", "]"), ("(", ")")):
+        grouped = left + "; ".join(refs) + right
+        separate = " ".join(left + ref + right for ref in refs)
+        for suffix in (grouped, separate):
+            if text.endswith(" " + suffix):
+                return text[:-(len(suffix) + 1)], ranges
+    return text, ranges
+
+
+def project_facts(facts, *, normalize=False):
     """Render only authored bindings. Keep the public answer even on a rejected save."""
     if not isinstance(facts, list):
         raise ValueError("Invalid facts")
@@ -119,6 +147,8 @@ def project_facts(facts):
                 or not all(isinstance(ref, str) for ref in fact["refs"])):
             raise ValueError("Invalid fact binding")
         text, refs = fact["text"], fact["refs"]
+        if normalize:
+            text, refs = _normalize_binding(text, refs)
         if (not text.strip() or not refs or len(set(refs)) != len(refs)
                 or re.search(r"(?:[\[(][\x60]?[\w./-]+|[\w/-]+\.[\w.-]+):\d", text) or CITATION.search(text) or any(not CITATION.fullmatch(ref) for ref in refs)):
             valid = False

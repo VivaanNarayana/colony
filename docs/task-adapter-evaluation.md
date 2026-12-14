@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/34` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/39` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -20,8 +20,8 @@ With `--initial-reader-trace`, independent read-only count questions can receive
 charged caller trace in the first prompt. This requires `--initial-lookup` and
 `--startup-file-list`. The candidate enables it by default with compact lookup,
 startup listing, trace answer guidance and cited-answer save. Use
-`--no-initial-reader-trace` for the control. Same-setup questions keep the lookup
-route. The host requires one caller and, for internal counts, an explicitly
+`--no-initial-reader-trace` for the control. Same-setup questions try lookup first. Contract 39 also permits a
+limited fallback after confirmed empty memory. The host requires one caller and, for internal counts, an explicitly
 selected adapter. The entire allowed scope must fit 8 KiB and the remaining
 file allowance. The trace returns current lines, coverage limits and the actual
 remaining budget. Each attempted file is charged. The collector verifies the
@@ -281,3 +281,87 @@ writer followed by its same-setup reader, give each run fresh stores, and hold
 reader guidance fixed. Repeat with template option `--arm-order-offset` set to
 0, 1 and 2 for three-arm collections (0 and 1 for paired collections).
 Replay uses the frozen offset when checking the actual invocation order.
+
+
+### Single-file first input
+
+Use `--initial-source-read` with the candidate task adapter and
+`--startup-file-list`, without adaptive context arguments. This flag leaves
+the main and no-Colony arms unchanged. It can be combined with initial lookups,
+caller traces, reader traces and terminal writers. Source preparation runs
+first and yields to those routes when ineligible.
+
+Contract 39 freezes `--prepared-read-guidance` on the candidate by default
+with `--initial-source-read`. Use `--no-prepared-read-guidance` for a control.
+It can also be enabled explicitly with `--initial-reader-trace` alone.
+Delivered scalar defaults use version 2. Direct paths and withheld scalar
+reads keep version 1. Complete guided reader traces use version 3 and tell
+the reader to answer from the supplied current pages unless something is
+missing or changed. Incomplete traces retain offsets and gap warnings.
+Contract 39 asks independent readers to cite supplied lines without
+confirmation reads. Actual gaps and later changes still require fresh
+evidence. Replay each earlier run with its original pinned collector,
+including contract 38 for the previous lookup, exception and coverage guidance.
+
+For independent readers asking for a submission bound and a wait schedule,
+the verified trace replaces its generic count guidance with an explicit
+request for the maximum wait count, delay and stopping rule. The source
+determines those values. A verified compact lookup for a submission
+schedule directs the reader to answer from sufficient verified lines and
+distinguish early stops from the final attempt. Complete independent
+exception traces ask which method retries which call and count calls
+actually reached before an exception escapes. A configured ceiling alone
+does not establish the number of calls. Fallback traces and ordinary reads
+retain their existing guidance. When reviewing schedules,
+check whether the answer states the count or lists every possible wait
+position. Record that check separately from the blinded judgments.
+
+For guided repository-wide questions, list files first and batch the
+inventory before a search when it fits the remaining allowance. A search
+miss does not establish absence. Cite the files examined and identify
+gaps unless every listed file has a complete, referenced read.
+
+With guidance enabled, a cold terminal writer can retry one transient
+availability failure within a shared 2.5 second deadline before charging
+for research. The version 4 startup journal records bounded outcomes,
+elapsed time and the selected route. A guided inline writer keeps the
+inventory charge receipt and records a separate post-trace
+`writer_remaining`. The prompt and initialization show the same balance.
+The collector cross-checks the trace accounting, live budget receipt and
+forwarded instruction digest. Research tools follow the live balance,
+including after partial traces. At zero the terminal save remains available
+for supported findings. Publication remains one-shot. Structured citation
+version 2 expands positive single lines to closed ranges and renders an
+exactly repeated trailing reference list once. The host verifies the
+authored decision against delivered evidence and retains the raw answer
+hash. A skipped save stays skipped.
+
+When a same-setup lookup confirms empty memory, a named outer-count
+question can use a charged caller trace. Only complete, current pages
+with verified caller wiring and a matching configuration lookup qualify
+for direct-answer guidance. Count instructions distinguish caller requests
+from unverified internal sends and per-call timeouts from total deadlines.
+The receipt records the lookup miss separately from the trace. Only a
+delivered lookup counts as a handoff.
+
+Python hosts can set `TaskMCP(..., prepared_read_guidance=True)` with a live
+`read_remaining` callback and per-entry admission. After accepting verified
+evidence, use `colony.task_source.answer_instructions(remaining, maximum,
+scalar=...)` in the first input. Keep source text in the untrusted data frame.
+Return `research_budget.remaining` with subsequent research results. The
+catalog limits batches, trace roots and import expansion to the live balance.
+At zero only memory lookup remains available on these routes. Hosts must
+retain every attempted entry and denial even when a client has cached an
+older catalog. A later request always goes through normal authorization,
+research accounting and fresh source access.
+
+Each attempted single-file read is recorded in `initial_source_read`.
+The collector verifies the attempt ID, question, frozen snapshot, full page,
+serialized prompt suffix, remaining allowance and startup instructions.
+A withheld page has an empty suffix and no citable evidence. Activity reports
+`host_source_read_units`, `host_source_delivered` and `host_source_input_bytes`
+for these attempts. `covered_reader_requests` counts later requests for a
+supplied path. Check page and line overlaps separately to distinguish an
+identical repeat from a fresh request. Physical MCP counts exclude prepared
+reads. The shared research budget and the native gross totals include them.
+Use the original pinned collector to replay historical contracts.

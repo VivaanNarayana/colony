@@ -242,3 +242,57 @@ def test_invalid_binding_preserves_answer_and_cannot_bind_a_save(text, refs):
     assert json.loads(public)['facts'][1].startswith(text)
     with pytest.raises(ValueError, match='Unbound'):
         terminal.bind(answer, {'stored': True, 'id': 'forged'}, **options)
+
+
+@pytest.mark.parametrize('case', [
+    'worker-pr51-28ba4a2-42-colony', 'worker-pr51-28ba4a2-r3-colony',
+    'gateway-single-911a3bd-42-main', 'gateway-single-1fd1469-42-colony', 'gateway-single-1fd1469-42-main',
+])
+def test_archived_bindings_normalize_only_with_delivered_evidence(case):
+    base = Path(__file__).parent / 'fixtures'
+    packet = json.loads((base / 'rejected-bindings.json').read_bytes())[case]
+    repo = base / case.split('-')[0] / 'v1'
+    pages = {p.name: [(1, len(p.read_text().splitlines()), p.stem)] for p in repo.glob('*.py')}
+    raw = json.dumps(packet)
+    options = dict(bound_facts=True, cited_pages=pages)
+    assert terminal.split(raw, **options)[1] == {'rejection': 'invalid_citation_format'}
+    projected, decision, authored = terminal.split(raw, **options, normalize_citations=True)
+    assert authored == packet['publication']
+    answer = {'text': raw, 'answer_sha256': hashlib.sha256(raw.encode()).hexdigest()}
+    stored = {'stored': True, 'id': 'local'}
+    with pytest.raises(ValueError, match='Unbound'):
+        terminal.bind(answer, stored, **options)
+    if case == 'worker-pr51-28ba4a2-42-colony':
+        assert not decision['evidence_refs'] and ['policy.py', 1, 7] in decision['cited_ranges']
+        with pytest.raises(ValueError, match='Unbound'):
+            terminal.bind(answer, stored, **options, normalize_citations=True)
+        return
+    assert len(decision['evidence_refs']) == 3
+    bound = terminal.bind(answer, stored, **options, normalize_citations=True)
+    assert bound['terminal_publication']['citation_version'] == 2
+    assert bound['terminal_publication']['raw_answer_sha256'] == answer['answer_sha256']
+    assert bound['text'] == projected
+    for fact in json.loads(projected)['facts']:
+        for match in cited_answer.CITATION.finditer(fact):
+            assert fact.count(match[0]) == 1
+    if case == 'gateway-single-1fd1469-42-colony':
+        assert ['handler.py', 7, 7] in decision['cited_ranges']
+
+
+@pytest.mark.parametrize('text,refs', [
+    ('Claim.', ['a.py:0']), ('Claim.', ['a.py:01']), ('Claim.', ['../a.py:1']),
+    ('Claim.', ['a.py:2-1']), ('Claim.', ['a.py:1', 'a.py:1-1']),
+    ('Claim.', ['a.py:1-']), ('Claim.', ['a.py:1-2', 'a.py:1-2']),
+    ('Claim [a.py:1-1] and more.', ['a.py:1-1']), ('Claim. [a.py:1-1]', ['a.py:2-2']),
+    ('Claim. [a.py:1-1] [a.py:1-1]', ['a.py:1-1']), ('Claim. [a.py:1-1; b.py:2-2]', ['b.py:2-2', 'a.py:1-1']),
+    ('Claim. (a.py:1-1)', []), ('Claim. [a.py:1-1] more [b.py:1-1]', ['b.py:1-1']),
+])
+def test_normalization_never_repairs_ambiguous_or_unsupported_bindings(text, refs):
+    data = {'facts': [{'text': text, 'refs': refs}],
+            'publication': {'mode': 'cited_answer', 'applicability': 'scope'}}
+    opts = dict(bound_facts=True, normalize_citations=True,
+                cited_pages={'a.py': [(1, 2, 'a')], 'b.py': [(1, 2, 'b')]})
+    raw = json.dumps(data)
+    assert terminal.split(raw, **opts)[1] == {'rejection': 'invalid_citation_format'}
+    data['publication'] = 'unsupported_or_mixed'
+    assert terminal.split(json.dumps(data), **opts)[1] is None

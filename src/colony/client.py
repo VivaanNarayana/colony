@@ -276,15 +276,20 @@ class Client:
 
     def memory_availability(self, namespace: str, repository_id: str | None = None) -> str:
         """A fresh scoped hint, never a cached answer or evidence of relevance/absence."""
+        result = self._memory_probe(namespace, repository_id)
+        return result if result in ("empty", "present") else "unknown"
+
+    def _memory_probe(self, namespace: str, repository_id: str | None) -> str:
+        """Return only a bounded status code. Only transport errors are retryable."""
         from colony.models import MemoryAvailability
 
         try:
             query = MemoryAvailability(namespace=namespace, repository_id=repository_id)
             grant = verify(self.keyfile, self.home / "issuer.pub")
             if not any(s.namespace == namespace and s.pull for s in grant.scopes):
-                return "unknown"
+                return "unauthorized"
             if self.url != grant.server.rstrip("/"):
-                return "unknown"
+                return "unauthorized"
             identity = fingerprint(self.keyfile)
             # Short bounded probe; do not send credentials across a redirect.
             response = httpx.post(self.url + "/memory/availability", json=query.model_dump(),
@@ -298,14 +303,16 @@ class Client:
                     or value["namespace"] != namespace
                     or (repository_id is not None and value["repository_id"] != repository_id)
                     or value["state"] not in ("empty", "present")):
-                return "unknown"
+                return "invalid_response"
             MemoryAvailability(namespace=value["namespace"], repository_id=value["repository_id"])
             verify(self.keyfile, self.home / "issuer.pub")
             if identity != fingerprint(self.keyfile):
-                return "unknown"
+                return "unauthorized"
             return value["state"]
+        except (httpx.TimeoutException, httpx.NetworkError):
+            return "transient"
         except (OSError, ValueError, TypeError, httpx.HTTPError):
-            return "unknown"
+            return "unavailable"
 
     def _git_supported(self, context: GitContext, *, capabilities=None):
         try:

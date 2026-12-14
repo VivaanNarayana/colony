@@ -1,5 +1,45 @@
 # Task-scoped MCP integration
 
+### Predictable single-file reads
+
+A trusted host that owns the first worker message can opt in immediately before
+dispatch. Use a fresh TaskMCP instance with local source access, an explicit
+`read_path_allowed` policy, a one-unit `read_admission` callback and a
+`read_remaining` callback backed by the same research allowance.
+
+```python
+pending = []
+
+def accept_source(suffix):
+    pending.append(suffix)
+    return True
+
+receipt = await task.prepare_initial_source_read(accept_source)
+if receipt and receipt["outcome"] == "delivered":
+    first_user_message += pending[0]
+```
+
+Attach that same instance over stdio. Keep source text at user or tool
+authority. The synchronous callback should stage the supplied string exactly
+once and return True only on acceptance. Discard staged bytes on any other
+outcome. Do not retry uncertain delivery. Call this method before other
+preparation methods. A None result means no source attempt was made, so the
+normal lookup or caller preparation can proceed.
+
+An explicit host `direct_path` consumes one read. A simple default-value
+question also needs an eligible, charged startup inventory and exactly one
+configuration candidate. Both use ordinary evidence admission and require
+publication to be disabled. Skip this API when the user requires an explicit
+tool action. The adapter also skips ambiguous requests, saved-finding requests,
+Git-backed tasks and adaptive context budgets.
+
+The default and maximum serialized size is 2048 UTF-8 bytes. The page must be
+complete, current and free of redactions. The five-second preparation deadline
+is checked before handoff. Local file checks and the callback are synchronous.
+A receipt includes the path, outcome and research budget. Withheld pages earn
+no evidence and attempted reads retain their charge. Later explicit reads
+still inspect the live source. Standard MCP-only clients require no changes.
+
 ### First-request lookup for read-only task hosts
 
 For a cold writer whose result should be available to a later reader, call

@@ -84,6 +84,11 @@ def template(args):
     compact = getattr(args, 'compact_initial_lookup', None)
     if compact is True or (compact is None and getattr(args, 'initial_lookup', False) and getattr(args, 'cited_answer_save', False)):
         target['compact_initial_lookup'] = True
+    if getattr(args, 'initial_source_read', False):
+        target['initial_source_read'] = True
+    if getattr(args, 'prepared_read_guidance', None) is True or (
+            getattr(args, 'prepared_read_guidance', None) is None and target.get('initial_source_read')):
+        target['prepared_read_guidance'] = True
     reader_trace = getattr(args, 'initial_reader_trace', None)
     if reader_trace is True or (reader_trace is None and target.get('compact_initial_lookup')
                                 and target.get('startup_file_list') and target.get('trace_answer_guidance')
@@ -242,6 +247,10 @@ def parser():
     command.add_argument('--main-legacy-terminal-prompt', action='store_true',
                          help='Retain the /24 writer prompt in the comparison arm')
     command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--initial-source-read', action='store_true',
+                         help='Prepare a single predictable source read on the candidate')
+    command.add_argument('--prepared-read-guidance', action=argparse.BooleanOptionalAction,
+                         help='Cite complete candidate reads directly and constrain tools to the live balance')
     command.add_argument('--initial-reader-trace', action=argparse.BooleanOptionalAction,
                          help='Prepare bounded caller traces for independent read-only count questions')
     command.add_argument('--compact-initial-lookup', action=argparse.BooleanOptionalAction, help='Deliver verified complete follow-up evidence once')

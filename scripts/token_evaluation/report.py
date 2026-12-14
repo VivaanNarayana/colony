@@ -12,7 +12,7 @@ import secrets
 from collections import Counter
 from pathlib import Path
 
-from . import initial_trace, reader_trace, startup
+from . import initial_trace, reader_trace, source_read, startup
 from .adapters import allowed_tool, research_call, research_units
 from .evidence import _objects, _research, covers, evaluate_mechanisms, verify_current_reads
 from .output import instruction
@@ -107,6 +107,13 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     counts['covered_reader_requests'] = 0
     covered = (set(reader_trace.budget_for(host_trace)['completed_paths'])
                if initial_trace.reader_record(host_trace) else set())
+    source = initial_trace.source_record(host_trace)
+    if source:
+        counts['host_source_read_units'] = host_trace['research_budget']['admitted']
+        counts['host_source_delivered'] = int(host_trace['outcome'] == 'delivered')
+        counts['host_source_input_bytes'] = len(host_trace['suffix'].encode())
+        if counts['host_source_delivered']:
+            covered.add(host_trace['path'])
     supplied_pages = {}
     if lookup and host_trace['outcome'] == 'delivered':
         visible = json.loads(host_trace['suffix'][len(initial_trace.LOOKUP_FRAME):])
@@ -144,7 +151,9 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
             counts['physical_mcp_calls'] += 1
             # Count attempts even when a denial or error produces no page.
             if covered and colony and tool == 'read' and (request := arguments(item)):
-                counts['covered_reader_requests'] += sum(r.path in covered for r in request.batch or [request])
+                counts['covered_reader_requests'] += sum(
+                    r.path in covered or (source and r.path is None and not (startup_observation or {}).get('charged_units'))
+                    for r in request.batch or [request])
             if covered and colony and tool == 'trace_read':
                 args = item.get('arguments')
                 roots = args.get('paths') if isinstance(args, dict) else None
@@ -161,7 +170,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         increment = max(0, units - charged.get(identity, 0))
         charged[identity] = max(units, charged.get(identity, 0))
         counts['research_calls'] += increment
-        if number < len(host_events) and not lookup:
+        if number < len(host_events) and not lookup and not source:
             counts["host_initial_trace_units"] = increment
         if colony and tool in {'read', 'trace_read'}:
             counts['task_read_attempts'] += increment
@@ -354,6 +363,7 @@ def _load(run_dir):
             trace = invocation.get('initial_caller_trace')
             initial = cited_answer.batch(target, trace)
             answer = bind(answer, terminal_record['receipt'], indexed=target.get('indexed_terminal_save', False),
+                          normalize_citations=target.get('prepared_read_guidance', False),
                           bound_facts=initial is not None, cited_pages=cited_answer.delivered_pages(
                               initial, trace, path,
                               root / 'workspaces' / key[0] / key[1] / task['snapshot'], current['files'], task))
@@ -366,7 +376,16 @@ def _load(run_dir):
         reader_budget = reader_trace.budget_for(host_trace) if initial_trace.reader_record(host_trace) else None
         startup_observation = startup.inspect(root, identity, result.get('startup_trace_sha256'),
             current['files'] if current else {}, maximum, configured=configured,
-            completed=state == 'completed', reader_budget=reader_budget)
+            completed=state == 'completed', reader_budget=reader_budget,
+            writer_budget=initial_trace.writer_budget(host_trace, arm_protocol(manifest, key[0]),
+                                                      invocation.get('terminal_writer')),
+            source_record=host_trace if initial_trace.source_record(host_trace) else None,
+            direct=bool(task.get('host_intent', {}).get('direct_path')))
+        if 'writer_probe' in startup_observation:
+            _require(arm_protocol(manifest, key[0])['target'].get('prepared_read_guidance')
+                     and key[0] != 'no_colony' and task['phase'] == 'learn'
+                     and (startup_observation['writer_probe']['route'] == 'terminal')
+                     == bool(invocation.get('terminal_writer')), "Unexpected writer probe route")
         if configured:
             startup_files.update(p.name for p in startup.paths(root, identity).values() if p.is_file())
         if startup_observation['charged_units']:
@@ -381,11 +400,16 @@ def _load(run_dir):
                  and (host_trace is None or result[journal_key] == digest(host_trace)), "Host trace journal changed")
         selected = arm_protocol(manifest, key[0])
         if (invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
-                or initial_trace.reader_record(host_trace) or initial_trace.lookup_record(host_trace)):
+                or initial_trace.reader_record(host_trace) or initial_trace.lookup_record(host_trace)
+                or initial_trace.source_record(host_trace)):
             from .receipt import _prompt
             _prompt(root, invocation, selected, task, key[0])
         host_events = initial_trace.events(host_trace)
-        if host_trace is not None and not initial_trace.lookup_record(host_trace):
+        if initial_trace.source_record(host_trace):
+            _require(configured and current, "Initial source requires startup accounting")
+            source_read.verify(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
+                               current['files'], task, maximum)
+        elif host_trace is not None and not initial_trace.lookup_record(host_trace):
             _require(configured and initial_trace.enabled(selected, task, key[0])
                      and current and startup_observation['transport_forwarded'] == 1,
                      "Host caller trace outside admitted task scope")
@@ -648,7 +672,8 @@ def report(run_dir, quality_path, output_path):
     for row in rows:
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
-        if (row["task"] == "useful_hit" and row.get("initial_lookup")
+        if (row["task"] == "useful_hit" and (row.get("initial_lookup")
+                                             or row.get("initial_reader_trace", {}).get("fallback"))
                 and arm_protocol(manifest, row["arm"])["target"].get("cited_answer_save")):
             row["first_prompt_handoff"] = first_prompt_handoff(
                 row, writers.get((row["arm"], row["workload"])), task.get("oracle", {}).get("citations"))
