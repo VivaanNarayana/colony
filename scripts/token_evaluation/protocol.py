@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/42"
+CONTRACT = "colony.token-evaluation/43"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -172,6 +172,38 @@ def validate_evidence_policy(oracle, files):
     return policy
 
 
+def _validate_comparison(manifest):
+    candidate = manifest["target"]
+    baseline = manifest.get("main_target")
+    matched = manifest.get("match_current_main", False)
+    if "match_current_main" in manifest:
+        require(matched is True and isinstance(baseline, dict),
+                "Current main requires a three-arm comparison")
+        require(candidate.get("verified_evidence_guidance") is True
+                and candidate.get("terminal_writer") == "inline"
+                and all(candidate.get(key) is True for key in (
+                    "cited_answer_save", "initial_reader_trace", "compact_initial_lookup", "trace_answer_guidance")),
+                "Current main requires verified reader traces and inline cited answers")
+    if "single_final_response" in candidate:
+        require(matched and candidate["single_final_response"] is True,
+                "Single final response requires matched current main")
+    if baseline is None:
+        return
+    require(isinstance(baseline, dict) and "single_final_response" not in baseline,
+            "Single final response is candidate-only")
+    preparation = {"initial_inventory_read", "verified_evidence_guidance"}
+    require(matched or not preparation.intersection(baseline),
+            "Inventory on main requires matched current main")
+    if matched or "initial_inventory_read" in candidate:
+        excluded = {"revision", "python", "runtime_hashes"}
+        excluded.update({"single_final_response"} if matched else preparation)
+
+        def options(target):
+            return {k: v for k, v in target.items() if k not in excluded}
+
+        require(options(candidate) == options(baseline), "Inventory comparison requires matching main settings")
+
+
 def _validate_manifest(manifest):
     verify_active_collector(manifest)
     offset = manifest.get("arm_order_offset", 0)
@@ -179,6 +211,7 @@ def _validate_manifest(manifest):
     require(manifest.get("track") in {"natural", "controlled"}, "Unknown evaluation track")
     for key in ("target", "client", "limits", "research", "output"):
         require(isinstance(manifest.get(key), dict), "Missing " + key)
+    _validate_comparison(manifest)
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
@@ -206,25 +239,13 @@ def _validate_manifest(manifest):
                     and (target.get("initial_source_read") or target.get("initial_reader_trace")),
                     "Prepared guidance requires source or reader preparation")
         if "verified_evidence_guidance" in target:
-            require(target is manifest["target"] and target is not manifest.get("main_target")
-                    and target["verified_evidence_guidance"] is True
+            require(target["verified_evidence_guidance"] is True
                     and target.get("initial_inventory_read") is True,
-                    "Verified evidence guidance requires candidate inventory preparation")
+                    "Verified evidence guidance requires inventory preparation")
         if "initial_inventory_read" in target:
-            require(target is manifest["target"] and target is not manifest.get("main_target")
-                    and target["initial_inventory_read"] is True
+            require(target["initial_inventory_read"] is True
                     and target.get("initial_source_read") and target.get("prepared_read_guidance")
                     and target.get("initial_lookup"), "Inventory preparation requires guided task sources and lookup")
-            if "main_target" in manifest:
-                excluded = {"revision", "python", "runtime_hashes", "initial_inventory_read",
-                            "verified_evidence_guidance"}
-
-                def options(t, excluded=excluded):
-                    return {k: v for k, v in t.items() if k not in excluded}
-
-                require(isinstance(manifest["main_target"], dict)
-                        and options(target) == options(manifest["main_target"]),
-                        "Inventory comparison requires matching main settings")
         if "initial_source_read" in target:
             require(target["initial_source_read"] is True and target.get("startup_file_list") is True
                     and not target.get("mcp_args"), "Source preparation requires unbudgeted task startup")

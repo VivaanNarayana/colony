@@ -752,7 +752,26 @@ def test_no_call_cache_delta_is_private_and_separate_from_gross(run):
     assert pair['delta'] == dict(input_tokens=0, output_tokens=0, cached_input_tokens=-40,
                                  gross_tokens=0, uncached_input_plus_output=40)
     for row in json.loads((root / 'masked/answers.json').read_text()):
-        assert not {'matched_task_usage', 'agent_messages', 'read_overlap', 'prompt_sha256'}.intersection(row)
+        assert not {'matched_task_usage', 'agent_messages', 'read_overlap', 'prompt_sha256',
+                    'single_final_response', 'match_current_main'}.intersection(row)
+
+
+def test_high_input_still_charged_once_without_progress_or_tool_calls(run):
+    root, _, _ = run
+
+    def one_answer(events):
+        del events[1]
+        events[-1]['usage'].update(input_tokens=20158, cached_input_tokens=9600, output_tokens=111)
+
+    rewrite_events(root, 'b', one_answer)
+    result = report(root, root / 'quality.json', root / 'report.json')
+    pair, = result['matched_task_usage']
+    assert pair['no_model_calls'] and pair['candidate']['messages'] == 1
+    assert pair['baseline']['messages'] == 2
+    assert pair['candidate']['usage']['gross_tokens'] == 20269
+    assert pair['candidate']['usage']['uncached_input_plus_output'] == 10669
+    assert pair['delta']['gross_tokens'] == 20269 - 120
+    assert result['arms']['colony']['total_usage'] == pair['candidate']['usage']
 
 
 def test_mixed_read_overlap_is_byte_bound_and_keeps_refresh_intent(tmp_path):

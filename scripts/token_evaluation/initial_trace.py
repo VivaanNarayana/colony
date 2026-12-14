@@ -24,6 +24,11 @@ def source_enabled(protocol, arm):
     return arm != 'no_colony' and protocol['target'].get('initial_source_read') is True
 
 
+def inventory_enabled(protocol, arm):
+    matched_main = arm == 'main' and protocol.get('match_current_main') is True
+    return (arm == 'colony' or matched_main) and protocol['target'].get('initial_inventory_read') is True
+
+
 def enabled(protocol, task, arm):
     return source_enabled(protocol, arm) or trace_enabled(protocol, task, arm)
 
@@ -113,7 +118,7 @@ def _verify_guidance(record, enabled, *, direct=False):
 
 def verify_reader_route(record, protocol, task, arm, identity):
     if inventory_record(record):
-        if (arm != 'colony' or not protocol['target'].get('initial_inventory_read')
+        if (not inventory_enabled(protocol, arm)
                 or not lookup_enabled(protocol, task, arm) or not source_enabled(protocol, arm)
                 or not protocol['target'].get('prepared_read_guidance')):
             raise ValueError('Unexpected initial inventory read')

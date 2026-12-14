@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/42` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/43` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -282,6 +282,46 @@ reader guidance fixed. Repeat with template option `--arm-order-offset` set to
 0, 1 and 2 for three-arm collections (0 and 1 for paired collections).
 Replay uses the frozen offset when checking the actual invocation order.
 
+
+### Single final response on verified traces
+
+Contract 43 adds two opt-in template options. Keep the original collector
+for contract 42 receipts. To compare against a main revision that already
+supports inventory and verified guidance, use the following template options
+alongside the pinned runtimes, host discovery, client and output path.
+
+```text
+--adapter task --main-adapter task --track natural --format json
+--answer-policy last_agent_message --research-calls 6
+--startup-file-list --initial-caller-trace --initial-lookup
+--terminal-writer inline --trace-answer-guidance --cited-answer-save
+--initial-reader-trace --compact-initial-lookup --initial-source-read
+--prepared-read-guidance --initial-inventory-read --verified-evidence-guidance
+--match-current-main --single-final-response
+```
+
+`--match-current-main` mirrors all listed preparation options, including
+inventory and verified guidance, onto main. Both runtimes must pass the
+same helper and transport checks. No-Colony receives no preparation.
+Omit `--single-final-response` for a parity check. The older
+`--match-main-preparation` mode still excludes inventory from main.
+
+`--single-final-response` requires this matched three-arm configuration.
+It replaces the candidate's built-in task header only for a complete
+independent version 3 reader trace or an inline writer with a reserved,
+copyable cited batch. If evidence suffices, the model is asked to give
+only the final JSON. The writer's JSON includes the explicit save or skip.
+An explicit refresh or progress request keeps the original prompt.
+Lookups, empty-memory fallbacks, direct and default reads, inventories,
+and incomplete traces retain their existing guidance.
+
+The host keeps the configured guidance and hashes the effective header.
+Replay derives the expected wording from the selected route and checks
+the retained prompt, evidence frame and budget. Tools remain available
+for real gaps and subsequent changes. Unsupported claims, publication
+rules and scoring are unchanged. Compare gross and uncached totals across
+all attempts including any progress messages and later reads. A lower
+message count alone does not establish token savings.
 
 ### Verified evidence guidance
 

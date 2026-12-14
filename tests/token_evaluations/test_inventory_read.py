@@ -21,8 +21,9 @@ from scripts.token_evaluation import (
 from scripts.token_evaluation.research import Research
 
 
-@pytest.mark.parametrize('enabled', [True, False, 'verified'])
+@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single'])
 def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
+    current = enabled in ('parity', 'single')
     catalog = Path(__file__).parent / 'fixtures/task-adapter-catalog.json'
     client = tmp_path / 'client.exe'
     client.write_bytes(b'local-only')
@@ -34,12 +35,14 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         '--main-target-repo', 'repo', '--main-revision', 'main', '--track', 'natural', '--format', 'json',
         '--startup-file-list', '--initial-caller-trace', '--initial-lookup', '--initial-source-read',
         '--trace-answer-guidance', '--cited-answer-save', '--terminal-writer', 'inline',
-        *(['--verified-evidence-guidance'] if enabled == 'verified' else []),
+        *(['--verified-evidence-guidance'] if current or enabled == 'verified' else []),
+        *(['--match-current-main'] if current else []),
+        *(['--single-final-response'] if enabled == 'single' else []),
         '--initial-inventory-read' if enabled else '--match-main-preparation', '--output', str(output)])
 
     def target(python, repo, revision, *flags):
         modules = [task_source, task_mcp, recall]
-        if revision == 'candidate':
+        if revision == 'candidate' or current:
             modules.append(task_inventory)
         return {'python': str(tmp_path / python), 'revision': ('a' if revision == 'candidate' else 'b') * 40,
                 'runtime_hashes': {'colony/' + Path(m.__file__).name: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
@@ -52,13 +55,47 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     frozen = json.loads(output.read_text())
     assert frozen['limits']['max_attempts'] == 42
     baseline = protocol.arm_protocol(frozen, 'main')
-    assert 'initial_inventory_read' not in baseline['target']
+    assert initial_trace.inventory_enabled(baseline, 'main') is current
+    assert not initial_trace.inventory_enabled(frozen, 'no_colony')
     assert all(baseline['target'][flag] for flag in ('initial_source_read', 'initial_reader_trace', 'initial_lookup',
                'initial_caller_trace', 'trace_answer_guidance', 'compact_initial_lookup', 'prepared_read_guidance',
                'terminal_writer', 'cited_answer_save', 'startup_file_list'))
-    assert 'verified_evidence_guidance' not in baseline['target']
-    assert frozen['target'].get('verified_evidence_guidance', False) is (enabled == 'verified')
+    assert baseline['target'].get('verified_evidence_guidance', False) is current
+    assert frozen['target'].get('verified_evidence_guidance', False) is (current or enabled == 'verified')
+    assert frozen['target'].get('single_final_response', False) is (enabled == 'single')
+    assert 'single_final_response' not in baseline['target']
+    if current:
+        assert frozen['match_current_main'] is True
+        equal = copy.deepcopy(frozen)
+        equal['target'].pop('single_final_response', None)
+        equal['main_target'] = copy.deepcopy(equal['target'])
+        protocol.validate_manifest(equal)
+        for key in ('verified_evidence_guidance', 'initial_inventory_read', 'initial_reader_trace'):
+            changed = copy.deepcopy(frozen)
+            del changed['main_target'][key]
+            with pytest.raises(ValueError):
+                protocol.validate_manifest(changed)
+        for target, option in [('main_target', {'single_final_response': True}),
+                               ('target', {'single_final_response': False}),
+                               ('target', {'terminal_writer': 'tool'}),
+                               ('target', {'legacy_terminal_prompt': True}),
+                               ('output', {'answer_policy': 'all_agent_messages'})]:
+            changed = copy.deepcopy(frozen)
+            changed[target].update(option)
+            with pytest.raises(ValueError):
+                protocol.validate_manifest(changed)
+        changed = copy.deepcopy(frozen)
+        del changed['main_target']['runtime_hashes']['colony/task_inventory.py']
+        with pytest.raises(ValueError, match='pinned main'):
+            protocol.validate_manifest(changed)
+        for key in ('match_current_main', 'main_target'):
+            changed = copy.deepcopy(frozen)
+            del changed[key]
+            with pytest.raises(ValueError):
+                protocol.validate_manifest(changed)
     if enabled == 'verified':
+        with pytest.raises(ValueError, match='matched current main'):
+            protocol.validate_manifest(dict(frozen, target=dict(frozen['target'], single_final_response=True)))
         for bad in ('main', 'disabled', 'missing'):
             changed = copy.deepcopy(frozen)
             if bad == 'main':
@@ -117,6 +154,18 @@ def bundle(tmp_path):
                   suffix=task_inventory.frame(pages, 1))
     inventory_read.verify(record, tmp_path, files, task, 4)
     return record, files, task
+
+
+def test_current_main_and_candidate_replay_same_inventory(bundle):
+    record, _, task = bundle
+    target = dict(initial_inventory_read=True, initial_lookup=True, initial_source_read=True,
+                  prepared_read_guidance=True, verified_evidence_guidance=True)
+    spec = dict(target=dict(target, single_final_response=True), main_target=target, match_current_main=True)
+    for arm in ('colony', 'main'):
+        selected = protocol.arm_protocol(spec, arm)
+        initial_trace.verify_reader_route(record, selected, task, arm, 'test')
+    with pytest.raises(ValueError, match='Unexpected initial inventory'):
+        initial_trace.verify_reader_route(record, spec, task, 'no_colony', 'test')
 
 
 @pytest.mark.parametrize('case', ['order', 'omitted', 'text', 'scope', 'balance', 'reference', 'duplicate',

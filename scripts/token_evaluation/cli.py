@@ -107,7 +107,12 @@ def template(args):
         target["initial_inventory_read"] = True
     if getattr(args, "verified_evidence_guidance", False):
         target["verified_evidence_guidance"] = True
+    match_current = getattr(args, "match_current_main", False)
     match_main = getattr(args, "match_main_preparation", False)
+    if getattr(args, "single_final_response", False):
+        target["single_final_response"] = True
+    if match_current and (args.paired or match_main):
+        raise ValueError("Current main requires a dedicated three-arm comparison")
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
         if match_main or getattr(args, 'main_indexed_terminal_save', False) or getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
@@ -134,10 +139,13 @@ def template(args):
             main_target['startup_file_list'] = True
         if getattr(args, 'initial_caller_trace', False):
             main_target['initial_caller_trace'] = True
-        if inventory or match_main:
-            for key in ("initial_caller_trace", "initial_source_read", "prepared_read_guidance", "initial_reader_trace",
-                        "compact_initial_lookup", "cited_answer_save", "trace_answer_guidance",
-                        "initial_lookup", "startup_file_list", "terminal_writer"):
+        if inventory or match_main or match_current:
+            shared = ("initial_caller_trace", "initial_source_read", "prepared_read_guidance", "initial_reader_trace",
+                      "compact_initial_lookup", "cited_answer_save", "trace_answer_guidance",
+                      "initial_lookup", "startup_file_list", "terminal_writer")
+            if match_current:
+                shared += ("initial_inventory_read", "verified_evidence_guidance")
+            for key in shared:
                 if key in target:
                     main_target.setdefault(key, target[key])
     executable = str(Path(args.client).resolve(strict=True))
@@ -172,6 +180,8 @@ def template(args):
     }
     if main_target is not None:
         value["main_target"] = main_target
+    if match_current:
+        value["match_current_main"] = True
     if args.host_discovery:
         value['host_discovery'] = _read(args.host_discovery)
         from .host_discovery import validate_host_discovery
@@ -260,9 +270,13 @@ def parser():
                          help='Retain the /24 writer prompt in the comparison arm')
     command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
     command.add_argument('--verified-evidence-guidance', action='store_true',
-                         help='Use verified citation and schedule guidance on the candidate only')
+                         help='Use verified citation and schedule guidance (also on matched current main)')
     command.add_argument('--initial-inventory-read', action='store_true',
-                         help='Prepare complete small repository snapshots on the candidate and match main preparation')
+                         help='Prepare small repository snapshots (also on matched current main)')
+    command.add_argument('--match-current-main', action='store_true',
+                         help='Match both task arms including inventory and verified evidence guidance')
+    command.add_argument('--single-final-response', action='store_true',
+                         help='Request final JSON only for eligible candidate traces with --match-current-main')
     command.add_argument('--match-main-preparation', action='store_true',
                          help='Mirror candidate preparation settings on main except inventory delivery')
     command.add_argument('--initial-source-read', action='store_true',

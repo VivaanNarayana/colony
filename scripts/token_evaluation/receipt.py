@@ -44,8 +44,9 @@ def _settings(args):
 
 
 def _prompt(root, invocation, protocol, task, arm):
-    from . import initial_trace
+    from . import initial_trace, runtime
     from .native import _prompt as build_prompt
+    from .native import effective_guidance
 
     path = root / "prompts" / (invocation["id"] + ".txt")
     try:
@@ -84,7 +85,16 @@ def _prompt(root, invocation, protocol, task, arm):
     options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, active))
-    if arm == "no_colony" or guidance_hash == empty_hash:
+    if protocol.get("match_current_main") and arm != "no_colony":
+        # Reconstruct from the configured policy, never from text selected by the worker.
+        config = invocation.get("configuration")
+        _require(isinstance(config, dict) and config.get("guidance") == runtime.TASK_GUIDANCE,
+                 "configured task guidance changed")
+        guidance = effective_guidance(protocol, task, runtime.TASK_GUIDANCE, record,
+                                      terminal_writer=active, cited_pages=pages)
+        _require(hashlib.sha256(guidance.encode()).hexdigest() == guidance_hash,
+                 "effective task guidance changed")
+    elif arm == "no_colony" or guidance_hash == empty_hash:
         _require(guidance_hash == empty_hash, "unexpected or missing captured guidance")
         guidance = ""
     else:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -382,6 +383,34 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
     return (("Configured project guidance:\n" + guidance + "\n\n") if guidance else "") + base
 
 
+FINAL_READER = 'Follow task server policy. If sufficient, give final JSON only. No progress updates.'
+FINAL_WRITER = ('Follow task server policy. If sufficient, give final JSON only. '
+                'Save or skip in JSON. No publish tool or progress updates.')
+
+
+def effective_guidance(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
+    """Select the task header after trace verification and any terminal reservation."""
+    target = protocol['target']
+    if not target.get('single_final_response') or guidance != runtime.TASK_GUIDANCE:
+        return guidance
+    from colony.task_mcp import _question_prose
+
+    # A stated config change is already captured. Honor requests for a new read or interim updates.
+    if re.search(r'\b(?:re-?(?:read|check|open)|refresh|(?:read|check)\b.{0,160}\bagain|progress|updates?|interim)\b',
+                 _question_prose(task['question']), re.I):
+        return guidance
+    if (task['phase'] == 'reuse' and initial_trace.reader_record(record)
+            and record.get('version') == 3 and 'fallback' not in record
+            and reader_trace.budget_for(record)['completed_paths']):
+        return FINAL_READER
+    if (task['phase'] == 'learn' and terminal_writer and cited_answer.copyable(cited_pages)
+            and cited_pages == cited_answer.batch(target, record)):
+        budget = initial_trace.writer_budget(record, protocol, terminal_writer)
+        if budget and budget['succeeded'] == budget['admitted'] == len(cited_pages) and not budget['denied']:
+            return FINAL_WRITER
+    return guidance
+
+
 def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
                    verified_reader=initial_trace.verified_reader(record),
@@ -469,7 +498,7 @@ def execute_live(run_dir, authorization, auth_home):
                         _check_snapshot(repo, active_snapshots[(arm, workload["id"])])
                         selected = arm_protocol(protocol, arm)
                         sizes = None
-                        if arm == 'colony' and selected['target'].get('initial_inventory_read'):
+                        if initial_trace.inventory_enabled(selected, arm):
                             from .inventory_read import eligible
                             if eligible(task, snapshot['files'], selected['research']['max_calls']):
                                 sizes = {}
@@ -523,6 +552,8 @@ def execute_live(run_dir, authorization, auth_home):
                                 if cited_pages:
                                     writer.bound_facts = True
                                     writer.reserve_cited_save()
+                            guidance = effective_guidance(selected, task, guidance, record,
+                                                          terminal_writer=terminal_active, cited_pages=cited_pages)
                             prompt = _first_prompt(selected, task, guidance, record,
                                                    terminal_writer=terminal_active, cited_pages=cited_pages)
                             (root / "prompts").mkdir(exist_ok=True)

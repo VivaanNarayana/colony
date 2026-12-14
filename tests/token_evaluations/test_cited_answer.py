@@ -342,3 +342,33 @@ def test_uncopyable_path_preserves_old_projection(name):
 def test_verified_batch_rejects_ambiguous_or_withheld_lines(change):
     pages = [page('a.py'), dict(page('b.py'), **change)]
     assert cited_answer.batch(dict(cited_answer_save=True, verified_evidence_guidance=True), trace(pages)) is None
+
+
+def test_single_response_needs_active_inline_writer_and_matching_reserved_pages():
+    from scripts.token_evaluation import native, runtime
+
+    target = dict(single_final_response=True, terminal_writer='inline', cited_answer_save=True,
+                  verified_evidence_guidance=True, prepared_read_guidance=True)
+    spec = dict(target=target, research=dict(max_calls=2))
+    task = dict(phase='learn', question='What is the scheduler limit?')
+    record = trace([page('scheduler.py')])
+    record['arguments'] = dict(paths=['scheduler.py'])
+    data = json.loads(record['result']['content'][0]['text'])
+    data['read_accounting'] = dict(admitted=1, succeeded=1, denied=0)
+    budget = dict(research_budget=dict(data['read_accounting'], remaining=0))
+    record['result']['content'] = [dict(type='text', text=json.dumps(item)) for item in (data, budget)]
+    pages = cited_answer.batch(target, record)
+    base = runtime.TASK_GUIDANCE
+
+    def header(active, bounds):
+        return native.effective_guidance(spec, task, base, record, terminal_writer=active, cited_pages=bounds)
+
+    assert header(True, pages) == native.FINAL_WRITER
+    assert header(False, pages) == header(True, None) == header(True, {'other.py': [(1, 2, 'fake')]}) == base
+    target['terminal_writer'] = 'tool'
+    assert header(True, pages) == base
+    target['terminal_writer'] = 'inline'
+    budget['research_budget']['remaining'] = 1
+    record['result']['content'][1]['text'] = json.dumps(budget)
+    with pytest.raises(ValueError, match='balance'):
+        header(True, pages)

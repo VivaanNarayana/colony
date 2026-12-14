@@ -32,6 +32,38 @@ def assert_prompt_budget(monkeypatch, current, previous, *, savings=0):
         assert count(current) <= count(previous) - savings
 
 
+def assert_matched_guidance(root, spec, task, record, identity, expected, **options):
+    """Compare real prepared inputs and replay both arms under the new contract."""
+    from scripts.token_evaluation import initial_trace, receipt, runtime
+
+    base = runtime.TASK_GUIDANCE
+    control = dict(spec, match_current_main=True)
+    candidate = dict(control, target=dict(spec['target'], single_final_response=True))
+    original = native._first_prompt(control, task, base, record, **options)
+    path = root / 'matched/prompts' / (identity + '.txt')
+    path.parent.mkdir(exist_ok=True, parents=True)
+    for arm, selected, want in [('main', control, base), ('colony', candidate, expected or base)]:
+        actual = native.effective_guidance(selected, task, base, record, **options)
+        assert actual == want
+        prompt = native._first_prompt(selected, task, actual, record, **options)
+        assert prompt == original.replace(base.encode(), want.encode(), 1)
+        invocation = dict(id=identity, configuration=dict(guidance=base),
+                          guidance_sha256=hashlib.sha256(actual.encode()).hexdigest(),
+                          prompt_sha256=hashlib.sha256(prompt).hexdigest())
+        if options.get('terminal_writer'):
+            invocation['terminal_writer'] = True
+        invocation[initial_trace.record_key(record)] = record
+        path.write_bytes(prompt)
+        assert receipt._prompt(root / 'matched', invocation, selected, task, arm) == len(prompt)
+        if actual != base:
+            # Even a recomputed pair of hashes cannot substitute the control wording.
+            path.write_bytes(original)
+            altered = dict(invocation, prompt_sha256=hashlib.sha256(original).hexdigest(),
+                           guidance_sha256=hashlib.sha256(base.encode()).hexdigest())
+            with pytest.raises(ValueError, match='effective task guidance'):
+                receipt._prompt(root / 'matched', altered, selected, task, arm)
+
+
 def call(server, name, **args):
     return json.loads(asyncio.run(server.call_tool(name, args))[0].text)
 
@@ -2723,6 +2755,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
             original = native._first_prompt(spec, task, '', trace, **options)
             spec['target']['verified_evidence_guidance'] = True
             first = native._first_prompt(spec, task, '', trace, **options)
+            assert_matched_guidance(tmp_path, spec, task, trace, 'writer', native.FINAL_WRITER, **options)
             assert_prompt_budget(monkeypatch, first.decode(), original.decode(), savings=10)
             body, data = first.decode().split(initial_trace.TRACE_FRAME)
             assert cited_answer.COPY_INSTRUCTION in body and '2 of 6' in body
@@ -2827,6 +2860,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         if revision == 'verified':
             spec['target'].update(initial_inventory_read=True, verified_evidence_guidance=True)
             updated = native._first_prompt(spec, task, guidance, record)
+            assert_matched_guidance(tmp_path, spec, task, record, 'reader', None)
             if workload == 'worker':
                 assert updated.count(native.VERIFIED_SCHEDULE_LEAD.encode()) == 1
                 assert updated.count(b'No confirmation reads.') == updated.count(b'numeric wait count') == 1
@@ -2970,6 +3004,15 @@ def test_reserved_compact_save_after_later_read(bench_team, tmp_path, bound_fact
         initial = cited_answer.batch({'cited_answer_save': True}, trace)
         assert 'transport.py' not in initial
         writer.reserve_cited_save()
+        if guided:
+            spec = manifest(tmp_path)
+            spec['track'] = 'natural'
+            spec['research']['max_calls'] = 6
+            spec['target'].update(adapter='task', initial_caller_trace=True, terminal_writer='inline',
+                                  prepared_read_guidance=True, cited_answer_save=True, verified_evidence_guidance=True)
+            task = dict(phase='learn', question=child[child.index('--question') + 1])
+            assert_matched_guidance(tmp_path, spec, task, trace, 'writer', native.FINAL_WRITER,
+                                    terminal_writer=True, cited_pages=initial)
         result = asyncio.run(read_gap())
         page = json.loads(result['content'][0]['text'])
         assert page['content'] == 'CONNECT_ATTEMPTS = 2' and 'prior_evidence_refs' not in page
@@ -3164,6 +3207,7 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             candidate['target'].update(initial_source_read=True, initial_inventory_read=True,
                                        verified_evidence_guidance=True)
             updated = native._first_prompt(candidate, task, guidance, record)
+            assert_matched_guidance(tmp_path, candidate, task, record, 'reader', native.FINAL_READER)
             if wait_schedule:
                 assert_prompt_budget(monkeypatch, updated.decode(), prompt.decode(), savings=20)
                 lead, payload = updated.decode().split(initial_trace.TRACE_FRAME)
@@ -3358,6 +3402,7 @@ def test_initial_source_real_transport_and_replay(bench_team, tmp_path, workload
         assert initial_trace.source_record(record) and record['outcome'] == 'delivered'
         assert record['research_budget'] == dict(admitted=1, succeeded=1, denied=0, remaining=left)
         assert writer is None or writer.stream is None
+        assert_matched_guidance(tmp_path, spec, task, record, 'first', None)
         prompt = native._first_prompt(spec, task, '', record)
         assert prompt.count(source_read.FRAME.encode()) == 1
         body, suffix = prompt.decode().split(source_read.FRAME)
@@ -3588,6 +3633,7 @@ def test_inventory_read_real_transport_and_replay(bench_team, tmp_path, workload
         prompt = native._first_prompt(spec, task, '', record)
         assert_prompt_budget(monkeypatch, prompt.decode(), original.decode())
         assert b'Cite matching lines in sources' in prompt and b'For absence, cite all file ranges' in prompt
+        assert_matched_guidance(tmp_path, spec, task, record, 'first', None)
         assert prompt.count(inventory_read.FRAME.encode()) == 1
         assert task['question'].encode() in prompt and b'No repository research remaining' in prompt
         assert all(r.encode() not in prompt for r in record['references'])

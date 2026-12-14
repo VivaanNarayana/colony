@@ -1,9 +1,12 @@
 """Offline controls for explicit counts and narrow schedule intent."""
+import copy
+import hashlib
 import json
+import os
 
 import pytest
 
-from scripts.token_evaluation import answer_diagnostics, native, reader_trace
+from scripts.token_evaluation import answer_diagnostics, native, reader_trace, receipt, runtime
 
 
 @pytest.mark.parametrize('fact, expected', [
@@ -90,3 +93,85 @@ def test_verified_schedule_preserves_balance_and_ignores_quoted_requests(remaini
     assert reader_trace.projection(trace, verified_question=quoted)['count_guidance'] == _WAIT_SCHEDULE_GUIDANCE
     with pytest.raises(ValueError, match='balance'):
         reader_trace.instructions(trace, remaining + 3, verified_question=question)
+
+
+@pytest.fixture
+def prepared(tmp_path):
+    from test_protocol import manifest
+
+    spec = manifest(tmp_path)
+    spec.update(track='natural', match_current_main=True, research=dict(max_calls=4))
+    spec['target'].update(adapter='task', prepared_read_guidance=True, initial_reader_trace=True,
+                          initial_lookup=True, verified_evidence_guidance=True, single_final_response=True)
+    task = dict(question='How many calls can the scheduler make?', phase='reuse')
+    data = dict(coverage='static', observed_trace_paths=['scheduler.py'], pending_paths=[], pending_truncated=False,
+                results=[dict(path='scheduler.py', start_line=1, end_line=1, content='LIMIT = 5',
+                              complete_file=True, evidence_ref='issued')])
+    budget = dict(research_budget=dict(admitted=1, succeeded=1, denied=0, remaining=2))
+    trace = dict(kind='reader_trace', version=3, task_id='r', snapshot_sha256='f' * 64,
+                 question_sha256=hashlib.sha256(task['question'].encode()).hexdigest(),
+                 arguments=dict(paths=['scheduler.py']), result=dict(content=[
+                     dict(type='text', text=json.dumps(o)) for o in [data, budget]]))
+    return spec, task, trace
+
+
+@pytest.mark.parametrize('question', [
+    'Please re-read the source.', 'Before answering, refresh scheduler.py.',
+    'Recheck the current limit.', 'Give progress updates.', 'Read again after the change.',
+    'Read scheduler.py again.', 'Please check the file again.',
+])
+def test_single_response_respects_explicit_instructions(prepared, question):
+    spec, task, trace = prepared
+    base = runtime.TASK_GUIDANCE
+    assert native.effective_guidance(spec, dict(task, question=question), base, trace) == base
+
+
+def test_single_response_requires_independent_complete_trace(prepared):
+    spec, task, trace = prepared
+    base = runtime.TASK_GUIDANCE
+    assert native.effective_guidance(spec, task, base, trace) == native.FINAL_READER
+    quoted = dict(task, question='How many calls if the key is "refresh"?')
+    assert native.effective_guidance(spec, quoted, base, trace) == native.FINAL_READER
+    assert native.effective_guidance(spec, task, 'Custom project policy', trace) == 'Custom project policy'
+    assert native.effective_guidance(spec, task, '', None) == ''
+    for record in (None, dict(trace, fallback=dict(lookup='ineligible', availability='empty', caller_verified=True)),
+                   {k: v for k, v in trace.items() if k != 'version'}):
+        assert native.effective_guidance(spec, task, base, record) == base
+    bad = copy.deepcopy(trace)
+    block = bad['result']['content'][0]
+    block['text'] = json.dumps(dict(json.loads(block['text']), pending_paths=['missing.py']))
+    with pytest.raises(ValueError, match='gaps'):
+        native.effective_guidance(spec, task, base, bad)
+
+
+def test_replay_rejects_substituted_header_even_with_new_hashes(prepared, tmp_path):
+    spec, task, trace = prepared
+    path = tmp_path / 'prompts/r.txt'
+    path.parent.mkdir()
+    for header in (native.FINAL_READER, native.FINAL_WRITER, 'Other policy', ''):
+        raw = native._first_prompt(spec, task, header, trace)
+        path.write_bytes(raw)
+        invocation = dict(id='r', initial_reader_trace=trace, configuration=dict(guidance=runtime.TASK_GUIDANCE),
+                          guidance_sha256=hashlib.sha256(header.encode()).hexdigest(),
+                          prompt_sha256=hashlib.sha256(raw).hexdigest())
+        if header == native.FINAL_READER:
+            assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(raw)
+            invocation['configuration']['guidance'] = header
+            with pytest.raises(ValueError, match='configured task guidance'):
+                receipt._prompt(tmp_path, invocation, spec, task, 'colony')
+        else:
+            with pytest.raises(ValueError, match='effective task guidance'):
+                receipt._prompt(tmp_path, invocation, spec, task, 'colony')
+
+
+def test_single_response_header_cost(monkeypatch):
+    from colony.context_budget import _counter
+    from colony.models import ContextBudget
+
+    path = os.environ.get('COLONY_TEST_CONTEXT_TOKENIZER')
+    if not path:
+        pytest.skip('Pinned tokenizer required for prompt cost checks')
+    monkeypatch.setenv('COLONY_CONTEXT_TOKENIZER', path)
+    count = _counter(ContextBudget(encoding='o200k_base'))
+    for header, limit in [(native.FINAL_READER, 5), (native.FINAL_WRITER, 14)]:
+        assert count(header) - count(runtime.TASK_GUIDANCE) <= limit

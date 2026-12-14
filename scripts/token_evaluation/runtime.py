@@ -15,6 +15,8 @@ from pathlib import Path
 
 from .adapters import task_mode
 
+TASK_GUIDANCE = 'Use the configured task-scoped tools and their server policy.'
+
 
 def environment(run_dir):
     root = Path(run_dir).resolve()
@@ -173,7 +175,7 @@ def configure(team, protocol, repo, read_only):
         # Product policy is delivered once by MCP initialize; never install ordinary
         # ask/push guidance alongside the task adapter.
         return {'mode': 'task', 'role': label, 'files': [],
-                'guidance': 'Use the configured task-scoped tools and their server policy.',
+                'guidance': TASK_GUIDANCE,
                 'native_client_loaded': False}
     args = ["-m", "colony.cli", "--home", team["homes"][label], "setup", "codex", "install", "--repo", str(repo), "--ns", "bench"]
     if read_only:
