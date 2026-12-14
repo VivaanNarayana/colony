@@ -52,6 +52,38 @@ class Research:
         self.allowed_files = None if files is None else {Path(value).as_posix() for value in files}
         self.external_charge = ContextVar("research_external_charge", default=False)
 
+    @staticmethod
+    def complete_scope(root, files):
+        """Check an isolated fixture, including entries outside the tool allowlist."""
+        expected = {}
+        for name in files:
+            parts = name.split("/")
+            if any(part in ("", ".", "..") for part in parts):
+                return False
+            tree = expected
+            for part in parts[:-1]:
+                tree = tree.setdefault(part, {})
+                if tree is None:
+                    return False
+            if parts[-1] in tree:
+                return False
+            tree[parts[-1]] = None
+
+        def matches(path, tree):
+            if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+                return False
+            if tree is None:
+                return path.is_file() and path.stat().st_nlink == 1
+            if not path.is_dir():
+                return False
+            entries = {p.name: p for p in path.iterdir()}
+            return entries.keys() == tree.keys() and all(matches(entries[k], v) for k, v in tree.items())
+
+        try:
+            return bool(expected) and matches(Path(root), expected)
+        except OSError:
+            return False
+
     def reserve(self, requested):
         admitted = min(requested, self.max_calls - self.calls)
         self.calls += admitted

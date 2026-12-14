@@ -59,7 +59,7 @@ def _save(path, value):
         stream.write((json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
-def _copy_snapshot(run, arm, workload, snapshot, destination):
+def _copy_snapshot(run, arm, workload, snapshot, destination, *, inventory_sizes=None):
     """Materialize only frozen fixture files; never delete user or control files."""
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
@@ -73,13 +73,24 @@ def _copy_snapshot(run, arm, workload, snapshot, destination):
             # This is an owned disposable active copy, not the source export.
             path.unlink()
     source = Path(run["arms"][arm]["workspace"]) / workload["id"] / snapshot["id"]
+    if inventory_sizes is not None:
+        from .research import Research
+        if not Research.complete_scope(source, snapshot["files"]):
+            inventory_sizes = None
     for relative, expected in snapshot["files"].items():
         original = source / relative
         if _sha(original) != expected:
             raise ValueError("Frozen source drift")
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(original.read_bytes())
+        raw = original.read_bytes()
+        target.write_bytes(raw)
+        if inventory_sizes is not None and 0 < len(raw) <= 2048:
+            try:
+                encoded = json.dumps(raw.decode("utf-8"), ensure_ascii=False).encode()
+            except UnicodeError:
+                continue
+            inventory_sizes[relative] = (len(raw), len(encoded))
     _check_snapshot(root, snapshot)
 
 
@@ -286,7 +297,10 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
             "allowance; all calls remain charged in token accounting. "
             "Use actual file hashes for any publication; never invent them.\n")
     scoped_writer = terminal_writer and not protocol['target'].get('legacy_terminal_prompt')
-    if initial_trace.source_record(reader):
+    if initial_trace.inventory_record(reader):
+        from .inventory_read import instructions
+        base = instructions(reader, protocol['research']['max_calls'])
+    elif initial_trace.source_record(reader):
         from colony.task_source import answer_instructions
         base = answer_instructions(reader['research_budget']['remaining'], protocol['research']['max_calls'], scalar=True)
     elif reader is not None:
@@ -431,12 +445,20 @@ def execute_live(run_dir, authorization, auth_home):
                             raise ValueError("Attempt/token stop reached")
                         repo = root / "active" / arm / workload["id"]
                         _check_snapshot(repo, active_snapshots[(arm, workload["id"])])
-                        _copy_snapshot(run, arm, workload, snapshot, repo)
+                        selected = arm_protocol(protocol, arm)
+                        sizes = None
+                        if arm == 'colony' and selected['target'].get('initial_inventory_read'):
+                            from .inventory_read import eligible
+                            if eligible(task, snapshot['files'], selected['research']['max_calls']):
+                                sizes = {}
+                        if sizes is None:
+                            _copy_snapshot(run, arm, workload, snapshot, repo)
+                        else:
+                            _copy_snapshot(run, arm, workload, snapshot, repo, inventory_sizes=sizes)
                         active_snapshots[(arm, workload["id"])] = snapshot
                         transitions.append({"arm": arm, "workload": workload["id"], "task": task["id"],
                                             "snapshot": snapshot["id"], "files_sha256": digest(snapshot["files"])})
                         team = teams.get((arm, workload["id"]))
-                        selected = arm_protocol(protocol, arm)
                         config = runtime.configure(team, selected, repo, task["phase"] != "learn") if arm != "no_colony" else None
                         guidance = ""
                         if config:
@@ -462,7 +484,7 @@ def execute_live(run_dir, authorization, auth_home):
                                             and task['phase'] == 'reuse' else None)
                             prepared = initial_trace.session(child, env, initial_trace.endpoint(root, ident),
                                                             min(30, _wall_remaining(deadline)),
-                                                            reader_files=reader_files,
+                                                            reader_files=reader_files, inventory_sizes=sizes,
                                                             prepared_read_guidance=selected['target'].get(
                                                                 'prepared_read_guidance', False),
                                                             source_task=((ident, task, snapshot['files'])
@@ -550,6 +572,7 @@ def execute_live(run_dir, authorization, auth_home):
                         if startup.enabled(protocol, arm):
                             observation = startup.inspect(root, ident, row['startup_trace_sha256'], snapshot['files'],
                                 selected['research']['max_calls'], configured=True, completed=state == 'completed',
+                                inventory_record=record if initial_trace.inventory_record(record) else None,
                                 writer_budget=initial_trace.writer_budget(record, selected, terminal_active),
                                 reader_budget=reader_trace.budget_for(record) if initial_trace.reader_record(record) else None)
                             if observation['charged_units']:

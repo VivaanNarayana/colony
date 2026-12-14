@@ -164,6 +164,11 @@ def validate_native_receipts(root, run, manifest, rows):
                                          terminal_writer=invocation.get("terminal_writer", False), cited_pages=pages)
             _require(args == expected_args, "arguments differ from the frozen configuration")
             row["first_prompt_bytes"] = _prompt(root, invocation, selected, task, row["arm"])
+            if 'initial_inventory_read' in invocation:
+                from .inventory_read import verify
+                source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
+                verify(invocation['initial_inventory_read'], source_root, snapshot['files'], task,
+                       selected['research']['max_calls'])
             if 'initial_source_read' in invocation:
                 from .source_read import verify
                 source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']

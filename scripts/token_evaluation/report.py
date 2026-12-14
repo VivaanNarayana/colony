@@ -107,6 +107,16 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     counts['covered_reader_requests'] = 0
     covered = (set(reader_trace.budget_for(host_trace)['completed_paths'])
                if initial_trace.reader_record(host_trace) else set())
+    inventory = initial_trace.inventory_record(host_trace)
+    if inventory:
+        accepted = host_trace['outcome'] == 'delivered'
+        counts['host_inventory_outcome'] = host_trace['outcome']
+        counts['host_inventory_listing_units'] = host_trace['listing']['admitted']
+        counts['host_inventory_read_units'] = (host_trace['batch'] or {}).get('admitted', 0)
+        counts['host_inventory_delivered'] = int(accepted)
+        counts['host_inventory_input_bytes'] = len(host_trace['suffix'].encode())
+        if accepted:
+            covered.update(host_trace['paths'])
     source = initial_trace.source_record(host_trace)
     if source:
         counts['host_source_read_units'] = host_trace['research_budget']['admitted']
@@ -170,7 +180,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
         increment = max(0, units - charged.get(identity, 0))
         charged[identity] = max(units, charged.get(identity, 0))
         counts['research_calls'] += increment
-        if number < len(host_events) and not lookup and not source:
+        if number < len(host_events) and not lookup and not source and not inventory:
             counts["host_initial_trace_units"] = increment
         if colony and tool in {'read', 'trace_read'}:
             counts['task_read_attempts'] += increment
@@ -379,6 +389,7 @@ def _load(run_dir):
             completed=state == 'completed', reader_budget=reader_budget,
             writer_budget=initial_trace.writer_budget(host_trace, arm_protocol(manifest, key[0]),
                                                       invocation.get('terminal_writer')),
+            inventory_record=host_trace if initial_trace.inventory_record(host_trace) else None,
             source_record=host_trace if initial_trace.source_record(host_trace) else None,
             direct=bool(task.get('host_intent', {}).get('direct_path')))
         if 'writer_probe' in startup_observation:
@@ -401,11 +412,16 @@ def _load(run_dir):
         selected = arm_protocol(manifest, key[0])
         if (invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
                 or initial_trace.reader_record(host_trace) or initial_trace.lookup_record(host_trace)
-                or initial_trace.source_record(host_trace)):
+                or initial_trace.inventory_record(host_trace) or initial_trace.source_record(host_trace)):
             from .receipt import _prompt
             _prompt(root, invocation, selected, task, key[0])
         host_events = initial_trace.events(host_trace)
-        if initial_trace.source_record(host_trace):
+        if initial_trace.inventory_record(host_trace):
+            from .inventory_read import verify
+            _require(configured and current, "Initial inventory requires startup accounting")
+            verify(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
+                   current['files'], task, maximum)
+        elif initial_trace.source_record(host_trace):
             _require(configured and current, "Initial source requires startup accounting")
             source_read.verify(host_trace, root / 'workspaces' / key[0] / key[1] / current['id'],
                                current['files'], task, maximum)
@@ -783,6 +799,9 @@ def report(run_dir, quality_path, output_path):
                               'research_unresolved_units', 'startup_research_units', 'physical_mcp_calls',
                               'research_tool_calls')
               } for arm in evaluation_arms(manifest)},
+              "inventory_outcomes": {arm: dict(Counter(r['activity']['host_inventory_outcome'] for r in rows
+                                        if r['arm'] == arm and 'host_inventory_outcome' in r['activity']))
+                                     for arm in evaluation_arms(manifest)},
               "terminal_publications": {arm: dict(Counter(r['terminal_publication']['outcome'] for r in rows
                                               if r['arm'] == arm and 'terminal_publication' in r))
                                         for arm in evaluation_arms(manifest)},

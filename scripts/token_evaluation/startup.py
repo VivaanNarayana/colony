@@ -159,7 +159,7 @@ def _is_hex(value, size):
 
 
 def inspect(root, identity, expected_hashes, files, maximum, *, configured, completed, reader_budget=None,
-            source_record=None, direct=False, writer_budget=None):
+            source_record=None, direct=False, writer_budget=None, inventory_record=None):
     raw = {kind: _read(path) for kind, path in paths(root, identity).items()}
     if not configured:
         _require(expected_hashes is None and not any(raw.values()), 'trace on a disabled arm')
@@ -223,6 +223,17 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
                  and (not initialization['hint_present'] or receipt is not None)
                  and _is_hex(initialization['instructions_sha256'], 64),
                  'initialization and charge receipt disagree')
+    if inventory_record is not None:
+        from .inventory_read import events
+        events(inventory_record)
+        left = (inventory_record['batch'] or inventory_record['listing'])['remaining']
+        lead = ('Complete snapshot supplied.' if inventory_record['outcome'] == 'delivered'
+                else 'No complete snapshot supplied.')
+        expected = f'{lead} {left} repository units left. Cite observed lines only.'
+        _require(receipt is None and initialization and not initialization['hint_present']
+                 and not any((reader_budget, writer_budget, source_record, direct, initialization.get('writer_probe')))
+                 and initialization['instructions_sha256'] == sha256(expected),
+                 'Inventory initialization or charge changed')
     forwarded = raw['wire'] is not None
     if forwarded:
         wire = json.loads(raw['wire'], object_pairs_hook=_pairs)

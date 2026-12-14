@@ -3411,3 +3411,90 @@ def test_empty_followup_prepares_only_caller_evidence(bench_team, tmp_path, work
         assert activity['host_lookup_delivered'] == 0 and activity['host_lookup_attempts'] == 0
         assert not report.first_prompt_handoff({'initial_reader_trace': record, 'activity': activity},
                                                None, [])['delivered']
+
+
+@pytest.mark.parametrize('workload,lines', [('gateway', 33), ('worker', 36)])
+def test_inventory_read_real_transport_and_replay(bench_team, tmp_path, workload, lines):
+    from mcp import ClientSession
+    from mcp.client.stdio import stdio_client
+
+    from scripts.token_evaluation import initial_trace, inventory_read, receipt, startup
+
+    repo = tmp_path / 'frozen'
+    repo.mkdir()
+    params, child, endpoint = handoff_session((bench_team[0], repo), tmp_path, workload, 'miss')
+    journal = startup.paths(tmp_path, 'first')
+    journal['adapter'].parent.mkdir(exist_ok=True)
+    child[child.index('--startup-journal') + 1] = str(journal['adapter'])
+    split = params.args.index('--')
+    params.args[split:split] = ['--startup-output', str(journal['wire'])]
+    task = {'question': child[child.index('--question') + 1], 'phase': 'reuse'}
+    files, sizes = {}, {}
+    for path in repo.iterdir():
+        raw = path.read_bytes()
+        files[path.name] = hashlib.sha256(raw).hexdigest()
+        sizes[path.name] = (len(raw), len(json.dumps(raw.decode(), ensure_ascii=False).encode()))
+    spec = manifest(tmp_path)
+    spec['track'] = 'natural'
+    spec['research']['max_calls'] = 6
+    spec['target'].update(adapter='task', initial_lookup=True, startup_file_list=True,
+                          initial_inventory_read=True, initial_source_read=True, prepared_read_guidance=True)
+    with initial_trace.session(child, params.env, endpoint, lookup_task_id='first', reader_files=files,
+                               compact_lookup=True, source_task=('first', task, files),
+                               inventory_sizes=sizes, prepared_read_guidance=True) as record:
+        assert initial_trace.inventory_record(record) and record['outcome'] == 'delivered', record
+        assert record['listing'] == dict(admitted=1, succeeded=1, denied=0, remaining=5)
+        assert record['batch'] == dict(admitted=5, succeeded=5, denied=0, remaining=0)
+        prompt = native._first_prompt(spec, task, '', record)
+        assert prompt.count(inventory_read.FRAME.encode()) == 1
+        assert task['question'].encode() in prompt and b'No repository research remaining' in prompt
+        assert all(r.encode() not in prompt for r in record['references'])
+        invocation = {'id': 'first', 'initial_inventory_read': record, 'prompt_sha256': hashlib.sha256(prompt).hexdigest(),
+                      'guidance_sha256': hashlib.sha256(b'').hexdigest()}
+        (tmp_path / 'prompts').mkdir(exist_ok=True)
+        (tmp_path / 'prompts/first.txt').write_bytes(prompt)
+        assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(prompt)
+        with pytest.raises(ValueError, match='Unexpected initial inventory'):
+            receipt._prompt(tmp_path, invocation, spec, task, 'main')
+        with pytest.raises(ValueError, match='Conflicting'):
+            initial_trace.invocation_record({**invocation, 'initial_lookup': {}})
+        shortened = prompt.removesuffix(record['suffix'].encode())
+        (tmp_path / 'prompts/first.txt').write_bytes(shortened)
+        with pytest.raises(ValueError, match='delivery'):
+            receipt._prompt(tmp_path, {**invocation, 'prompt_sha256': hashlib.sha256(shortened).hexdigest()},
+                            spec, task, 'colony')
+
+        async def check():
+            async with stdio_client(params) as streams, ClientSession(*streams) as session:
+                instructions = (await session.initialize()).instructions
+                assert instructions.startswith('Complete snapshot supplied. 0 repository units left.')
+                names = {t.name for t in (await session.list_tools()).tools}
+                assert 'research' in names and not names.intersection(
+                    ('read', 'trace_read', 'fixture_files', 'fixture_search', 'publish'))
+                stale = await session.call_tool('read', {'path': 'README.txt'})
+                assert stale.isError and 'limit' in stale.content[0].text.lower()
+
+        asyncio.run(check())
+        observation = startup.inspect(tmp_path, 'first', startup.hashes(journal), files, 6,
+                                      configured=True, completed=True, inventory_record=record)
+        assert observation['charged_units'] == 0
+        events = initial_trace.events(record)
+        assert [e['item']['tool'] for e in events] == ['fixture_files', 'read']
+        from scripts.token_evaluation import tool_receipts
+        public = tool_receipts.collect([*events, {'type': 'item.completed', 'item': {'type': 'agent_message'}}], files)
+        tool_receipts.validate(public['tool_receipts'], public['tool_receipt_limits'], files)
+        assert len(public['tool_receipts']) == 6 and 'inventory_read' not in json.dumps(public)
+        assert all(r not in json.dumps(public) for r in record['references'])
+        assert report.source_read_counts(events, repo, files, task) == dict(
+            repeated_source_pages=0, new_read_lines=lines, repeated_read_lines=0)
+        log = tmp_path / 'model.jsonl'
+        log.write_bytes(b'')
+        counts = report.activity(log, 'task', host_trace=record, startup_observation=observation, maximum=6)
+        assert counts['physical_mcp_calls'] == counts['research_tool_calls'] == counts['research_denied'] == 0
+        assert counts['host_inventory_listing_units'] == counts['host_inventory_delivered'] == 1
+        assert counts['host_inventory_read_units'] == 5
+        assert counts['research_admitted'] == counts['research_calls'] == counts['research_succeeded'] == 6
+        assert counts['research_receipt_calls'] == 2
+        (repo / 'README.txt').write_text('altered')
+        with pytest.raises(ValueError, match='not current'):
+            inventory_read.verify(record, repo, files, task, 6)

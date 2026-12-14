@@ -31,6 +31,12 @@ async def check(team, protocol, repo, env):
                         'from colony.client import Client; assert callable(Client._memory_probe); '
                         'inspect.signature(TaskMCP).bind(None, "", prepared_read_guidance=True, read_remaining=None)'],
                        env=env, check=True, timeout=15, capture_output=True)
+    if protocol['target'].get('initial_inventory_read'):
+        import subprocess
+        subprocess.run([protocol['target']['python'], '-I', '-c',
+                        'from colony.task_inventory import InventoryTaskMCP; '
+                        'assert callable(InventoryTaskMCP.prepare_initial_inventory_read)'],
+                       env=env, check=True, timeout=15, capture_output=True)
     if protocol['target'].get('initial_source_read'):
         import subprocess
         subprocess.run([protocol['target']['python'], '-I', '-c',

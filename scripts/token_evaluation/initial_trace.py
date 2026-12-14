@@ -62,10 +62,17 @@ def source_record(record):
     return isinstance(record, dict) and record.get('kind') == 'source_read'
 
 
-RECORD_KEYS = ('initial_caller_trace', 'initial_lookup', 'initial_reader_trace', 'initial_source_read')
+def inventory_record(record):
+    return isinstance(record, dict) and record.get('kind') == 'inventory_read'
+
+
+RECORD_KEYS = ('initial_caller_trace', 'initial_lookup', 'initial_reader_trace',
+               'initial_source_read', 'initial_inventory_read')
 
 
 def record_key(record):
+    if inventory_record(record):
+        return 'initial_inventory_read'
     if source_record(record):
         return 'initial_source_read'
     if reader_record(record):
@@ -84,7 +91,7 @@ def invocation_record(invocation):
 
 
 def prompt_reader(record):
-    if reader_record(record) or (source_record(record) and record.get('version') == 2):
+    if inventory_record(record) or reader_record(record) or (source_record(record) and record.get('version') == 2):
         return record
     return None
 
@@ -105,7 +112,14 @@ def _verify_guidance(record, enabled, *, direct=False):
 
 
 def verify_reader_route(record, protocol, task, arm, identity):
-    if source_record(record):
+    if inventory_record(record):
+        if (arm != 'colony' or not protocol['target'].get('initial_inventory_read')
+                or not lookup_enabled(protocol, task, arm) or not source_enabled(protocol, arm)
+                or not protocol['target'].get('prepared_read_guidance')):
+            raise ValueError('Unexpected initial inventory read')
+        verify_reader_identity(record, identity, task['question'])
+        events(record)
+    elif source_record(record):
         if not source_enabled(protocol, arm):
             raise ValueError('Unexpected initial source read')
         verify_reader_identity(record, identity, task['question'])
@@ -170,7 +184,7 @@ def suffix(record, *, terminal=False, legacy=False, bound_facts=False):
     if reader_record(record):
         from .reader_trace import projection
         return TRACE_FRAME + json.dumps(projection(record), ensure_ascii=False, separators=(',', ':')) + '\n'
-    if lookup_record(record) or source_record(record):
+    if inventory_record(record) or lookup_record(record) or source_record(record):
         return record['suffix']
     if record is None:
         return ''
@@ -219,6 +233,9 @@ def _lookup_payload(text):
 def events(record, *, attest_sources=False):
     if record is None:
         return []
+    if inventory_record(record):
+        from .inventory_read import events as inventory_events
+        return inventory_events(record)
     if source_record(record):
         from .source_read import event
         return [event(record)]
@@ -322,7 +339,7 @@ def _bridge(listener, secret, process):
 
 @contextmanager
 def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False,
-            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False):
+            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False, inventory_sizes=None):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -335,6 +352,16 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             args = list(child)
+            inventory = False
+            if inventory_sizes and lookup_task_id and source_task and prepared_read_guidance:
+                from .inventory_read import eligible
+                identity, task, files = source_task
+                maximum = int(child[child.index('--max-calls') + 1])
+                if (identity == lookup_task_id and inventory_sizes.keys() == files.keys()
+                        and eligible(task, files, maximum)):
+                    pins = [[p, files[p], *inventory_sizes[p]] for p in sorted(files)]
+                    args.extend(['--prepare-inventory-read', json.dumps(pins, separators=(',', ':'))])
+                    inventory = True
             if prepared_read_guidance:
                 args.append('--prepared-read-guidance')
             if source_task:
@@ -365,7 +392,13 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         record = record["trace"]
                     if verified_reader(record) and not compact_lookup:
                         raise ValueError('Unexpected complete lookup projection')
-                    if source_record(record):
+                    if inventory_record(record):
+                        from .inventory_read import verify
+                        if not inventory:
+                            raise ValueError('Unexpected initial inventory read')
+                        verify_reader_identity(record, identity, task['question'])
+                        verify(record, Path(child[child.index('--repo') + 1]), files, task, maximum)
+                    elif source_record(record):
                         from .protocol import digest
                         from .source_read import verify
                         if not source_task:

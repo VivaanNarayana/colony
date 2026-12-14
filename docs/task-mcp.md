@@ -1,5 +1,46 @@
 # Task-scoped MCP integration
 
+### Complete repository reads on the first turn
+
+An embedded host can opt in with `InventoryTaskMCP` from
+`colony.task_inventory`. Use a fresh read-only instance and hold an immutable
+repository generation through delivery. A task manifest, filtered file listing
+or scan of a mutable checkout cannot establish this guarantee.
+
+Pass the same authorized paths as startup_files, their research limit as
+startup_file_unit_limit and the normal read_path_allowed, read_admission and
+read_remaining callbacks. One shared ledger must cover discovery and all
+reads, including requests made with a cached tool catalog. For each pinned
+file supply a FilePin with its relative POSIX path, SHA-256 hex digest, raw
+byte length and UTF-8 byte length of the JSON string including quotes
+(ensure_ascii=False). Derive these when freezing the snapshot. Sort by path.
+
+    snapshot = RepositorySnapshot(
+        generation, tuple(pins), complete=True, immutable=True,
+        is_current=host.still_holds_complete_snapshot,
+    )
+    receipt = await task.prepare_initial_inventory_read(
+        snapshot, host.charged_listing, host.accept_first_input
+    )
+
+The synchronous generation check must cover the entire set of names, including
+additions outside the allowlist. The asynchronous listing spends one unit and
+returns sorted paths. The ordinary read batch spends one per file. A six-unit
+budget therefore permits at most five files. The route caps raw content at
+2 KiB, the untrusted JSON frame at 4 KiB and the batch at eight entries.
+Only complete, current, nonempty, unredacted pages with live references qualify.
+
+Call this before source or lookup preparation. A None result leaves both
+available. Otherwise keep the receipt private and attach the same server
+once. The synchronous receiver accepts the frame once at user or tool priority
+by returning True. An exception during acceptance aborts dispatch. A withheld
+frame grants no evidence and never triggers another automatic preparation.
+Keep the question and output requirements intact. In trusted instructions,
+require cited matches, limit absence claims to the supplied snapshot, and
+exclude unsupported facts. A memory miss cannot prove absence. Refresh later
+changes only through authorized, charged reads within the remaining balance.
+The standard task server, CLI and tool catalog expose no new operation.
+
 ### Predictable single-file reads
 
 A trusted host that owns the first worker message can opt in immediately before

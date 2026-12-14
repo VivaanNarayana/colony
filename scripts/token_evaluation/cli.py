@@ -102,9 +102,13 @@ def template(args):
         target['initial_lookup'] = True
     if getattr(args, 'initial_caller_trace', False):
         target['initial_caller_trace'] = True
+    inventory = getattr(args, "initial_inventory_read", False)
+    if inventory:
+        target["initial_inventory_read"] = True
+    match_main = getattr(args, "match_main_preparation", False)
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
-        if getattr(args, 'main_indexed_terminal_save', False) or getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
+        if match_main or getattr(args, 'main_indexed_terminal_save', False) or getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
             raise ValueError("Paired mode cannot also declare main")
         main_target = None
     else:
@@ -128,6 +132,12 @@ def template(args):
             main_target['startup_file_list'] = True
         if getattr(args, 'initial_caller_trace', False):
             main_target['initial_caller_trace'] = True
+        if inventory or match_main:
+            for key in ("initial_caller_trace", "initial_source_read", "prepared_read_guidance", "initial_reader_trace",
+                        "compact_initial_lookup", "cited_answer_save", "trace_answer_guidance",
+                        "initial_lookup", "startup_file_list", "terminal_writer"):
+                if key in target:
+                    main_target.setdefault(key, target[key])
     executable = str(Path(args.client).resolve(strict=True))
     version = subprocess.run([executable, "--version"], capture_output=True, text=True,
                              check=True, timeout=15).stdout.strip()
@@ -247,6 +257,10 @@ def parser():
     command.add_argument('--main-legacy-terminal-prompt', action='store_true',
                          help='Retain the /24 writer prompt in the comparison arm')
     command.add_argument('--main-terminal-writer', choices=('inline', 'tool'))
+    command.add_argument('--initial-inventory-read', action='store_true',
+                         help='Prepare complete small repository snapshots on the candidate and match main preparation')
+    command.add_argument('--match-main-preparation', action='store_true',
+                         help='Mirror candidate preparation settings on main except inventory delivery')
     command.add_argument('--initial-source-read', action='store_true',
                          help='Prepare a single predictable source read on the candidate')
     command.add_argument('--prepared-read-guidance', action=argparse.BooleanOptionalAction,
