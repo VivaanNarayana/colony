@@ -21,9 +21,9 @@ from scripts.token_evaluation import (
 from scripts.token_evaluation.research import Research
 
 
-@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single'])
+@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single', 'reader'])
 def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
-    current = enabled in ('parity', 'single')
+    current = enabled in ('parity', 'single', 'reader')
     catalog = Path(__file__).parent / 'fixtures/task-adapter-catalog.json'
     client = tmp_path / 'client.exe'
     client.write_bytes(b'local-only')
@@ -38,6 +38,7 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         *(['--verified-evidence-guidance'] if current or enabled == 'verified' else []),
         *(['--match-current-main'] if current else []),
         *(['--single-final-response'] if enabled == 'single' else []),
+        *(['--verified-reader-response'] if enabled == 'reader' else []),
         '--initial-inventory-read' if enabled else '--match-main-preparation', '--output', str(output)])
 
     def target(python, repo, revision, *flags):
@@ -64,10 +65,13 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     assert frozen['target'].get('verified_evidence_guidance', False) is (current or enabled == 'verified')
     assert frozen['target'].get('single_final_response', False) is (enabled == 'single')
     assert 'single_final_response' not in baseline['target']
+    assert frozen['target'].get('verified_reader_response', False) is (enabled == 'reader')
+    assert 'verified_reader_response' not in baseline['target']
     if current:
         assert frozen['match_current_main'] is True
         equal = copy.deepcopy(frozen)
         equal['target'].pop('single_final_response', None)
+        equal['target'].pop('verified_reader_response', None)
         equal['main_target'] = copy.deepcopy(equal['target'])
         protocol.validate_manifest(equal)
         for key in ('verified_evidence_guidance', 'initial_inventory_read', 'initial_reader_trace'):
@@ -76,6 +80,9 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
             with pytest.raises(ValueError):
                 protocol.validate_manifest(changed)
         for target, option in [('main_target', {'single_final_response': True}),
+                               ('main_target', {'verified_reader_response': True}),
+                               ('target', {'verified_reader_response': False}),
+                               ('target', {'verified_reader_response': True, 'single_final_response': True}),
                                ('target', {'single_final_response': False}),
                                ('target', {'terminal_writer': 'tool'}),
                                ('target', {'legacy_terminal_prompt': True}),
@@ -94,6 +101,8 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
             with pytest.raises(ValueError):
                 protocol.validate_manifest(changed)
     if enabled == 'verified':
+        with pytest.raises(ValueError, match='matched current main'):
+            protocol.validate_manifest(dict(frozen, target=dict(frozen['target'], verified_reader_response=True)))
         with pytest.raises(ValueError, match='matched current main'):
             protocol.validate_manifest(dict(frozen, target=dict(frozen['target'], single_final_response=True)))
         for bad in ('main', 'disabled', 'missing'):

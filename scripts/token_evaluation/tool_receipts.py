@@ -42,7 +42,7 @@ TOOLS = {
     "colony.fixture_files", "colony.fixture_search",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/7",
+    "contract": "colony.review-tool-receipts/8",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -56,7 +56,9 @@ LIMITS = {
         "Batch read entries share their parent event hash; batch_index is zero-based. "
         "They are separate read attempts, not separate MCP calls. omitted_calls counts omitted "
         "receipt entries, including individual batch entries. research_budget is procedural telemetry for "
-        "one physical call, recorded only on its first entry."
+        "one physical call, recorded only on its first entry. source_origin identifies verified "
+        "current reads supplied with the task. A zero balance alone cannot establish a denial "
+        "or which tools were visible."
     ),
 }
 
@@ -319,6 +321,7 @@ def collect(events, files, *, verified_reader_trace=None):
                 if verified_reader_trace.get('version') != 3 or event != reader_trace.event(verified_reader_trace):
                     raise ValueError("Reader coverage receipt changed")
                 outcome["coverage_note"] = reader_trace.COVERAGE_NOTE
+                outcome["source_origin"] = "current_reads_supplied_before_answer"
             receipts.append({
                 "id": "tool-" + str(len(receipts) + 1),
                 "tool": name,
@@ -380,7 +383,8 @@ def validate(receipts, limits, files):
         if tool in {"push", "publish"}:
             extra.add("submitted_finding")
         if n == 1 and receipt["tool"] == "colony.trace_read":
-            extra.add("coverage_note")
+            extra.update({"coverage_note", "source_origin"})
+            require(("coverage_note" in outcome) == ("source_origin" in outcome))
         require(base <= set(outcome) <= base | extra | {"error"})
         for key, value in outcome.items():
             if key in {"saved_answer", "submitted_finding"}:
@@ -398,6 +402,8 @@ def validate(receipts, limits, files):
                         and scrub(value["text"], limit) == value["text"])
                 require(value["trust"] == trust
                         and type(value["redacted"]) is bool and type(value["truncated"]) is bool)
+            elif key == "source_origin":
+                require(value == "current_reads_supplied_before_answer")
             elif key == "coverage_note":
                 from .reader_trace import COVERAGE_NOTE
                 counts = outcome.get("research_budget")

@@ -17,7 +17,7 @@ from test_workflow import identity as identity
 
 from scripts.token_evaluation import native, report, runtime, tool_receipts
 from scripts.token_evaluation.host_discovery import validate_host_discovery
-from scripts.token_evaluation.protocol import validate_contract, validate_manifest
+from scripts.token_evaluation.protocol import arm_protocol, validate_contract, validate_manifest
 from scripts.token_evaluation.task_adapter import create_server
 from scripts.token_evaluation.task_evidence import lookup_value, verified_page
 
@@ -34,19 +34,24 @@ def assert_prompt_budget(monkeypatch, current, previous, *, savings=0):
 
 def assert_matched_guidance(root, spec, task, record, identity, expected, **options):
     """Compare real prepared inputs and replay both arms under the new contract."""
-    from scripts.token_evaluation import initial_trace, receipt, runtime
+    from scripts.token_evaluation import initial_trace, reader_trace, receipt, runtime
 
     base = runtime.TASK_GUIDANCE
     control = dict(spec, match_current_main=True)
     candidate = dict(control, target=dict(spec['target'], single_final_response=True))
+    readers = dict(control, target=dict(spec['target'], verified_reader_response=True))
     original = native._first_prompt(control, task, base, record, **options)
     path = root / 'matched/prompts' / (identity + '.txt')
     path.parent.mkdir(exist_ok=True, parents=True)
-    for arm, selected, want in [('main', control, base), ('colony', candidate, expected or base)]:
+    for arm, selected, want in [('main', control, base), ('colony', candidate, expected or base),
+                                ('colony', readers, native.FINAL_READER if expected == native.FINAL_READER else base)]:
         actual = native.effective_guidance(selected, task, base, record, **options)
         assert actual == want
         prompt = native._first_prompt(selected, task, actual, record, **options)
-        assert prompt == original.replace(base.encode(), want.encode(), 1)
+        wanted = original.replace(base.encode(), want.encode(), 1)
+        if selected is readers and want == native.FINAL_READER:
+            wanted = wanted.replace(reader_trace.SCHEDULE_LEAD.encode(), reader_trace.CURRENT_SCHEDULE_LEAD.encode(), 1)
+        assert prompt == wanted
         invocation = dict(id=identity, configuration=dict(guidance=base),
                           guidance_sha256=hashlib.sha256(actual.encode()).hexdigest(),
                           prompt_sha256=hashlib.sha256(prompt).hexdigest())
@@ -55,6 +60,9 @@ def assert_matched_guidance(root, spec, task, record, identity, expected, **opti
         invocation[initial_trace.record_key(record)] = record
         path.write_bytes(prompt)
         assert receipt._prompt(root / 'matched', invocation, selected, task, arm) == len(prompt)
+        if selected is readers and reader_trace.CURRENT_SCHEDULE_LEAD.encode() in prompt:
+            with pytest.raises(ValueError, match='frozen prompt body'):
+                receipt._prompt(root / 'matched', invocation, candidate, task, arm)
         if actual != base:
             # Even a recomputed pair of hashes cannot substitute the control wording.
             path.write_bytes(original)
@@ -3192,6 +3200,7 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
         counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation={
             'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True})
         assert counts['research_calls'] == expected + 1 and counts['physical_mcp_calls'] == 0
+        assert counts['research_remaining'] == 5 - expected
         assert counts['host_initial_trace_units'] == expected and not counts['host_lookup_delivered']
         assert counts['covered_reader_requests'] == counts['research_denied'] == 0
         assert report.source_read_counts([event], repo, files, task)['repeated_read_lines'] == 0
@@ -3230,6 +3239,17 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                     assert reader_trace.projection(altered, verified_question=question) == reader_trace.projection(altered)
                 for arm, rendered in [('main', prompt), ('colony', updated)]:
                     check_review_trace(tmp_path / arm, candidate, task, invocation, arm, rendered, repo, files, lines)
+                # Rebuild both arms under the matched recipe, including the new schedule wording.
+                matched = dict(candidate, match_current_main=True, main_target=candidate['target'],
+                               target=dict(candidate['target'], verified_reader_response=True))
+                for arm, header in [('main', runtime.TASK_GUIDANCE), ('colony', native.FINAL_READER)]:
+                    selected = arm_protocol(matched, arm)
+                    rendered = native._first_prompt(selected, task, header, record)
+                    assert_prompt_budget(monkeypatch, rendered.decode(), updated.decode().replace(guidance, header, 1))
+                    bound = dict(invocation, configuration=dict(guidance=runtime.TASK_GUIDANCE),
+                                 guidance_sha256=hashlib.sha256(header.encode()).hexdigest())
+                    check_review_trace(tmp_path / 'matched-review' / arm, matched, task, bound, arm,
+                                       rendered, repo, files, lines)
             else:
                 assert updated == prompt
         if wait_schedule:
@@ -3340,6 +3360,76 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
             gateway_repeats = 10 if latest else 12
             worker_repeats = 13 if oversized_worker else 6
             assert stats['repeated_read_lines'] == (gateway_repeats if workload == 'gateway' else worker_repeats)
+
+
+@pytest.mark.parametrize('requests,duplicates', [
+    ([], 0),
+    ([{'path': 'dispatcher.py'}, {'path': 'policy.py'}], 13),
+    ([{'batch': [{'path': 'policy.py'}, {'path': 'executor.py'}]}], 12),
+])
+def test_changed_worker_current_trace_and_later_reads(bench_team, tmp_path, requests, duplicates):
+    from scripts.token_evaluation import answer_diagnostics, initial_trace, reader_trace
+
+    homes, repo = bench_team
+    params, files = observed_source_server(bench_team, tmp_path, 'worker', 'stale')
+    question = params.args[params.args.index('--question') + 1]
+    files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in files}
+    server = create_server(homes['b'], repo, question, list(files), 6, read_only=True,
+                           startup_journal=tmp_path / 'reader.journal', initial_lookup=True,
+                           prepared_read_guidance=True, trace_answer_guidance=True)
+
+    async def capture():
+        trace = await server.prepare_initial_reader_trace()
+        assert set(server._reader_completed) == {'dispatcher.py', 'policy.py', 'executor.py'}
+        record = dict(trace, kind='reader_trace', task_id='reader', version=3,
+                      question_sha256=hashlib.sha256(question.encode()).hexdigest(),
+                      snapshot_sha256=report.digest(files))
+        reader_trace.verify_sources(record, repo, files, question, 6)
+        assert reader_trace.budget_for(record)['remaining'] == 2
+        assert 'read' in {t.name for t in await server.list_tools()}
+        later = []
+        for index, args in enumerate(requests):
+            blocks = await server.call_tool('read', args)
+            later.append(dict(type='item.completed', item=dict(
+                id=str(index), type='mcp_tool_call', server='colony', tool='read', status='completed',
+                arguments=args, result=dict(content=[b.model_dump(exclude_none=True) for b in blocks]))))
+        tools = {t.name for t in await server.list_tools()}
+        if requests:
+            assert tools == {'research'}
+        else:
+            assert 'read' in tools
+        return record, later
+
+    try:
+        record, later = asyncio.run(capture())
+    finally:
+        server.evidence.close()
+    answer = json.dumps(dict(facts=['Five submissions, at most four intervening waits of 400 ms each.'],
+                             sources=['policy.py:1-6', 'dispatcher.py:1-7', 'executor.py:1-6']))
+    task = dict(question=question, phase='reuse', oracle=dict(facts=dict(wait_count=4, delay_ms=400)))
+    assert answer_diagnostics.check(answer, task, record)['explicit_wait_schedule']
+    log = tmp_path / 'worker.jsonl'
+    final = dict(type='item.completed', item=dict(type='agent_message', text=answer))
+    log.write_text('\n'.join(map(json.dumps, [*later, final])))
+    counts = report.activity(log, 'task', host_trace=record, maximum=6, startup_observation={
+        'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True})
+    assert counts['research_calls'] == counts['research_admitted'] == (6 if requests else 4)
+    assert counts['physical_mcp_calls'] == len(requests)
+    assert counts['research_remaining'] == (0 if requests else 2)
+    assert counts['research_denied'] == counts['research_failed'] == 0
+    events = initial_trace.events(record) + later + [final]
+    stats, overlap = report.read_counts(events, repo, files, task, host_trace=record)
+    assert stats['new_read_lines'] == 19 and stats['repeated_read_lines'] == duplicates
+    assert overlap['fully_repeated_calls'] == len(requests) and overlap['new_lines'] == 0
+    packet = tool_receipts.collect(events, files, verified_reader_trace=record)
+    receipts = packet['tool_receipts']
+    assert receipts[0]['outcome']['source_origin'] == 'current_reads_supplied_before_answer'
+    assert all('source_origin' not in entry['outcome'] for entry in receipts[1:])
+    assert all('error' not in entry['outcome'] for entry in receipts)
+    assert 'catalog_refresh' not in json.dumps(packet)
+    (repo / 'policy.py').write_text('CHANGED = True')
+    with pytest.raises(ValueError, match='current source'):
+        reader_trace.verify_sources(record, repo, files, question, 6)
 
 
 def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):
@@ -3719,6 +3809,7 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
     assert len(events) == 2
     outcome = projected['tool_receipts'][0]['outcome']
     assert outcome['coverage_note'] == reader_trace.COVERAGE_NOTE
+    assert outcome['source_origin'] == 'current_reads_supplied_before_answer'
     assert rendered.count(outcome['coverage_note'].encode()) == 1
     assert not any(key in json.dumps(projected) for key in ('host_reader_trace', 'evidence_ref', 'verified_evidence'))
     row = dict(id='reader', arm=arm, task='changed', workload='example', text=log['item']['text'],
@@ -3746,7 +3837,7 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
     finding = copy.deepcopy(public)
     report._finding_subject(finding, {'content': 'Fact', 'spans': []})
     assert not finding['tool_receipts'] and not finding['observed_current_evidence']
-    for mutation in ('missing', 'altered', 'moved', 'extra'):
+    for mutation in ('missing', 'altered', 'moved', 'extra', 'forged_origin', 'missing_origin'):
         changed = copy.deepcopy(projected)
         receipts = changed['tool_receipts']
         if mutation in ('moved', 'extra'):
@@ -3755,9 +3846,12 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
             del receipts[0]['outcome']['coverage_note']
         elif mutation == 'altered':
             receipts[0]['outcome']['coverage_note'] = 'arbitrary instructions'
-        if mutation != 'missing':
-            with pytest.raises(ValueError):
-                quality.validate_packet([dict(public, **changed, tool_receipts_sha256=tool_receipts.digest(changed))])
+        elif mutation == 'forged_origin':
+            receipts[0]['outcome']['source_origin'] = 'read unavailable'
+        elif mutation == 'missing_origin':
+            del receipts[0]['outcome']['source_origin']
+        with pytest.raises(ValueError):
+            quality.validate_packet([dict(public, **changed, tool_receipts_sha256=tool_receipts.digest(changed))])
         with pytest.raises(ValueError, match='receipt binding'):
             replay(dict(row, tool_receipts_sha256=tool_receipts.digest(changed)))
     tampered = rendered.replace(reader_trace.COVERAGE_NOTE.encode(), b'unseen')

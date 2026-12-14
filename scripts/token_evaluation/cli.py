@@ -111,6 +111,8 @@ def template(args):
     match_main = getattr(args, "match_main_preparation", False)
     if getattr(args, "single_final_response", False):
         target["single_final_response"] = True
+    if getattr(args, "verified_reader_response", False):
+        target["verified_reader_response"] = True
     if match_current and (args.paired or match_main):
         raise ValueError("Current main requires a dedicated three-arm comparison")
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
@@ -275,8 +277,11 @@ def parser():
                          help='Prepare small repository snapshots (also on matched current main)')
     command.add_argument('--match-current-main', action='store_true',
                          help='Match both task arms including inventory and verified evidence guidance')
-    command.add_argument('--single-final-response', action='store_true',
-                         help='Request final JSON only for eligible candidate traces with --match-current-main')
+    response = command.add_mutually_exclusive_group()
+    response.add_argument('--single-final-response', action='store_true',
+                          help='Request final JSON only for eligible candidate traces with --match-current-main')
+    response.add_argument('--verified-reader-response', action='store_true',
+                          help='Use final-only verified readers and unchanged writers with --match-current-main')
     command.add_argument('--match-main-preparation', action='store_true',
                          help='Mirror candidate preparation settings on main except inventory delivery')
     command.add_argument('--initial-source-read', action='store_true',

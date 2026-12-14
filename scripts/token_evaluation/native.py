@@ -317,8 +317,11 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
         from colony.task_source import answer_instructions
         base = answer_instructions(reader['research_budget']['remaining'], protocol['research']['max_calls'], scalar=True)
     elif reader is not None:
+        # Launch and replay both select this header from the frozen policy and verified route.
+        current_reads = protocol['target'].get('verified_reader_response', False) and guidance == FINAL_READER
         base = reader_trace.instructions(reader, protocol['research']['max_calls'],
-                                         verified_question=task['question'] if verified else None)
+                                         verified_question=task['question'] if verified else None,
+                                         current_reads=current_reads)
     elif task_mode(protocol) and (guidance or writer_budget is not None):
         compact_schedule = False
         if writer_budget is not None:
@@ -391,7 +394,8 @@ FINAL_WRITER = ('Follow task server policy. If sufficient, give final JSON only.
 def effective_guidance(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
     """Select the task header after trace verification and any terminal reservation."""
     target = protocol['target']
-    if not target.get('single_final_response') or guidance != runtime.TASK_GUIDANCE:
+    if guidance != runtime.TASK_GUIDANCE or not (
+            target.get('single_final_response') or target.get('verified_reader_response')):
         return guidance
     from colony.task_mcp import _question_prose
 
@@ -403,7 +407,8 @@ def effective_guidance(protocol, task, guidance, record, *, terminal_writer=Fals
             and record.get('version') == 3 and 'fallback' not in record
             and reader_trace.budget_for(record)['completed_paths']):
         return FINAL_READER
-    if (task['phase'] == 'learn' and terminal_writer and cited_answer.copyable(cited_pages)
+    if (target.get('single_final_response') and task['phase'] == 'learn'
+            and terminal_writer and cited_answer.copyable(cited_pages)
             and cited_pages == cited_answer.batch(target, record)):
         budget = initial_trace.writer_budget(record, protocol, terminal_writer)
         if budget and budget['succeeded'] == budget['admitted'] == len(cited_pages) and not budget['denied']:

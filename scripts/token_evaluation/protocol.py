@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/43"
+CONTRACT = "colony.token-evaluation/44"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -184,19 +184,21 @@ def _validate_comparison(manifest):
                 and all(candidate.get(key) is True for key in (
                     "cited_answer_save", "initial_reader_trace", "compact_initial_lookup", "trace_answer_guidance")),
                 "Current main requires verified reader traces and inline cited answers")
-    if "single_final_response" in candidate:
-        require(matched and candidate["single_final_response"] is True,
-                "Single final response requires matched current main")
+    response_options = {"single_final_response", "verified_reader_response"}
+    selected = response_options.intersection(candidate)
+    require(len(selected) <= 1, "Choose only one response option")
+    for option in selected:
+        require(matched and candidate[option] is True, "Response options require matched current main")
     if baseline is None:
         return
-    require(isinstance(baseline, dict) and "single_final_response" not in baseline,
-            "Single final response is candidate-only")
+    require(isinstance(baseline, dict) and response_options.isdisjoint(baseline),
+            "Response options are candidate-only")
     preparation = {"initial_inventory_read", "verified_evidence_guidance"}
     require(matched or not preparation.intersection(baseline),
             "Inventory on main requires matched current main")
     if matched or "initial_inventory_read" in candidate:
         excluded = {"revision", "python", "runtime_hashes"}
-        excluded.update({"single_final_response"} if matched else preparation)
+        excluded.update(response_options if matched else preparation)
 
         def options(target):
             return {k: v for k, v in target.items() if k not in excluded}

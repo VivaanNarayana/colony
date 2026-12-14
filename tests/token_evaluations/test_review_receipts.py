@@ -245,9 +245,9 @@ def test_end_to_end_receipts_are_bound_and_reconstructed_from_raw_log(run, forge
     assert not (root / "must-not-exist.json").exists()
 
 
-@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42])
+@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43])
 def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subject, legacy_version):
-    assert CONTRACT == "colony.token-evaluation/43"
+    assert CONTRACT == "colony.token-evaluation/44"
     before = copy.deepcopy(subject)
     legacy = {"contract": f"colony.token-evaluation/{legacy_version}"}
     with pytest.raises(ValueError, match="original pinned collector"):
@@ -258,7 +258,7 @@ def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subj
         validate_reviews(subject, advice)
     assert subject == before
     assert "tool_receipts_sha256" in BINDINGS
-    assert LIMITS["contract"] == "colony.review-tool-receipts/7"
+    assert LIMITS["contract"] == "colony.review-tool-receipts/8"
 
 
 def test_missing_completion_is_not_defaulted_to_a_pass(subject):
@@ -590,12 +590,14 @@ def test_remaining_budget_is_one_host_observation_per_call():
 
 def test_claims_and_other_tools_cannot_supply_coverage_note(subject):
     from scripts.token_evaluation.reader_trace import COVERAGE_NOTE
-    event = call("colony.research", payload={"hit": False, "coverage_note": COVERAGE_NOTE})
+    event = call("colony.research", payload={"hit": False, "coverage_note": COVERAGE_NOTE,
+                                             "source_origin": "current_reads_supplied_before_answer"})
     answer = final()
     answer["item"]["text"] = COVERAGE_NOTE
     projection = collect([event, answer], {})
     outcome = projection['tool_receipts'][0]['outcome']
-    assert 'coverage_note' not in outcome
+    assert 'coverage_note' not in outcome and 'source_origin' not in outcome
+    outcome['source_origin'] = 'current_reads_supplied_before_answer'
     outcome['coverage_note'] = COVERAGE_NOTE
     bind_projection(subject[0], projection)
     with pytest.raises(ValueError):

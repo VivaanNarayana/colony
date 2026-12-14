@@ -4,6 +4,45 @@ import json
 import re
 from pathlib import Path
 
+# The observer hashes the ordered list of names and schemas, without descriptions.
+# Recognize only this exact catalog. Never infer visibility from the remaining units.
+_RESEARCH_ONLY_SCHEMA = json.dumps([{'name': 'research', 'inputSchema': {
+    'type': 'object', 'title': 'researchArguments', 'properties': {}}}],
+    sort_keys=True, separators=(',', ':')).encode()
+_RESEARCH_ONLY = hashlib.sha256(_RESEARCH_ONLY_SCHEMA).hexdigest()
+
+
+def _catalog_refresh(events):
+    """Require ordered, complete catalog observations on both sides of a notification."""
+    previous = None
+    notified = False
+    changed = None
+    pending = []
+    for entry in events:
+        kind = entry['event']
+        if kind in ('catalog_size', 'schema_size'):
+            pending.append(entry)
+        elif kind == 'tool_catalog':
+            if ([e['event'] for e in pending] != ['catalog_size', 'schema_size']
+                    or entry['after_notification'] != notified):
+                return None
+            schema = pending[1]['sha256']
+            if schema == _RESEARCH_ONLY and (entry['publish_present']
+                                              or pending[1]['bytes'] != len(_RESEARCH_ONLY_SCHEMA)):
+                return None
+            if notified:
+                changed = {'schema_changed': previous != schema, 'research_only': schema == _RESEARCH_ONLY}
+            elif previous is not None:
+                return None
+            previous, notified, pending = schema, False, []
+        elif pending or (kind == 'initialization_size' and previous is not None):
+            return None
+        elif kind == 'tools_list_changed':
+            if notified or previous is None:
+                return None
+            notified = True
+    return None if pending or notified else changed
+
 
 def observer_path():
     return Path(__file__).resolve().parents[1] / 'native_host_trace.py'
@@ -43,10 +82,12 @@ def _partial_observation(lines):
     referenced = notified = refreshed = False
     attempts = outcomes = 0
     wire = {}
+    events = []
     for line in lines:
         value = json.loads(line)
         if not isinstance(value, dict) or not isinstance(value.get('event'), str):
             raise ValueError('Invalid metadata event')
+        events.append(value)
         event = value['event']
         if event in {'initialization_size', 'catalog_size', 'schema_size'}:
             if (set(value) != {'event', 'bytes', 'sha256'} or type(value['bytes']) is not int
@@ -75,6 +116,7 @@ def _partial_observation(lines):
                 raise ValueError('Missing attempt')
     return {
         'status': 'partial_metadata', 'summary_present': False,
+        'catalog_refresh': _catalog_refresh(events),
         **({'wire_sha256': wire} if wire else {}),
         'tool_publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
         'observed': {'referenced_read': referenced, 'refreshed_with_publish': refreshed,
@@ -83,7 +125,7 @@ def _partial_observation(lines):
 
 
 def observation(root, identity, expected):
-    unavailable = {'status': 'unavailable', 'tool_publication_activity': 'unobserved',
+    unavailable = {'status': 'unavailable', 'tool_publication_activity': 'unobserved', 'catalog_refresh': None,
                    'model_visible_catalog': 'unobserved',
                    'abstention_reason': 'unobserved'}
     path = trace_path(root, identity)
@@ -111,11 +153,14 @@ def observation(root, identity, expected):
                 or value.get('model_visible_catalog') != 'unobserved'
                 or value.get('abstention_reason') != 'unobserved'):
             return unavailable
-        wire = _partial_observation(lines[:-1]).get('wire_sha256')
+        details = _partial_observation(lines[:-1])
+        wire = details.get('wire_sha256')
         # Never forward arbitrary diagnostic text into reports or reviewer packets.
         return {**unavailable, 'status': ('incomplete_metadata' if value['metadata_dropped']
                                          else value['status']),
                 'tool_publication_activity': 'attempt_observed' if value['attempts'] else 'no_attempt_observed',
+                'catalog_refresh': (None if value['metadata_dropped'] or value['pending_requests']
+                                    else details['catalog_refresh']),
                 **({'wire_sha256': wire} if wire else {}),
                 'attempts': value['attempts'], 'eligible': value['eligible'],
                 'pending_requests': value['pending_requests'], 'sha256': expected}

@@ -33,7 +33,7 @@ def _explicit_waits(text, count, delay):
         rf"\b{waits}\b(?:\s+(?:of|for|is|are|each|lasts?|lasting|up to|at|delay|duration|times|between)){{0,3}}"
         rf"[, :=-]+{duration}|"
         rf"{duration}[\s-]+(?:each|per wait|between|{waits})\b|"
-        rf"\b(?:each|per wait|delay)\s*(?:is|of|=|:)?\s*{duration})", text))
+        rf"\b(?:each for|each|per wait|delay)\s*(?:is|of|=|:)?\s*{duration})", text))
 
 
 def check(text, task, trace):
