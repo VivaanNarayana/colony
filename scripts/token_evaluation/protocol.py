@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/44"
+CONTRACT = "colony.token-evaluation/45"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 
@@ -189,16 +189,20 @@ def _validate_comparison(manifest):
     require(len(selected) <= 1, "Choose only one response option")
     for option in selected:
         require(matched and candidate[option] is True, "Response options require matched current main")
+    if "cited_reader_schedule" in candidate:
+        require(candidate["cited_reader_schedule"] is True and candidate.get("verified_reader_response") is True,
+                "Cited schedules require verified reader response")
+    candidate_only = response_options | {"cited_reader_schedule"}
     if baseline is None:
         return
-    require(isinstance(baseline, dict) and response_options.isdisjoint(baseline),
+    require(isinstance(baseline, dict) and candidate_only.isdisjoint(baseline),
             "Response options are candidate-only")
     preparation = {"initial_inventory_read", "verified_evidence_guidance"}
     require(matched or not preparation.intersection(baseline),
             "Inventory on main requires matched current main")
     if matched or "initial_inventory_read" in candidate:
         excluded = {"revision", "python", "runtime_hashes"}
-        excluded.update(response_options if matched else preparation)
+        excluded.update(candidate_only if matched else preparation)
 
         def options(target):
             return {k: v for k, v in target.items() if k not in excluded}

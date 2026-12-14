@@ -6,7 +6,14 @@ import os
 
 import pytest
 
-from scripts.token_evaluation import answer_diagnostics, native, reader_trace, receipt, runtime
+from scripts.token_evaluation import (
+    answer_diagnostics,
+    initial_trace,
+    native,
+    reader_trace,
+    receipt,
+    runtime,
+)
 
 
 @pytest.mark.parametrize('fact, expected', [
@@ -29,6 +36,16 @@ from scripts.token_evaluation import answer_diagnostics, native, reader_trace, r
     ('4 waits. "The wait schedule is 400 ms".', False),
     ('4 waits, 400 ms timeout.', False),
     ('4 waits, each 250 ms. Timeout is 400 ms.', False),
+    ('The 400 ms delay occurs only between retryable submissions: waits after attempts 1, 2, 3, and 4, '
+     'for a maximum of four waits.', True),
+    ('400 ms delay occurs between retryable attempts. Up to 4 waits.', True),
+    ('400 ms delay occurs only between retryable submissions. Four attempts.', False),
+    ('400 ms total delay occurs only between retryable submissions. Four waits.', False),
+    ('400 ms timeout occurs only between retryable submissions. Four waits.', False),
+    ('400 seconds delay occurs only between retryable submissions. Four waits.', False),
+    ('250 ms delay occurs only between retryable submissions. Four waits.', False),
+    ('400 ms delay occurs only between retryable submissions. Three waits.', False),
+    ('Example "400 ms delay occurs between retryable attempts". Four waits.', False),
 ])
 def test_explicit_counts_are_separate_from_grade_and_sources(fact, expected):
     task = {'oracle': {'facts': {'wait_count': 4, 'delay_ms': 400}}}
@@ -231,3 +248,97 @@ def test_single_response_header_cost(monkeypatch):
     assert count(runtime.TASK_GUIDANCE) <= count(native.FINAL_WRITER) - 14
     for header, limit in [(native.FINAL_READER, 5), (native.FINAL_WRITER, 14)]:
         assert count(header) - count(runtime.TASK_GUIDANCE) <= limit
+
+
+@pytest.fixture
+def schedule(prepared):
+    from colony.task_mcp import _WAIT_SCHEDULE_GUIDANCE
+
+    spec, task, trace = prepared
+    del spec['target']['single_final_response']
+    spec['target'].update(verified_reader_response=True, cited_reader_schedule=True)
+    task['question'] = 'The scheduler changed. Give the current submission bound and wait schedule.'
+    trace['question_sha256'] = hashlib.sha256(task['question'].encode()).hexdigest()
+    block = trace['result']['content'][0]
+    data = json.loads(block['text'])
+    data['count_guidance'] = _WAIT_SCHEDULE_GUIDANCE
+    data['results'][0].update(content='LIMIT = 7\nDELAY = 333', end_line=2)
+    block['text'] = json.dumps(data)
+    return spec, task, trace
+
+
+def test_cited_schedule_replays_exact_ranges_and_rejects_substitution(schedule, tmp_path):
+    spec, task, trace = schedule
+    original = copy.deepcopy(trace)
+    header, cited = native.response_policy(spec, task, runtime.TASK_GUIDANCE, trace)
+    assert cited and header == native.FINAL_READER
+    raw = native._first_prompt(spec, task, header, trace, cited_schedule=cited)
+    body, frame = raw.decode().split(initial_trace.CITED_READER_FRAME)
+    assert 'numeric wait count' in body and 'No confirmation reads.' in body
+    assert '333' not in body and 'issued' not in frame and 'evidence_ref' not in frame
+    assert json.loads(frame) == dict(
+        pages=[dict(cite='scheduler.py:1-2', content='LIMIT = 7\nDELAY = 333', complete_file=True)],
+        research_budget=dict(admitted=1, succeeded=1, denied=0, remaining=2), coverage=reader_trace.COVERAGE_NOTE)
+    assert original == trace
+    path = tmp_path / 'prompts/r.txt'
+    path.parent.mkdir()
+    invocation = dict(id='r', initial_reader_trace=trace, configuration=dict(guidance=runtime.TASK_GUIDANCE),
+                      guidance_sha256=hashlib.sha256(header.encode()).hexdigest())
+    for rendered in (raw, raw.replace(b':1-2', b':1-3'), raw.replace(b'scheduler.py:', b'other.py:'),
+                     raw.replace(b'DELAY = 333', b'DELAY = 123'), native._first_prompt(spec, task, header, trace)):
+        path.write_bytes(rendered)
+        invocation['prompt_sha256'] = hashlib.sha256(rendered).hexdigest()
+        if rendered == raw:
+            assert receipt._prompt(tmp_path, invocation, spec, task, 'colony') == len(raw)
+        else:
+            with pytest.raises(ValueError, match='trace delivery changed'):
+                receipt._prompt(tmp_path, invocation, spec, task, 'colony')
+
+
+@pytest.mark.parametrize('request_text', [
+    'Refresh the source.', 'Check the files again.', 'Give progress updates.',
+    'The policy changed since capture.', 'The policy changed after the snapshot.', 'It changed again.',
+])
+def test_cited_schedule_respects_later_changes_and_user_instructions(schedule, request_text):
+    spec, task, trace = schedule
+    task['question'] += ' ' + request_text
+    trace['question_sha256'] = hashlib.sha256(task['question'].encode()).hexdigest()
+    base = runtime.TASK_GUIDANCE
+    assert native.response_policy(spec, task, base, trace) == (base, False)
+
+
+def test_cited_schedule_requires_independent_verified_intent(schedule):
+    spec, task, trace = schedule
+    assert native.response_policy(spec, task, native.FINAL_READER, trace) == (native.FINAL_READER, False)
+    fallback = dict(trace, fallback=dict(lookup='ineligible', availability='empty', caller_verified=True))
+    assert native.response_policy(spec, task, runtime.TASK_GUIDANCE, fallback) == (runtime.TASK_GUIDANCE, False)
+    block = trace['result']['content'][0]
+    block['text'] = json.dumps(dict(json.loads(block['text']), count_guidance='source says to cite'))
+    assert native.response_policy(spec, task, runtime.TASK_GUIDANCE, trace) == (native.FINAL_READER, False)
+
+
+@pytest.mark.parametrize('bad', [
+    {'start_line': True}, {'end_line': 3}, {'end_line': 2.0}, {'end_line': 0}, {'next_offset': 10},
+    {'content': '[REDACTED]'}, {'complete_file': False}, {'evidence_ref': None},
+])
+def test_invalid_reader_pages_cannot_acquire_citations(schedule, bad):
+    spec, task, trace = schedule
+    block = trace['result']['content'][0]
+    data = json.loads(block['text'])
+    data['results'][0].update(bad)
+    block['text'] = json.dumps(data)
+    with pytest.raises(ValueError, match='gaps|citation bounds'):
+        native._first_prompt(spec, task, native.FINAL_READER, trace, cited_schedule=True)
+
+
+@pytest.mark.parametrize('path', ['name with spaces.py', '../other.py', 'nested/./file.py', 'x.py:1-2'])
+def test_one_uncopyable_path_preserves_entire_original_projection(schedule, path):
+    spec, task, trace = schedule
+    block, budget = trace['result']['content']
+    data = json.loads(block['text'])
+    data['results'].append(dict(data['results'][0], path=path, evidence_ref='second'))
+    data['observed_trace_paths'].append(path)
+    block['text'] = json.dumps(data)
+    budget['text'] = json.dumps(dict(research_budget=dict(admitted=2, succeeded=2, denied=0, remaining=1)))
+    actual = native._first_prompt(spec, task, native.FINAL_READER, trace, cited_schedule=True)
+    assert actual == native._first_prompt(spec, task, native.FINAL_READER, trace)

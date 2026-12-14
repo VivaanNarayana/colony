@@ -91,6 +91,33 @@ def _schedule(record, data, question):
     return data.get('count_guidance') == _WAIT_SCHEDULE_GUIDANCE and schedule_request(question)
 
 
+def current_schedule(record, question):
+    data, _ = _blocks(event(record)['item'])
+    return _schedule(record, data, question)
+
+
+def cited_projection(visible):
+    """Derive ranges from verified full pages without altering evidence or issuing handles."""
+    from .cited_answer import CITATION
+
+    pages = []
+    seen = set()
+    for page in visible['pages']:
+        path, end = page.get('path'), page.get('end_line')
+        # The source renderer joins lines with LF. A final blank line is still part of the range.
+        require(isinstance(path, str) and path not in seen and page.get('complete_file') is True
+                and type(page.get('start_line')) is int and page['start_line'] == 1
+                and type(end) is int and end == page['content'].count('\n') + 1,
+                'Invalid reader citation bounds')
+        seen.add(path)
+        cite = f'{path}:1-{end}'
+        pages.append(dict(cite=cite, content=page['content'], complete_file=True))
+    if any(not CITATION.fullmatch(p['cite']) for p in pages) or any(
+            {'.', '..'}.intersection(path.split('/')) for path in seen):
+        return None
+    return dict(visible, pages=pages)
+
+
 def instructions(record, maximum, *, verified_question=None, current_reads=False):
     """Render only host-verified records. Never promote source text into instructions."""
     data, budget = _blocks(event(record)['item'])

@@ -60,6 +60,15 @@ def assert_matched_guidance(root, spec, task, record, identity, expected, **opti
         invocation[initial_trace.record_key(record)] = record
         path.write_bytes(prompt)
         assert receipt._prompt(root / 'matched', invocation, selected, task, arm) == len(prompt)
+        if selected is readers:
+            # Both real cold writers and their new lookup sessions must replay byte for byte.
+            variant = dict(readers, target=dict(readers['target'], cited_reader_schedule=True))
+            header, cited = native.response_policy(variant, task, base, record, **options)
+            assert header == actual
+            assert cited == (reader_trace.CURRENT_SCHEDULE_LEAD.encode() in prompt)
+            if not cited:
+                assert native._first_prompt(variant, task, header, record, cited_schedule=cited, **options) == prompt
+                assert receipt._prompt(root / 'matched', invocation, variant, task, arm) == len(prompt)
         if selected is readers and reader_trace.CURRENT_SCHEDULE_LEAD.encode() in prompt:
             with pytest.raises(ValueError, match='frozen prompt body'):
                 receipt._prompt(root / 'matched', invocation, candidate, task, arm)
@@ -3250,6 +3259,24 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                                  guidance_sha256=hashlib.sha256(header.encode()).hexdigest())
                     check_review_trace(tmp_path / 'matched-review' / arm, matched, task, bound, arm,
                                        rendered, repo, files, lines)
+                cited_spec = dict(matched, target=dict(matched['target'], cited_reader_schedule=True))
+                header, cited = native.response_policy(cited_spec, task, runtime.TASK_GUIDANCE, record)
+                assert cited and header == native.FINAL_READER
+                compact = native._first_prompt(cited_spec, task, header, record, cited_schedule=cited)
+                before = native._first_prompt(matched, task, header, record)
+                assert_prompt_budget(monkeypatch, compact.decode(), before.decode(), savings=14)
+                prefix, raw = compact.decode().split(initial_trace.CITED_READER_FRAME)
+                assert prefix == before.decode().split(initial_trace.TRACE_FRAME)[0]
+                supplied = json.loads(raw)
+                assert supplied['research_budget'] == visible['research_budget']
+                assert supplied['coverage'] == reader_trace.COVERAGE_NOTE
+                assert supplied['pages'] == [
+                    dict(cite=f"{p['path']}:1-{p['end_line']}", content=p['content'], complete_file=True)
+                    for p in visible['pages']]
+                assert [p['cite'] for p in supplied['pages']] == [
+                    'dispatcher.py:1-7', 'executor.py:1-6', 'policy.py:1-6']
+                check_review_trace(tmp_path / 'cited-review', cited_spec, task, bound, 'colony',
+                                   compact, repo, files, lines)
             else:
                 assert updated == prompt
         if wait_schedule:
@@ -3365,7 +3392,9 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
 @pytest.mark.parametrize('requests,duplicates', [
     ([], 0),
     ([{'path': 'dispatcher.py'}, {'path': 'policy.py'}], 13),
+    ([{'batch': [{'path': 'policy.py'}, {'path': 'dispatcher.py'}]}], 13),
     ([{'batch': [{'path': 'policy.py'}, {'path': 'executor.py'}]}], 12),
+    ([{'batch': [{'path': 'policy.py'}, {'path': 'backend.py'}]}], 6),
 ])
 def test_changed_worker_current_trace_and_later_reads(bench_team, tmp_path, requests, duplicates):
     from scripts.token_evaluation import answer_diagnostics, initial_trace, reader_trace
@@ -3415,12 +3444,17 @@ def test_changed_worker_current_trace_and_later_reads(bench_team, tmp_path, requ
         'status': 'forwarded', 'charged_units': 1, 'transport_forwarded': True})
     assert counts['research_calls'] == counts['research_admitted'] == (6 if requests else 4)
     assert counts['physical_mcp_calls'] == len(requests)
+    mixed = duplicates == 6
+    new_lines = len((repo / 'backend.py').read_text().splitlines()) if mixed else 0
+    assert counts['covered_reader_requests'] == (1 if mixed else 2 if requests else 0)
     assert counts['research_remaining'] == (0 if requests else 2)
     assert counts['research_denied'] == counts['research_failed'] == 0
     events = initial_trace.events(record) + later + [final]
     stats, overlap = report.read_counts(events, repo, files, task, host_trace=record)
-    assert stats['new_read_lines'] == 19 and stats['repeated_read_lines'] == duplicates
-    assert overlap['fully_repeated_calls'] == len(requests) and overlap['new_lines'] == 0
+    assert stats['new_read_lines'] == 19 + new_lines and stats['repeated_read_lines'] == duplicates
+    assert overlap['fully_repeated_calls'] == len(requests) - int(mixed)
+    assert overlap['partially_repeated_calls'] == int(mixed) and overlap['new_lines'] == new_lines
+    assert overlap['repeated_lines'] == duplicates
     packet = tool_receipts.collect(events, files, verified_reader_trace=record)
     receipts = packet['tool_receipts']
     assert receipts[0]['outcome']['source_origin'] == 'current_reads_supplied_before_answer'
@@ -3430,6 +3464,37 @@ def test_changed_worker_current_trace_and_later_reads(bench_team, tmp_path, requ
     (repo / 'policy.py').write_text('CHANGED = True')
     with pytest.raises(ValueError, match='current source'):
         reader_trace.verify_sources(record, repo, files, question, 6)
+
+
+def test_cited_reader_can_refresh_a_changed_file_after_capture(bench_team, tmp_path):
+    from scripts.token_evaluation import initial_trace, reader_trace
+
+    homes, repo = bench_team
+    params, names = observed_source_server(bench_team, tmp_path, 'worker', 'stale')
+    question = params.args[params.args.index('--question') + 1]
+    files = {name: hashlib.sha256((repo / name).read_bytes()).hexdigest() for name in names}
+    server = create_server(homes['b'], repo, question, list(files), 6, read_only=True,
+                           startup_journal=tmp_path / 'reader.journal', initial_lookup=True,
+                           prepared_read_guidance=True, trace_answer_guidance=True)
+
+    async def refresh():
+        record = dict(await server.prepare_initial_reader_trace(), kind='reader_trace', task_id='reader', version=3,
+                      question_sha256=hashlib.sha256(question.encode()).hexdigest(), snapshot_sha256=report.digest(files))
+        reader_trace.verify_sources(record, repo, files, question, 6)
+        target = dict(verified_evidence_guidance=True, verified_reader_response=True, cited_reader_schedule=True)
+        frame = initial_trace.prompt_suffix(record, target, question, False, None, cited_schedule=True)
+        assert 'policy.py:1-6' in frame
+        (repo / 'policy.py').write_text('NEW_DELAY = 333')
+        with pytest.raises(ValueError, match='current source'):
+            reader_trace.verify_sources(record, repo, files, question, 6)
+        blocks = await server.call_tool('read', {'path': 'policy.py'})
+        assert json.loads(blocks[0].text)['content'] == 'NEW_DELAY = 333'
+        assert json.loads(blocks[1].text)['research_budget'] == dict(admitted=1, succeeded=1, denied=0, remaining=1)
+
+    try:
+        asyncio.run(refresh())
+    finally:
+        server.evidence.close()
 
 
 def test_separate_gateway_traces_detect_repeated_import_in_mixed_result(bench_team, tmp_path):

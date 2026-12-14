@@ -30,6 +30,7 @@ def _explicit_waits(text, count, delay):
         return False
     return bool(re.search(
         rf"(?:\bwait schedule\s+(?:is|of)\s+{duration}|"
+        rf"{duration}\s+delay occurs (?:only )?between retryable (?:submissions|attempts)\b|"
         rf"\b{waits}\b(?:\s+(?:of|for|is|are|each|lasts?|lasting|up to|at|delay|duration|times|between)){{0,3}}"
         rf"[, :=-]+{duration}|"
         rf"{duration}[\s-]+(?:each|per wait|between|{waits})\b|"

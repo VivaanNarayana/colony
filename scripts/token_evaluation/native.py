@@ -416,12 +416,29 @@ def effective_guidance(protocol, task, guidance, record, *, terminal_writer=Fals
     return guidance
 
 
-def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
+def response_policy(protocol, task, configured, record, *, terminal_writer=False, cited_pages=None):
+    """Bind the reader presentation to the same configured policy at launch and replay."""
+    guidance = effective_guidance(protocol, task, configured, record,
+                                  terminal_writer=terminal_writer, cited_pages=cited_pages)
+    if (protocol['target'].get('cited_reader_schedule') and configured == runtime.TASK_GUIDANCE
+            and guidance == FINAL_READER and not terminal_writer
+            and reader_trace.current_schedule(record, task['question'])):
+        from colony.task_mcp import _question_prose
+        if re.search(r'\b(?:(?:after|since) (?:the )?(?:capture|snapshot|trace|initial read)|changed again)\b',
+                     _question_prose(task['question']), re.I):
+            return configured, False
+        return guidance, True
+    return guidance, False
+
+
+def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None,
+                  cited_schedule=False):
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
                    verified_reader=initial_trace.verified_reader(record),
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, terminal_writer))
-    suffix = initial_trace.prompt_suffix(record, protocol['target'], task['question'], terminal_writer, cited_pages)
+    suffix = initial_trace.prompt_suffix(record, protocol['target'], task['question'], terminal_writer, cited_pages,
+                                        cited_schedule=cited_schedule)
     return (body + suffix).encode("utf-8")
 
 
@@ -557,10 +574,11 @@ def execute_live(run_dir, authorization, auth_home):
                                 if cited_pages:
                                     writer.bound_facts = True
                                     writer.reserve_cited_save()
-                            guidance = effective_guidance(selected, task, guidance, record,
-                                                          terminal_writer=terminal_active, cited_pages=cited_pages)
+                            guidance, cited_schedule = response_policy(
+                                selected, task, guidance, record, terminal_writer=terminal_active, cited_pages=cited_pages)
                             prompt = _first_prompt(selected, task, guidance, record,
-                                                   terminal_writer=terminal_active, cited_pages=cited_pages)
+                                                   terminal_writer=terminal_active, cited_pages=cited_pages,
+                                                   cited_schedule=cited_schedule)
                             (root / "prompts").mkdir(exist_ok=True)
                             prompt_path = root / "prompts" / (ident + ".txt")
                             with prompt_path.open("xb") as stream:

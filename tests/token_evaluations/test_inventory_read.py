@@ -21,9 +21,9 @@ from scripts.token_evaluation import (
 from scripts.token_evaluation.research import Research
 
 
-@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single', 'reader'])
+@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single', 'reader', 'cited'])
 def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
-    current = enabled in ('parity', 'single', 'reader')
+    current = enabled in ('parity', 'single', 'reader', 'cited')
     catalog = Path(__file__).parent / 'fixtures/task-adapter-catalog.json'
     client = tmp_path / 'client.exe'
     client.write_bytes(b'local-only')
@@ -38,7 +38,8 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         *(['--verified-evidence-guidance'] if current or enabled == 'verified' else []),
         *(['--match-current-main'] if current else []),
         *(['--single-final-response'] if enabled == 'single' else []),
-        *(['--verified-reader-response'] if enabled == 'reader' else []),
+        *(['--verified-reader-response'] if enabled in ('reader', 'cited') else []),
+        *(['--cited-reader-schedule'] if enabled == 'cited' else []),
         '--initial-inventory-read' if enabled else '--match-main-preparation', '--output', str(output)])
 
     def target(python, repo, revision, *flags):
@@ -65,15 +66,20 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     assert frozen['target'].get('verified_evidence_guidance', False) is (current or enabled == 'verified')
     assert frozen['target'].get('single_final_response', False) is (enabled == 'single')
     assert 'single_final_response' not in baseline['target']
-    assert frozen['target'].get('verified_reader_response', False) is (enabled == 'reader')
+    assert frozen['target'].get('verified_reader_response', False) is (enabled in ('reader', 'cited'))
+    assert frozen['target'].get('cited_reader_schedule', False) is (enabled == 'cited')
+    assert 'cited_reader_schedule' not in baseline['target']
     assert 'verified_reader_response' not in baseline['target']
     if current:
         assert frozen['match_current_main'] is True
         equal = copy.deepcopy(frozen)
         equal['target'].pop('single_final_response', None)
         equal['target'].pop('verified_reader_response', None)
+        equal['target'].pop('cited_reader_schedule', None)
         equal['main_target'] = copy.deepcopy(equal['target'])
         protocol.validate_manifest(equal)
+        with pytest.raises(ValueError, match='require verified reader'):
+            protocol.validate_manifest(dict(equal, target=dict(equal['target'], cited_reader_schedule=True)))
         for key in ('verified_evidence_guidance', 'initial_inventory_read', 'initial_reader_trace'):
             changed = copy.deepcopy(frozen)
             del changed['main_target'][key]
@@ -81,6 +87,8 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
                 protocol.validate_manifest(changed)
         for target, option in [('main_target', {'single_final_response': True}),
                                ('main_target', {'verified_reader_response': True}),
+                               ('main_target', {'cited_reader_schedule': True}),
+                               ('target', {'cited_reader_schedule': False}),
                                ('target', {'verified_reader_response': False}),
                                ('target', {'verified_reader_response': True, 'single_final_response': True}),
                                ('target', {'single_final_response': False}),

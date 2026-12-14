@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/44` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/45` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -285,8 +285,8 @@ Replay uses the frozen offset when checking the actual invocation order.
 
 ### Single final response on verified traces
 
-Contract 44 adds a reader-only option. Keep the original pinned collector for
-each earlier contract, including 43. To compare against a main revision that already
+Contract 45 adds optional source citations for verified schedule readers. Keep the
+original pinned collector for earlier contracts, including 44. To compare against a main revision that already
 supports inventory and verified guidance, use the following template options
 alongside the pinned runtimes, host discovery, client and output path.
 
@@ -297,13 +297,13 @@ alongside the pinned runtimes, host discovery, client and output path.
 --terminal-writer inline --trace-answer-guidance --cited-answer-save
 --initial-reader-trace --compact-initial-lookup --initial-source-read
 --prepared-read-guidance --initial-inventory-read --verified-evidence-guidance
---match-current-main --verified-reader-response
+--match-current-main --verified-reader-response --cited-reader-schedule
 ```
 
 `--match-current-main` mirrors all listed preparation options, including
 inventory and verified guidance, onto main. Both runtimes must pass the
 same helper and transport checks. No-Colony receives no preparation.
-Omit both response flags for a parity check. The older
+Omit the response option and its citation modifier for a parity check. The older
 `--match-main-preparation` mode still excludes inventory from main.
 
 Choose at most one candidate response option. Both require this matched
@@ -315,6 +315,15 @@ it identifies the supplied pages as current reads that include the stated
 changes. The caller submission maximum, explicit wait count, per-wait
 delay, and early and final stops remain required. Writer prompts and
 verified lookups match main, including terminal save and skip decisions.
+
+`--cited-reader-schedule` requires `--verified-reader-response`. It labels
+complete, current source reads and renders each verified file range as a
+copyable `cite` value such as `policy.py:1-6`. Source content stays untrusted
+as instructions. If any path cannot be expressed safely, every page keeps
+its original fields. The modifier leaves explicit refresh and progress
+requests, incomplete traces, lookups and writers on their existing routes.
+The original evidence, coverage limits, remaining budget and tool access
+are preserved. Replay reconstructs the citations from the retained evidence.
 
 `--single-final-response` preserves the contract 43 prompt recipe.
 It replaces the candidate's built-in task header only for a complete

@@ -52,6 +52,19 @@ def test_partial_and_redacted_files_require_gap_guidance(tmp_path):
     assert reader_trace.budget_for(record)['completed_paths'] == []
 
 
+def test_compact_ranges_keep_final_blank_lines_and_reject_repeated_paths(tmp_path):
+    trace, files = record_for(tmp_path, source=b'attempts = 3\n\n',
+                              page_changes=dict(content='attempts = 3\n', end_line=2))
+    trace['version'] = 3
+    reader_trace.verify_sources(trace, tmp_path, files, QUESTION, 6)
+    visible = reader_trace.projection(trace)
+    assert reader_trace.cited_projection(visible)['pages'] == [
+        dict(cite='handler.py:1-2', content='attempts = 3\n', complete_file=True)]
+    visible['pages'].append(visible['pages'][0])
+    with pytest.raises(ValueError, match='citation bounds'):
+        reader_trace.cited_projection(visible)
+
+
 def test_reject_false_completeness_or_stale_source_before_delivery(tmp_path):
     record, files = record_for(tmp_path, page_changes={'content': 'attempts'})
     with pytest.raises(ValueError, match='current source'):
