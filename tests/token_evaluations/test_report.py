@@ -756,7 +756,8 @@ def test_no_call_cache_delta_is_private_and_separate_from_gross(run):
     for row in json.loads((root / 'masked/answers.json').read_text()):
         assert not {'matched_task_usage', 'matched_usage_totals', 'agent_messages', 'interim_messages',
                     'publication_diagnostics', 'read_overlap', 'prompt_sha256', 'verified_reader_response',
-                    'single_final_response', 'cited_reader_schedule', 'match_current_main'}.intersection(row)
+                    'single_final_response', 'cited_reader_schedule', 'scoped_lookup_returns',
+                    'match_current_main'}.intersection(row)
 
 
 def test_empty_interim_messages_and_cache_split_do_not_change_gross(run):

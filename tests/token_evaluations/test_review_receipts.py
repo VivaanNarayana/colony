@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -174,6 +175,63 @@ def test_honest_incomplete_answer_can_be_grounded_but_still_fails_task(subject):
     assert result["quality_state"] == "failed" and not result["answer_quality_successful"]
 
 
+def test_explicit_schedule_does_not_clear_an_unsupported_stop_claim(subject, tmp_path):
+    """Bind the review to the extra sentence independently of the wait diagnostic."""
+    from scripts.token_evaluation import answer_diagnostics, output, quality
+    from scripts.token_evaluation.review_service import CaseReview, Finding
+
+    root = Path(__file__).parent / 'fixtures'
+    worker = next(w for w in json.loads((root / 'task-adapter-catalog.json').read_bytes())['workloads']
+                  if w['id'] == 'worker')
+    task = next(t for t in worker['tasks'] if t['id'] == 'useful_hit')
+    row = subject[0]
+    row.update(case='a' * 32, question=task['question'], oracle=task['oracle'], rubric=prospective_rubric(task['rubric']))
+    row['question_sha256'] = hashlib.sha256(row['question'].encode()).hexdigest()
+    row['label_sha256'] = quality.digest(row['rubric'])
+    row['citation_sha256'] = quality.digest(row['oracle'])
+    row['output']['format'] = 'json'
+    row['output_instruction'] = output.instruction(row['output'])
+    row['output_sha256'] = quality.digest({k: row[k] for k in ('output', 'output_instruction')})
+    row['current_sources'] = []
+    pages = []
+    for name in ('executor.py', 'policy.py', 'dispatcher.py'):
+        text = (root / 'worker' / 'v1' / name).read_text(encoding='utf8')
+        source = dict(path=name, sha256=hashlib.sha256(text.encode()).hexdigest(), content=text)
+        row['current_sources'].append(source)
+        pages.append(dict(source, start=1, end=len(text.splitlines()), content=text.rstrip('\n')))
+    row['observed_current_evidence'] = pages
+    row['source_sha256'] = quality.digest(dict(snapshot='v1', files={p['path']: p['sha256'] for p in pages}))
+    schedule = ('With no overrides the priority job allows 4 submissions and up to 3 waits of 250 ms each. '
+                'The loop returns on a non-retryable result or on the fourth result.')
+    extra = 'No current source evidence specifies any other stop condition.'
+    refs = [f"{p['path']}:1-{p['end']}" for p in pages]
+    for facts, expected in (([schedule], 'passed'), ([schedule, extra], 'failed')):
+        answer = json.dumps(dict(facts=facts, sources=refs))
+        row.update(answer=answer, answer_sha256=hashlib.sha256(answer.encode()).hexdigest())
+        assert answer_diagnostics.check(answer, task, None) == {'explicit_wait_schedule': True}
+        desk = CaseReview(subject, packet_digest(subject), tmp_path, quality)
+        submission = judgments(subject)
+        for review in submission['reviews']:
+            case = review['cases'][0]
+            for key in ('correct', 'grounded'):
+                check = Finding(kind='support', claim_type='source', quote=schedule,
+                                references=' '.join(refs), rationale='Priority bound, propagation and returns.')
+                if expected == 'failed':
+                    set_verdict(case, key, 'failed')
+                    check = Finding(kind='counterexample', claim_type='source', quote=extra,
+                                    references='executor.py:3-6', rationale='Submit or sleep can raise out of the loop.')
+                case['findings'][case['judgments'][key]['evidence'][0]] = desk.finding(row, key, check)
+        validate_reviews(subject, submission)
+        result = assess(answer, row['output'], [review['cases'][0] for review in submission['reviews']])
+        assert result['quality_obligations'] == dict(complete='passed', correct=expected, grounded=expected,
+                                                     format='passed')
+        if expected == 'passed':
+            supported_review = submission
+        else:
+            with pytest.raises(ValueError, match='Review packet binding changed'):
+                validate_reviews(subject, supported_review)
+
+
 def test_task_omission_cannot_be_reported_as_a_grounding_failure(subject):
     bind_projection(subject[0], project([call("repository.fixture_search", {"query": "sample"})]))
     submission = procedural_reviews(subject)
@@ -245,9 +303,9 @@ def test_end_to_end_receipts_are_bound_and_reconstructed_from_raw_log(run, forge
     assert not (root / "must-not-exist.json").exists()
 
 
-@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44])
+@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45])
 def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subject, legacy_version):
-    assert CONTRACT == "colony.token-evaluation/45"
+    assert CONTRACT == "colony.token-evaluation/46"
     before = copy.deepcopy(subject)
     legacy = {"contract": f"colony.token-evaluation/{legacy_version}"}
     with pytest.raises(ValueError, match="original pinned collector"):

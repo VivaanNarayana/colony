@@ -67,6 +67,45 @@ def test_unrelated_lookup_does_not_receive_schedule_lead(question):
     assert not reader_trace.schedule_request(question)
     assert native._lookup_lead(dict(target, verified_evidence_guidance=True), question) == native._lookup_lead(
         target, question)
+    scoped = dict(target, verified_evidence_guidance=True, verified_reader_response=True, scoped_lookup_returns=True)
+    assert native._lookup_lead(scoped, question) == native._lookup_lead({}, question)
+
+
+def test_scoped_returns_only_change_verified_schedule_lookups(prepared):
+    spec, task, _ = prepared
+    del spec['target']['single_final_response']
+    spec['target'].update(compact_initial_lookup=True, verified_reader_response=True, cited_reader_schedule=True)
+    candidate = dict(spec, target=dict(spec['target'], scoped_lookup_returns=True))
+    task['question'] = 'For the same setup, give the submission bound and wait schedule.'
+    base = runtime.TASK_GUIDANCE
+
+    def render(protocol, *, request=task, guidance=base, verified=True):
+        return native._prompt(protocol, request, guidance, verified_reader=verified)
+
+    prior = render(spec)
+    current = render(candidate)
+    assert native.VERIFIED_SCHEDULE_LEAD in prior
+    assert current == prior.replace(native.VERIFIED_SCHEDULE_LEAD, native.SCOPED_LOOKUP_LEAD)
+    for clause in ('Describe early and final returns without ruling out other exits.',
+                   'max caller submissions, numeric wait count and delay', 'No confirmation reads.',
+                   'Cite paths and ranges.', 'Read only for gaps, requested refresh or later changes.'):
+        assert current.count(clause) == 1
+    assert 'exception' not in current and '4 attempts' not in current and '250 ms' not in current
+    assert render(candidate, verified=False) == render(spec, verified=False)
+    assert render(candidate, guidance='Project policy') == render(spec, guidance='Project policy')
+    for changed in (dict(task, phase='learn'), dict(task, host_intent={'direct_path': 'other.py'})):
+        assert render(candidate, request=changed) == render(spec, request=changed)
+    for suffix in ('Refresh the source.', 'Read it again.', 'Give progress updates.',
+                   'The policy changed since capture.', 'The settings changed again.',
+                   'What if submission raises an exception?'):
+        changed = dict(task, question=task['question'] + ' ' + suffix)
+        assert render(candidate, request=changed) == render(spec, request=changed)
+    for flag in ('prepared_read_guidance', 'compact_initial_lookup', 'verified_evidence_guidance'):
+        disabled = dict(candidate, target=dict(candidate['target'], **{flag: False}))
+        assert native.SCOPED_LOOKUP_LEAD not in render(disabled)
+    for outcome in ('expired', 'ineligible', 'changed', 'declined'):
+        record = dict(kind='lookup', outcome=outcome, suffix='')
+        assert native._first_prompt(candidate, task, base, record) == native._first_prompt(spec, task, base, record)
 
 
 @pytest.mark.parametrize('count, delay, fact, expected', [
@@ -244,6 +283,7 @@ def test_single_response_header_cost(monkeypatch):
         pytest.skip('Pinned tokenizer required for prompt cost checks')
     monkeypatch.setenv('COLONY_CONTEXT_TOKENIZER', path)
     count = _counter(ContextBudget(encoding='o200k_base'))
+    assert count(native.SCOPED_LOOKUP_LEAD) <= count(native.VERIFIED_SCHEDULE_LEAD)
     assert count(reader_trace.CURRENT_SCHEDULE_LEAD) <= count(reader_trace.SCHEDULE_LEAD)
     assert count(runtime.TASK_GUIDANCE) <= count(native.FINAL_WRITER) - 14
     for header, limit in [(native.FINAL_READER, 5), (native.FINAL_WRITER, 14)]:

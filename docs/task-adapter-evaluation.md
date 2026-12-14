@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/45` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/46` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -285,8 +285,8 @@ Replay uses the frozen offset when checking the actual invocation order.
 
 ### Single final response on verified traces
 
-Contract 45 adds optional source citations for verified schedule readers. Keep the
-original pinned collector for earlier contracts, including 44. To compare against a main revision that already
+Contract 46 adds optional guidance about returns for verified schedule lookups.
+Keep the original pinned collector for earlier contracts, including 45. To compare against a main revision that already
 supports inventory and verified guidance, use the following template options
 alongside the pinned runtimes, host discovery, client and output path.
 
@@ -298,12 +298,13 @@ alongside the pinned runtimes, host discovery, client and output path.
 --initial-reader-trace --compact-initial-lookup --initial-source-read
 --prepared-read-guidance --initial-inventory-read --verified-evidence-guidance
 --match-current-main --verified-reader-response --cited-reader-schedule
+--scoped-lookup-returns
 ```
 
 `--match-current-main` mirrors all listed preparation options, including
 inventory and verified guidance, onto main. Both runtimes must pass the
 same helper and transport checks. No-Colony receives no preparation.
-Omit the response option and its citation modifier for a parity check. The older
+Omit the response option and both modifiers for a parity check. The older
 `--match-main-preparation` mode still excludes inventory from main.
 
 Choose at most one candidate response option. Both require this matched
@@ -313,8 +314,18 @@ three-arm configuration.
 independent version 3 reader traces. For verified caller wait schedules
 it identifies the supplied pages as current reads that include the stated
 changes. The caller submission maximum, explicit wait count, per-wait
-delay, and early and final stops remain required. Writer prompts and
-verified lookups match main, including terminal save and skip decisions.
+delay, and early and final stops remain required. Writer prompts match
+main, including terminal save and skip decisions.
+
+`--scoped-lookup-returns` requires `--verified-reader-response`. On a verified
+compact lookup asking for a submission limit and wait schedule, it asks for
+the early and final returns without ruling out other exits. An exception from
+an injected call can leave the loop before either return. The guidance
+does not ask the reader to enumerate hypothetical exceptions. Explicit
+exception questions, refresh and progress requests, later changes and custom
+guidance keep their existing routes. The lookup evidence, citation requirements
+and read budget are unchanged. Omit this modifier to keep lookup prompts
+identical to main for the same evidence.
 
 `--cited-reader-schedule` requires `--verified-reader-response`. It labels
 complete, current source reads and renders each verified file range as a

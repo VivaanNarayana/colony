@@ -21,9 +21,10 @@ from scripts.token_evaluation import (
 from scripts.token_evaluation.research import Research
 
 
-@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single', 'reader', 'cited'])
+@pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single', 'reader', 'cited', 'scoped', 'both'])
 def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
-    current = enabled in ('parity', 'single', 'reader', 'cited')
+    reader = enabled in ('reader', 'cited', 'scoped', 'both')
+    current = enabled in ('parity', 'single') or reader
     catalog = Path(__file__).parent / 'fixtures/task-adapter-catalog.json'
     client = tmp_path / 'client.exe'
     client.write_bytes(b'local-only')
@@ -38,8 +39,9 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         *(['--verified-evidence-guidance'] if current or enabled == 'verified' else []),
         *(['--match-current-main'] if current else []),
         *(['--single-final-response'] if enabled == 'single' else []),
-        *(['--verified-reader-response'] if enabled in ('reader', 'cited') else []),
-        *(['--cited-reader-schedule'] if enabled == 'cited' else []),
+        *(['--verified-reader-response'] if reader else []),
+        *(['--cited-reader-schedule'] if enabled in ('cited', 'both') else []),
+        *(['--scoped-lookup-returns'] if enabled in ('scoped', 'both') else []),
         '--initial-inventory-read' if enabled else '--match-main-preparation', '--output', str(output)])
 
     def target(python, repo, revision, *flags):
@@ -66,8 +68,10 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     assert frozen['target'].get('verified_evidence_guidance', False) is (current or enabled == 'verified')
     assert frozen['target'].get('single_final_response', False) is (enabled == 'single')
     assert 'single_final_response' not in baseline['target']
-    assert frozen['target'].get('verified_reader_response', False) is (enabled in ('reader', 'cited'))
-    assert frozen['target'].get('cited_reader_schedule', False) is (enabled == 'cited')
+    assert frozen['target'].get('verified_reader_response', False) is reader
+    assert frozen['target'].get('cited_reader_schedule', False) is (enabled in ('cited', 'both'))
+    assert frozen['target'].get('scoped_lookup_returns', False) is (enabled in ('scoped', 'both'))
+    assert 'scoped_lookup_returns' not in baseline['target']
     assert 'cited_reader_schedule' not in baseline['target']
     assert 'verified_reader_response' not in baseline['target']
     if current:
@@ -76,10 +80,13 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         equal['target'].pop('single_final_response', None)
         equal['target'].pop('verified_reader_response', None)
         equal['target'].pop('cited_reader_schedule', None)
+        equal['target'].pop('scoped_lookup_returns', None)
         equal['main_target'] = copy.deepcopy(equal['target'])
         protocol.validate_manifest(equal)
         with pytest.raises(ValueError, match='require verified reader'):
             protocol.validate_manifest(dict(equal, target=dict(equal['target'], cited_reader_schedule=True)))
+        with pytest.raises(ValueError, match='require verified reader'):
+            protocol.validate_manifest(dict(equal, target=dict(equal['target'], scoped_lookup_returns=True)))
         for key in ('verified_evidence_guidance', 'initial_inventory_read', 'initial_reader_trace'):
             changed = copy.deepcopy(frozen)
             del changed['main_target'][key]
@@ -88,6 +95,8 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         for target, option in [('main_target', {'single_final_response': True}),
                                ('main_target', {'verified_reader_response': True}),
                                ('main_target', {'cited_reader_schedule': True}),
+                               ('main_target', {'scoped_lookup_returns': True}),
+                               ('target', {'scoped_lookup_returns': False}),
                                ('target', {'cited_reader_schedule': False}),
                                ('target', {'verified_reader_response': False}),
                                ('target', {'verified_reader_response': True, 'single_final_response': True}),

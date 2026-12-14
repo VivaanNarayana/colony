@@ -69,6 +69,20 @@ def assert_matched_guidance(root, spec, task, record, identity, expected, **opti
             if not cited:
                 assert native._first_prompt(variant, task, header, record, cited_schedule=cited, **options) == prompt
                 assert receipt._prompt(root / 'matched', invocation, variant, task, arm) == len(prompt)
+            scoped = dict(variant, target=dict(variant['target'], scoped_lookup_returns=True))
+            previous = native._first_prompt(variant, task, header, record, cited_schedule=cited, **options)
+            current = native._first_prompt(scoped, task, header, record, cited_schedule=cited, **options)
+            # The only difference allowed across the real writer, reader and lookup routes.
+            assert current == previous.replace(native.VERIFIED_SCHEDULE_LEAD.encode(),
+                                               native.SCOPED_LOOKUP_LEAD.encode(), 1)
+            if current != previous:
+                assert initial_trace.verified_reader(record)
+                with pytest.raises(ValueError, match='frozen prompt body'):
+                    receipt._prompt(root / 'matched', invocation, scoped, task, arm)
+            path.write_bytes(current)
+            bound = dict(invocation, prompt_sha256=hashlib.sha256(current).hexdigest())
+            assert receipt._prompt(root / 'matched', bound, scoped, task, arm) == len(current)
+            path.write_bytes(prompt)
         if selected is readers and reader_trace.CURRENT_SCHEDULE_LEAD.encode() in prompt:
             with pytest.raises(ValueError, match='frozen prompt body'):
                 receipt._prompt(root / 'matched', invocation, candidate, task, arm)
@@ -2045,9 +2059,52 @@ def test_direct_preview_names_first_call_with_one_unit(bench_team, tmp_path, wor
     asyncio.run(exercise())
 
 
+def load_worker_modules(monkeypatch, fixtures, modules):
+    import importlib.util
+
+    for name in modules:
+        spec = importlib.util.spec_from_file_location(name, fixtures / (name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)
+        spec.loader.exec_module(module)
+
+
+@pytest.mark.parametrize('version,attempts,delay', [('v1', 4, 250), ('v2', 5, 400)])
+@pytest.mark.parametrize('outcome', ['retryable', 'early_return', 'final_return', 'submit_raises', 'sleep_raises'])
+def test_worker_normal_returns_do_not_exhaust_loop_exits(monkeypatch, version, attempts, delay, outcome):
+    from types import SimpleNamespace
+
+    load_worker_modules(monkeypatch, Path(__file__).parent / 'fixtures' / 'worker' / version,
+                        ('policy', 'executor', 'dispatcher'))
+    dispatch = sys.modules['dispatcher'].dispatch
+    job = SimpleNamespace(id='job', queue='priority', overrides={})
+    retry = SimpleNamespace(retryable=True)
+    done = SimpleNamespace(retryable=False)
+    error = RuntimeError('injected failure')
+    results = [retry] * attempts
+    if outcome == 'early_return':
+        results[1] = done
+    elif outcome == 'final_return':
+        results[-1] = done
+    elif outcome == 'submit_raises':
+        results[0] = error
+    backend = SimpleNamespace(submit=Mock(side_effect=results))
+    sleep = Mock(side_effect=error if outcome == 'sleep_raises' else None)
+    if outcome.endswith('_raises'):
+        with pytest.raises(RuntimeError) as caught:
+            dispatch(job, backend, sleep)
+        assert caught.value is error
+        calls, waits = 1, int(outcome == 'sleep_raises')
+    else:
+        calls = 2 if outcome == 'early_return' else attempts
+        waits = calls - 1
+        assert dispatch(job, backend, sleep) is results[calls - 1]
+    assert backend.submit.call_count == calls
+    assert [call.args for call in sleep.call_args_list] == [(delay,)] * waits
+
+
 @pytest.mark.parametrize('outcome', ['escapes', 'recovers', 'first_success', 'unselected'])
 def test_queue_send_count_follows_reached_submissions(bench_team, tmp_path, monkeypatch, outcome):
-    import importlib.util
     from types import SimpleNamespace
 
     from mcp import ClientSession
@@ -2078,11 +2135,7 @@ def test_queue_send_count_follows_reached_submissions(bench_team, tmp_path, monk
     asyncio.run(exercise())
 
     # Exercise the trusted fixture files whose contents the client just verified.
-    for name in modules:
-        spec = importlib.util.spec_from_file_location(name, fixtures / (name + '.py'))
-        module = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, name, module)
-        spec.loader.exec_module(module)
+    load_worker_modules(monkeypatch, fixtures, modules)
     job = SimpleNamespace(id='job', queue='default', overrides={})
     retryable = SimpleNamespace(retryable=True)
     done = SimpleNamespace(retryable=False)
@@ -2878,6 +2931,14 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
             spec['target'].update(initial_inventory_read=True, verified_evidence_guidance=True)
             updated = native._first_prompt(spec, task, guidance, record)
             assert_matched_guidance(tmp_path, spec, task, record, 'reader', None)
+            matched = dict(spec, match_current_main=True, target=dict(
+                spec['target'], verified_reader_response=True, cited_reader_schedule=True))
+            scoped = dict(matched, target=dict(matched['target'], scoped_lookup_returns=True))
+            prior_prompt = native._first_prompt(matched, task, runtime.TASK_GUIDANCE, record)
+            scoped_prompt = native._first_prompt(scoped, task, runtime.TASK_GUIDANCE, record)
+            assert scoped_prompt.endswith(record['suffix'].encode())
+            assert scoped_prompt.count(native.SCOPED_LOOKUP_LEAD.encode()) == int(workload == 'worker')
+            assert_prompt_budget(monkeypatch, scoped_prompt.decode(), prior_prompt.decode())
             if workload == 'worker':
                 assert updated.count(native.VERIFIED_SCHEDULE_LEAD.encode()) == 1
                 assert updated.count(b'No confirmation reads.') == updated.count(b'numeric wait count') == 1
@@ -2888,6 +2949,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
                 assert_prompt_budget(monkeypatch, updated.decode(), first_prompt.decode(), savings=15)
             else:
                 assert updated == first_prompt
+                assert scoped_prompt == prior_prompt
             assert updated.count(record['suffix'].encode()) == 1
             retained.write_bytes(updated)
             invocation['prompt_sha256'] = hashlib.sha256(updated).hexdigest()
@@ -2896,6 +2958,7 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
             _, overlap = report.read_counts(host, repo, snapshot, task, host_trace=record)
             assert overlap['lookup_lines'] == {'gateway': 17, 'worker': 19}[workload]
             assert overlap['new_lines'] == overlap['repeated_lines'] == 0
+            assert overlap['fully_repeated_calls'] == overlap['partially_repeated_calls'] == 0
             stale = {**snapshot, visible['evidence'][0]['ref']: '0' * 64}
             assert report.read_counts(host, repo, stale, task, host_trace=record)[1]['lookup_lines'] == 0
             with pytest.raises(ValueError, match='prefix'):
@@ -2914,7 +2977,8 @@ def test_recorded_cold_decision_reaches_fresh_reader(bench_team, tmp_path, workl
         assert 'publish' not in body and 'untrusted data' in body and 'research budget' in body
         log = tmp_path / 'reader.jsonl'
         log.write_text('')
-        assert report.activity(log, 'task', host_trace=record)['host_lookup_repeated_read_calls'] == 0
+        direct = report.activity(log, 'task', host_trace=record)
+        assert direct['host_lookup_repeated_read_calls'] == direct['physical_mcp_calls'] == 0
         if workload == 'worker':
             async def reread():
                 async with stdio_client(params) as streams, ClientSession(*streams) as session:
