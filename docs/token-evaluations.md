@@ -84,6 +84,42 @@ before evaluating models. The evaluator never executes supplied fixture code.
   questions or exact source hashes. This cannot detect omitted catalogs or
   paraphrases. Keep exposure records and reserve fresh tasks for confirmation.
 
+### Checking four repetitions together
+
+After each offset has run in its own directory, use the same pinned
+collector to rebuild the four reports from their journals and bound reviews.
+The command is offline. It reads evidence and creates a new summary file.
+On Windows use a private directory on D for evaluation data.
+
+```sh
+python scripts/token_evaluation.py balanced-report \
+  --input run0 quality0.json --input run1 quality1.json \
+  --input run2 quality2.json --input run3 quality3.json \
+  --output balanced.json
+```
+
+Supply all four offsets exactly once. The frozen protocols must match
+apart from arm order. The report checks for distinct launch directories,
+complete native accounting and two distinct reviewer sessions per scored
+rotation. It rejects reused review sessions across rotations. Keep each
+answer-guidance setting in its own set of four runs.
+
+For a stopped rotation, use e.g. `--input run2 -`. The summary retains
+the attempt count and known gross subtotal, marks the batch partial,
+leaves pooled rates null and returns a nonzero exit status. It never
+retries a session or invents a token count. The measured-run range
+remains visible.
+
+For each metric, positive `saved` means memory off consumed more tokens.
+The pooled rate divides total savings by the total memory-off count.
+`consistent_qualified_savings` requires positive overall savings and
+positive savings on verified reader pairs in every quality-qualified
+rotation, with all four present. Gross and uncached results are separate.
+The single-run acceptance gate still uses gross tokens. When the main and
+candidate runtimes match, `within_control_variation` flags a measured
+difference no larger in magnitude than the main versus candidate gap in
+that rotation. Inspect these flags before interpreting small effects.
+
 ## Validated answer delivery in contract 48
 
 With prepared read guidance and compact initial lookup enabled, the task host

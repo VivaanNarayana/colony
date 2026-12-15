@@ -667,7 +667,7 @@ def mask(run_dir, output_dir, *, saved_findings=False):
     return {"answers": str(output / "answers.json"), "private_map": str(output / "private-map.json")}
 
 
-def report(run_dir, quality_path, output_path):
+def build_report(run_dir, quality_path):
     run, manifest, rows = _load(run_dir)
     root = Path(run_dir)
     collection = _read(root / "collection.json") if (root / "collection.json").exists() else {}
@@ -905,7 +905,8 @@ def report(run_dir, quality_path, output_path):
               "native_evidence": native, "harness_complete": True, "quality_complete": quality_complete,
               "answer_quality_complete": answer_quality_complete,
               "task_completion_complete": all(r["quality_obligations"]["complete"] == "passed" for r in rows),
-              "correctness_complete": all(r["quality_obligations"]["correct"] == "passed" for r in rows),
+              "correctness_complete": all(r["quality_obligations"]["correct"] == "passed"
+                                          and r["ordered_result"] in {"matched", "not_requested"} for r in rows),
               "grounding_complete": all(r["quality_obligations"]["grounded"] == "passed" for r in rows),
               "mechanism_complete": mechanism_complete, "workflow_success": quality_complete,
               "controlled_mechanism_pass": controlled_pass,
@@ -930,6 +931,11 @@ def report(run_dir, quality_path, output_path):
                               "Semantic correctness and grounding are fallible independent agent judgments, not deterministic proofs.",
                               "Reviewer configuration and context separation are declared, not attested.",
                               "No-Colony initial empty-store proof means no memory configured."]}
+    return result
+
+
+def report(run_dir, quality_path, output_path):
+    result = build_report(run_dir, quality_path)
     path = Path(output_path)
     with path.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2)

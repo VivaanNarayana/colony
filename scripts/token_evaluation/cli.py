@@ -389,6 +389,10 @@ def parser():
     command.add_argument("--review", required=True)
     command.add_argument("--notes")
     command.add_argument("--output", required=True)
+    command = commands.add_parser("balanced-report", help="Replay four matched rotations and assess consistency")
+    command.add_argument("--input", nargs=2, action="append", required=True, metavar=("RUN", "QUALITY"),
+                         help="Repeat once per offset. For a stopped collection supply - instead of QUALITY.")
+    command.add_argument("--output", required=True)
     command = commands.add_parser("report", help="Verify complete accounting and mechanical checks; unresolved semantics block acceptance")
     command.add_argument("--run", required=True)
     command.add_argument("--quality", required=True)
@@ -424,6 +428,10 @@ def main(argv=None):
             value = {"human_notes": bind_human_notes(args.packet, args.notes, args.output)}
         elif args.command == "human-review":
             value = {"human_review": human_review(args.packet, args.review, args.output, args.notes)}
+        elif args.command == "balanced-report":
+            from .repetitions import balanced_report
+            value = balanced_report(args.input)
+            _write(args.output, value)
         else:
             value = report.report(args.run, args.quality, args.output)
         print(json.dumps(value, indent=2, ensure_ascii=False))

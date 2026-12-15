@@ -98,15 +98,19 @@ def call(name, payload, arguments=None):
 
 @pytest.fixture
 def campaign(tmp_path, monkeypatch, request):
+    return make_campaign(tmp_path, monkeypatch, ordered=getattr(request, "param", False))
+
+
+def make_campaign(tmp_path, monkeypatch, *, ordered=False, offset=0):
     # Drive the actual writer and replay machinery with deterministic synthetic workers.
     spec = configuration(tmp_path)
-    ordered = getattr(request, "param", False)
+    spec["arm_order_offset"] = offset
     if ordered:
         spec["output"]["ordered_results"] = True
     raw = b"VALUE = 42\n"
     sha = hashlib.sha256(raw).hexdigest()
     source = tmp_path / "source/v1/value.py"
-    source.parent.mkdir(parents=True)
+    source.parent.mkdir(parents=True, exist_ok=True)
     source.write_bytes(raw)
     workload = spec["workloads"][0]
     oracle = {"facts": {"value": 42}, "unsupported_claims_fail": True, "stale_snapshot_fails": True,
@@ -119,9 +123,10 @@ def campaign(tmp_path, monkeypatch, request):
                                 rubric=workload["tasks"][0]["rubric"])
                            for phase, scenario in [("learn", "cold_learning"), ("reuse", "direct_read")]])
     spec["limits"].update(max_attempts=8, gross_token_stop=5000, disk_bytes=10_000_000)
-    root = tmp_path / "run"
-    put(tmp_path / "manifest.json", spec)
-    runner.prepare(tmp_path / "manifest.json", root)
+    root = tmp_path / f"run-{offset}"
+    manifest_file = tmp_path / f"manifest-{offset}.json"
+    put(manifest_file, spec)
+    runner.prepare(manifest_file, root)
     put(root / "preflight.json", dict(ok=True, native_ready=True, protocol_sha256=protocol.digest(spec)))
     put(tmp_path / "auth/auth.json", {})
     servers = []
@@ -189,6 +194,8 @@ def score(root, name, disagreement=None):
     assert all(row["observed_current_evidence"] == public[0]["observed_current_evidence"] for row in public)
     assert all(row["tool_receipts"][-1]["tool"] == "source.read" for row in public)
     advice = judgments(public)
+    for review in advice["reviews"]:
+        review["session_id"] += "-" + root.name
     if disagreement:
         private = json.loads((packet / "private-map.json").read_text())
         label = next(r["case"] for r in private if r["id"] == disagreement)
@@ -355,6 +362,7 @@ def test_replay_refuses_removal_of_memory_disable_switch(campaign):
 @pytest.mark.parametrize("campaign", protocol.FOUR_ARMS, indirect=True)
 def test_ordered_results_override_unanimous_false_pass(campaign, request):
     result = score(campaign[0], "ordered")
+    assert not result["correctness_complete"]
     changed = request.node.callspec.params["campaign"]
     for row in result["attempts"]:
         wrong = row["arm"] == changed
