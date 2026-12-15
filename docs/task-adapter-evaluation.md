@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/42` requires an explicit `--adapter ordinary|task`
+Contract `colony.token-evaluation/46` requires an explicit `--adapter ordinary|task`
 and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
@@ -283,6 +283,76 @@ reader guidance fixed. Repeat with template option `--arm-order-offset` set to
 Replay uses the frozen offset when checking the actual invocation order.
 
 
+### Single final response on verified traces
+
+Contract 46 adds optional guidance about returns for verified schedule lookups.
+Keep the original pinned collector for earlier contracts, including 45. To compare against a main revision that already
+supports inventory and verified guidance, use the following template options
+alongside the pinned runtimes, host discovery, client and output path.
+
+```text
+--adapter task --main-adapter task --track natural --format json
+--answer-policy last_agent_message --research-calls 6
+--startup-file-list --initial-caller-trace --initial-lookup
+--terminal-writer inline --trace-answer-guidance --cited-answer-save
+--initial-reader-trace --compact-initial-lookup --initial-source-read
+--prepared-read-guidance --initial-inventory-read --verified-evidence-guidance
+--match-current-main --verified-reader-response --cited-reader-schedule
+--scoped-lookup-returns
+```
+
+`--match-current-main` mirrors all listed preparation options, including
+inventory and verified guidance, onto main. Both runtimes must pass the
+same helper and transport checks. No-Colony receives no preparation.
+Omit the response option and both modifiers for a parity check. The older
+`--match-main-preparation` mode still excludes inventory from main.
+
+Choose at most one candidate response option. Both require this matched
+three-arm configuration.
+
+`--verified-reader-response` asks for final JSON only on complete,
+independent version 3 reader traces. For verified caller wait schedules
+it identifies the supplied pages as current reads that include the stated
+changes. The caller submission maximum, explicit wait count, per-wait
+delay, and early and final stops remain required. Writer prompts match
+main, including terminal save and skip decisions.
+
+`--scoped-lookup-returns` requires `--verified-reader-response`. On a verified
+compact lookup asking for a submission limit and wait schedule, it asks for
+the early and final returns without ruling out other exits. An exception from
+an injected call can leave the loop before either return. The guidance
+does not ask the reader to enumerate hypothetical exceptions. Explicit
+exception questions, refresh and progress requests, later changes and custom
+guidance keep their existing routes. The lookup evidence, citation requirements
+and read budget are unchanged. Omit this modifier to keep lookup prompts
+identical to main for the same evidence.
+
+`--cited-reader-schedule` requires `--verified-reader-response`. It labels
+complete, current source reads and renders each verified file range as a
+copyable `cite` value such as `policy.py:1-6`. Source content stays untrusted
+as instructions. If any path cannot be expressed safely, every page keeps
+its original fields. The modifier leaves explicit refresh and progress
+requests, incomplete traces, lookups and writers on their existing routes.
+The original evidence, coverage limits, remaining budget and tool access
+are preserved. Replay reconstructs the citations from the retained evidence.
+
+`--single-final-response` preserves the contract 43 prompt recipe.
+It replaces the candidate's built-in task header only for a complete
+independent version 3 reader trace or an inline writer with a reserved,
+copyable cited batch. If evidence suffices, the model is asked to give
+only the final JSON. The writer's JSON includes the explicit save or skip.
+An explicit refresh or progress request keeps the original prompt.
+Lookups, empty-memory fallbacks, direct and default reads, inventories,
+and incomplete traces retain their existing guidance.
+
+The host keeps the configured guidance and hashes the effective header.
+Replay derives the expected wording from the selected route and checks
+the retained prompt, evidence frame and budget. Tools remain available
+for real gaps and subsequent changes. Unsupported claims, publication
+rules and scoring are unchanged. Compare gross and uncached totals across
+all attempts including any progress messages and later reads. A lower
+message count alone does not establish token savings.
+
 ### Verified evidence guidance
 
 Contract 42 tells readers to use verified current lines directly on compact
@@ -292,7 +362,11 @@ changes after capture still warrant research within the remaining allowance.
 The prompt preserves numeric wait counts, delays and both stopping conditions.
 Use the original pinned collector for contract 41 receipts.
 
-Private attempt records now include `agent_messages`. For task-adapter
+Private attempt records include `agent_messages`. The `interim_messages`
+counts classify messages before the last into whitespace or empty strings,
+JSON placeholders with empty facts and sources, and other text. The last
+category can include progress updates. Every message remains charged.
+For task-adapter
 attempts, `read_overlap` compares each model read or trace with earlier
 verified lines, including complete compact lookups. The key is file path,
 current content hash and line number. Only verified lines count. Mixed batches
@@ -304,8 +378,19 @@ direct requests and null when intent is unknown.
 The private `matched_task_usage` table pairs the candidate with each baseline
 by workload and task. It shows candidate minus baseline differences, prompt
 hashes, message and MCP call counts, and whether cache credit changed without
-any model MCP calls. Incomplete receipts retain their known attempt totals
-with null paired deltas. No diagnostic changes evidence credit or scoring.
+any model MCP calls. `matched_usage_totals` sums complete pairs for each
+baseline and separately reports pairs where each side is below 15,000 gross
+tokens. Incomplete receipts retain their known attempt totals with null
+paired deltas and a separate incomplete pair count. No diagnostic changes
+evidence credit or scoring.
+
+For verified startup accounting, `activity.research_remaining` is the
+balance after admitted units. A zero balance can follow successful reads
+without any denied call. Private `publication_diagnostics.catalog_refresh`
+reports a schema change and whether the returned schema matches the
+research-only tool list after an observed notification. It is null without
+ordered, hash-bound observations. This records a server response, with no
+claim about what the model saw. It never enters reviewer packets.
 
 Contract 41 introduced the candidate-only flag `--verified-evidence-guidance`.
 It defaults off and requires `--initial-inventory-read` and its preparation
@@ -326,9 +411,10 @@ and checks explicit wait counts and per-wait milliseconds against the frozen
 oracle after collection. This conservative text check can miss paraphrases.
 It never contributes to grading, research allowance or handoff credit.
 
-For either prepared arm, the first trace receipt can include the fixed
-`coverage_note` shown in a verified version 3 prompt. Use the receipt only
-to check claims about the trace's limits. Repository claims still require
+For either prepared arm, contract `colony.review-tool-receipts/8` pairs
+the first verified version 3 trace's fixed `coverage_note` with
+`source_origin=current_reads_supplied_before_answer`. These establish
+the trace's provenance and limits. Repository claims still require
 observed lines. Rebuilding the receipt checks the retained prompt, current
 snapshot and task identity. Finding-only reviews omit these receipts.
 

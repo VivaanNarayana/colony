@@ -47,6 +47,25 @@ def test_wire_hashes_follow_observed_refresh_order(tmp_path):
     assert 'wire_sha256' not in observe(tmp_path, events)
 
 
+def test_only_ordered_hash_bound_catalog_refresh_can_show_research_only(tmp_path):
+    # A completed last read can exhaust the allowance without a denied request.
+    before = [dict(event='catalog_size', bytes=2774, sha256='a' * 64),
+              dict(event='schema_size', bytes=1670, sha256='b' * 64), EVENTS[0]]
+    after = [dict(event='catalog_size', bytes=288, sha256='c' * 64),
+             dict(event='schema_size', bytes=97,
+                  sha256='cc2d8b7c786f37dbaa0e87bf9c755767232ffd3a679973b90542492674a618dc'),
+             dict(event='tool_catalog', publish_present=False, after_notification=True)]
+    notice, read = EVENTS[1:3]
+    events = before + [notice, read] + after
+    result = observe(tmp_path, events)
+    assert result['catalog_refresh'] == dict(schema_changed=True, research_only=True)
+    assert result['model_visible_catalog'] == 'unobserved'
+    assert observation(tmp_path, 'attempt', '0' * 64)['catalog_refresh'] is None
+    for incomplete in (before + [read], before + after, events[:-1], events + [notice],
+                       before + [notice] + after[::-1], [notice, read] + after):
+        assert observe(tmp_path, incomplete)['catalog_refresh'] is None
+
+
 def test_partial_attempts_do_not_invent_outcomes_or_preserve_stale_refresh(tmp_path):
     events = EVENTS + [{'event': 'publication_attempt'}, {'event': 'tools_list_changed'}]
     result = observe(tmp_path, events)
@@ -87,7 +106,7 @@ def test_event_order_bounds_and_truncation_fail_closed(tmp_path):
 
 def test_new_collector_does_not_reinterpret_historical_protocols(tmp_path):
     spec = manifest(tmp_path)
-    assert spec['contract'] == 'colony.token-evaluation/42'
+    assert spec['contract'] == 'colony.token-evaluation/46'
     for version in (15, 16, 19, 33):
         with pytest.raises(ValueError, match='original pinned collector'):
             validate_contract({**spec, 'contract': f'colony.token-evaluation/{version}'})

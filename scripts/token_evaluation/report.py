@@ -33,7 +33,7 @@ from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
 from .tool_receipts import collect as collect_tool_receipts
 from .tool_receipts import digest as receipt_digest
-from .usage import matched_task_usage, native_usage
+from .usage import matched_task_usage, matched_totals, message_counts, native_usage
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "gross_tokens",
           "uncached_input_plus_output")
@@ -271,6 +271,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                          'Research quota receipts disagree with the startup charge')
             _require(counts['research_unresolved_units'] == 0,
                      'Startup accounting requires complete research quota receipts')
+            counts['research_remaining'] = remaining
     return counts
 
 
@@ -413,8 +414,7 @@ def _load(run_dir):
                      "Host caller trace outside admitted task scope")
             if not initial_trace.reader_record(host_trace):
                 _require(host_trace['arguments']['paths'][0] in current['files'], "Unexpected caller root")
-        messages = sum(e.get('type') == 'item.completed' and e.get('item', {}).get('type') == 'agent_message'
-                       for e in event_values)
+        messages, interim = message_counts(event_values)
         requests = [[item.get(k) for k in ('server', 'tool', 'arguments')]
                     for event in event_values if event.get('type') == 'item.completed'
                     and (item := event.get('item', {})).get('type') == 'mcp_tool_call']
@@ -422,6 +422,7 @@ def _load(run_dir):
             root, manifest, invocation, task, current, event_values)
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
                      "state": state, "seconds": seconds, "phase": task["phase"], "agent_messages": messages,
+                     "interim_messages": interim,
                      "question_sha256": hashlib.sha256(task["question"].encode("utf-8")).hexdigest(),
                      "output_sha256": digest({"output": manifest["output"],
                                               "output_instruction": instruction(manifest["output"])}),
@@ -797,6 +798,7 @@ def report(run_dir, quality_path, output_path):
                       / arms["main"]["known_usage"]["uncached_input_plus_output"]
                       if arms["main"]["known_usage"]["uncached_input_plus_output"] else None}
                      if primary["quality_qualified"] else None)
+    pairs = matched_task_usage(rows, FIELDS)
     result = {"contract": CONTRACT, "protocol_sha256": run["protocol_sha256"],
               'adapter_selection': {arm: ('none' if arm == 'no_colony' else
                     arm_protocol(manifest, arm).get('target', {}).get('adapter', 'ordinary')) for arm in evaluation_arms(manifest)},
@@ -818,7 +820,7 @@ def report(run_dir, quality_path, output_path):
                                               if r['arm'] == arm and 'terminal_publication' in r))
                                         for arm in evaluation_arms(manifest)},
               "output": manifest["output"], "arms": arms, "attempts": rows,
-              "matched_task_usage": matched_task_usage(rows, FIELDS),
+              "matched_task_usage": pairs, "matched_usage_totals": matched_totals(pairs, FIELDS),
               "comparisons": comparisons,
               "primary_comparison": comparisons.get("candidate_vs_main"),
               "quality_policy": review_policy(), "quality_reviews": quality["reviews"],

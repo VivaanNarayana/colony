@@ -1,6 +1,28 @@
 """Prospective evaluator accounting; historical shared-reader behavior is unchanged."""
 
+import json
+
 from colony.product_value import native_usage as _shared_native_usage
+
+
+def message_counts(events):
+    """Classify messages before the last without changing answer selection or token accounting."""
+    texts = [e['item']['text'] for e in events if e.get('type') == 'item.completed'
+             and e.get('item', {}).get('type') == 'agent_message']
+    interim = dict(empty=0, placeholder=0, other=0)
+    for text in texts[:-1]:
+        if not text.strip():
+            interim['empty'] += 1
+            continue
+        try:
+            value = json.loads(text)
+        except (ValueError, RecursionError):
+            value = None
+        if value == {'facts': [], 'sources': []}:
+            interim['placeholder'] += 1
+        else:
+            interim['other'] += 1
+    return len(texts), interim
 
 
 def native_usage(path):
@@ -27,6 +49,7 @@ def matched_task_usage(rows, fields):
                 'prompt_sha256': row.get('prompt_sha256'),
                 'model_calls': row['activity']['physical_mcp_calls'],
                 'messages': row['agent_messages'],
+                'interim_messages': row['interim_messages'],
                 'read_overlap': row.get('read_overlap')}
 
     pairs = []
@@ -40,5 +63,23 @@ def matched_task_usage(rows, fields):
             delta = {k: candidate['usage'][k] - baseline['usage'][k] for k in fields}
         pairs.append(dict(workload=workload, task=task, baseline_arm=arm, candidate=candidate, baseline=baseline,
                           delta=delta, no_model_calls=not (candidate['model_calls'] or baseline['model_calls']),
-                          cache_changed=delta['cached_input_tokens'] != 0 if delta else None))
+                          cache_changed=delta['cached_input_tokens'] != 0 if delta else None,
+                          both_below_15000=(max(candidate['usage']['gross_tokens'],
+                                                baseline['usage']['gross_tokens']) < 15_000 if delta else None)))
     return pairs
+
+
+def matched_totals(pairs, fields):
+    """Separate cache effects on small pairs. Never treat an unknown cost as zero."""
+    def totals(group):
+        return {'pairs': len(group), **{
+            side: {key: sum(p[side]['usage'][key] for p in group) for key in fields}
+            for side in ('candidate', 'baseline')}}
+
+    result = {}
+    for arm in sorted({p['baseline_arm'] for p in pairs}):
+        selected = [p for p in pairs if p['baseline_arm'] == arm]
+        complete = [p for p in selected if p['delta'] is not None]
+        result[arm] = dict(incomplete_pairs=len(selected) - len(complete), complete=totals(complete),
+                           both_below_15000=totals([p for p in complete if p['both_below_15000']]))
+    return result

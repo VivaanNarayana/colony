@@ -297,6 +297,8 @@ def test_interrupted_unknown_usage_never_zero(run):
     assert arm["unknown_usage_attempts"] == 1
     pair, = result['matched_task_usage']
     assert pair['candidate']['usage'] is pair['delta'] is pair['cache_changed'] is None
+    assert pair['both_below_15000'] is None
+    assert result['matched_usage_totals']['no_colony']['incomplete_pairs'] == 1
     assert arm["gross_tokens_per_successful_workflow"] is None
     assert result["billing"] is None
 
@@ -752,7 +754,57 @@ def test_no_call_cache_delta_is_private_and_separate_from_gross(run):
     assert pair['delta'] == dict(input_tokens=0, output_tokens=0, cached_input_tokens=-40,
                                  gross_tokens=0, uncached_input_plus_output=40)
     for row in json.loads((root / 'masked/answers.json').read_text()):
-        assert not {'matched_task_usage', 'agent_messages', 'read_overlap', 'prompt_sha256'}.intersection(row)
+        assert not {'matched_task_usage', 'matched_usage_totals', 'agent_messages', 'interim_messages',
+                    'publication_diagnostics', 'read_overlap', 'prompt_sha256', 'verified_reader_response',
+                    'single_final_response', 'cited_reader_schedule', 'scoped_lookup_returns',
+                    'match_current_main'}.intersection(row)
+
+
+def test_empty_interim_messages_and_cache_split_do_not_change_gross(run):
+    root, _, _ = run
+    (root / 'prompts').mkdir()
+
+    def change(events, credit):
+        events[1:1] = [{'type': 'item.completed', 'item': {'type': 'agent_message', 'text': text}}
+                       for text in (' ', '{"sources": [], "facts": []}')]
+        events[-1]['usage'].update(input_tokens=10_000, cached_input_tokens=credit)
+
+    for identity, cached in [('a', 7680), ('b', 0)]:
+        (root / 'prompts' / (identity + '.txt')).write_bytes(b'same')
+        rewrite_events(root, identity, lambda events, credit=cached: change(events, credit))
+    result = report(root, root / 'quality.json', root / 'report.json')
+    pair, = result['matched_task_usage']
+    assert pair['both_below_15000'] and pair['no_model_calls']
+    assert pair['candidate']['prompt_sha256'] == pair['baseline']['prompt_sha256']
+    assert pair['candidate']['messages'] == 4
+    assert pair['candidate']['interim_messages'] == dict(empty=1, placeholder=1, other=1)
+    assert pair['delta']['gross_tokens'] == 0
+    assert pair['delta']['uncached_input_plus_output'] == 7680
+    totals = result['matched_usage_totals']['no_colony']
+    assert totals['complete'] == totals['both_below_15000']
+    assert totals['complete']['pairs'] == 1
+    assert totals['complete']['candidate']['gross_tokens'] == 10020
+    assert totals['complete']['baseline']['cached_input_tokens'] == 7680
+
+
+def test_high_input_still_charged_once_without_progress_or_tool_calls(run):
+    root, _, _ = run
+
+    def one_answer(events):
+        del events[1]
+        events[-1]['usage'].update(input_tokens=20158, cached_input_tokens=9600, output_tokens=111)
+
+    rewrite_events(root, 'b', one_answer)
+    result = report(root, root / 'quality.json', root / 'report.json')
+    pair, = result['matched_task_usage']
+    assert pair['no_model_calls'] and pair['candidate']['messages'] == 1
+    assert pair['baseline']['messages'] == 2
+    assert pair['candidate']['usage']['gross_tokens'] == 20269
+    assert pair['both_below_15000'] is False
+    assert result['matched_usage_totals']['no_colony']['both_below_15000']['pairs'] == 0
+    assert pair['candidate']['usage']['uncached_input_plus_output'] == 10669
+    assert pair['delta']['gross_tokens'] == 20269 - 120
+    assert result['arms']['colony']['total_usage'] == pair['candidate']['usage']
 
 
 def test_mixed_read_overlap_is_byte_bound_and_keeps_refresh_intent(tmp_path):
