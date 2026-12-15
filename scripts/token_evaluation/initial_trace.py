@@ -267,6 +267,55 @@ def _lookup_payload(text):
     return value
 
 
+def verified_answer(record):
+    return verified_reader(record) and _lookup_payload(record['suffix']).get('match_kind') == 'answer'
+
+
+def _answer_view(full, files):
+    """Only promote exact, complete UTF-8 files. Never treat saved prose as source."""
+    sources, checks, evidence = (full.get(k) for k in ('sources', 'checks', 'evidence'))
+    if not (full.get('hit') is True and full.get('status') == 'validated'
+            and full.get('match_kind') == 'answer' and isinstance(full.get('id'), str) and full['id']
+            and isinstance(full.get('content'), str) and full['content'].strip()
+            and not full.get('content_truncated') and not full.get('sources_without_excerpts')
+            and all(isinstance(items, list) and items for items in (sources, checks, evidence))
+            and len(sources) == len(evidence) == len(checks)
+            and all(isinstance(entry, dict) and isinstance(entry.get('ref'), str)
+                    for items in (sources, checks, evidence) for entry in items)):
+        return None
+    hashes = {s['ref']: s.get('content_hash') for s in sources}
+    if (len(hashes) != len(sources) or {s['ref'] for s in evidence} != hashes.keys()
+            or {c['ref'] for c in checks if c.get('result') == 'validated'} != hashes.keys()):
+        return None
+    pages = []
+    for span in evidence:
+        ref, text = span['ref'], span.get('text')
+        if (not isinstance(text, str) or not text.strip() or text.split('\n') != text.splitlines()
+                or type(span.get('line')) is not int or span['line'] != 1
+                or type(span.get('end_line')) is not int or span['end_line'] != len(text.splitlines())
+                or (files is not None and files.get(ref) != hashes[ref])
+                or any(span.get(k) for k in ('truncated', 'redacted'))
+                or hashes[ref] not in (hashlib.sha256(raw.encode()).hexdigest()
+                                       for sep in ('\n', '\r\n')
+                                       for raw in (text.replace('\n', sep), text.replace('\n', sep) + sep))):
+            return None
+        pages.append(dict(ref=ref, line=1, end_line=span['end_line'], text=text, complete_file=True))
+    return {k: full[k] for k in ('hit', 'match_kind', 'id', 'status', 'content')} | {'evidence': pages}
+
+
+def compact_answer(record, files):
+    """Bind the visible page to the frozen snapshot and retain the original lookup for replay."""
+    if not files or not lookup_record(record) or verified_reader(record) or record.get('outcome') != 'delivered':
+        return record
+    view = _answer_view(_lookup_payload(record['suffix']), files)
+    if view is None:
+        return record
+    visible = LOOKUP_FRAME + json.dumps(view, separators=(',', ':')) + '\n'
+    if len(visible.encode()) >= len(record['suffix'].encode()):
+        return record
+    return {**record, 'suffix': visible, 'verified_suffix': record['suffix']}
+
+
 def events(record, *, attest_sources=False):
     if record is None:
         return []
@@ -293,7 +342,14 @@ def events(record, *, attest_sources=False):
             return []
         value = _lookup_payload(text)
         payload = text[len(LOOKUP_FRAME):-1]
-        if verified_reader(record):
+        if verified_answer(record):
+            full = _lookup_payload(record['verified_suffix'])
+            expected = _answer_view(full, None)
+            if expected is None or json.dumps(expected, separators=(',', ':')) != payload:
+                raise ValueError('Unbound verified answer projection')
+            if attest_sources:
+                payload = json.dumps({**value, 'sources': full['sources']}, separators=(',', ':'))
+        elif verified_reader(record):
             full = _lookup_payload(record['verified_suffix'])
             keys = ('hit', 'match_kind', 'id', 'status', 'evidence')
             sources = full.get('sources')
@@ -457,6 +513,9 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                                        question, int(child[child.index('--max-calls') + 1]))
                     elif lookup_task_id:
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
+                        if compact_lookup and prepared_read_guidance and not verified_reader(record):
+                            pins = source_task[2] if source_task else reader_files
+                            record = compact_answer(record, pins)
                     else:
                         events(record)  # Validate before including adapter data in the task.
                     _verify_guidance(record, prepared_read_guidance, direct='--direct-path' in child)

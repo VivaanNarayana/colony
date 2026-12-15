@@ -73,11 +73,20 @@ def _prompt(root, invocation, protocol, task, arm):
         _require(record is None or initial_trace.source_record(record), "handoff writer received a preloaded trace")
     verified = initial_trace.verified_reader(record)
     _require(not verified or protocol['target'].get('compact_initial_lookup'), "Unexpected complete lookup")
+    if initial_trace.verified_answer(record):
+        snapshot = next((s for w in protocol['workloads'] if w['id'] == invocation.get('workload')
+                         for s in w['snapshots'] if s['id'] == task.get('snapshot')), None)
+        original = dict(record)
+        original['suffix'] = original.pop('verified_suffix')
+        _require(protocol['target'].get('prepared_read_guidance') and snapshot
+                 and initial_trace.compact_answer(original, snapshot['files']) == record,
+                 'verified answer differs from frozen snapshot')
     if record is not None:
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
     options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
+                   verified_answer=initial_trace.verified_answer(record),
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, active))
     from .protocol import four_arm

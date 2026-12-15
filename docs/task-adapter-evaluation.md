@@ -1,6 +1,7 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/47` uses four arms when both adapters
+Contract `colony.token-evaluation/48` adds [verified answer delivery and disabled-write receipts](token-evaluations.md#validated-answer-delivery-in-contract-48).
+It uses four arms when both adapters
 are `task`. See [the comparison and holdout guide](token-evaluations.md#four-arm-comparisons-in-contract-47).
 The candidate, main and memory-disabled control share preparation and response
 options. All references below to independent candidate and main options in earlier

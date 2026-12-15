@@ -1,5 +1,29 @@
 # Memory-use token evaluations
 
+## Validated answer delivery in contract 48
+
+With prepared read guidance and compact initial lookup enabled, the task host
+can deliver saved answers with complete current source pages on the first turn.
+For each distinct cited path it checks a validated lookup, a matching source
+check, line bounds starting at line one, and the exact file SHA-256 against
+the pinned snapshot. It checks only the supplied text, accounting for LF or
+CRLF and an optional final newline. No extra repository read is needed.
+Partial, stale, truncated, inconsistent or unrecognized evidence stays on the
+ordinary route. The previous three-file evidence route still works independently.
+
+The prompt tells the reader to cite the supplied code directly when sufficient.
+It preserves tools for missing dependencies and explicit refresh requests.
+A complete file can still be insufficient to answer a question. Saved claims
+remain untrusted. The private lookup, visible text, prompt and source pins are
+checked on replay. Main and candidate use the same host policy. No task ID,
+oracle, reviewer verdict or expected-use label selects this route.
+
+Review receipt version 10 maps an explicit disabled write with no storage or
+queue to `storage_disabled`. Reviewers can verify that outcome without the
+internal arm name. It provides no evidence for source claims. Other unknown
+reasons remain masked. The outcome can still suggest treatment. Use the old
+collector and its review policy for runs from contract 47 or earlier.
+
 ## Four-arm comparisons in contract 47
 
 Select `--adapter task --main-adapter task --track natural`. The standard catalog
@@ -63,7 +87,7 @@ campaigns, predeclare four independent runs with `--arm-order-offset` values
   successful candidate handoff with verified prior publication and reuse
   without additional research. This observation alone cannot attribute all
   savings to a particular hit. Gross and uncached tokens are not billed costs.
-* Review receipt contract 9 uses common operation labels such as `source.read`.
+* Review receipt contracts 9 and 10 use common operation labels such as `source.read`.
   Raw tool names remain in private logs for replay. Content, call patterns
   and outcomes can still reveal treatment. Record suspected leakage.
   Reviewers must never receive the identity map or performance totals.

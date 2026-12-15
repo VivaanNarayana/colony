@@ -46,7 +46,7 @@ PUBLIC_TOOLS = {
     "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/9",
+    "contract": "colony.review-tool-receipts/10",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -147,6 +147,12 @@ def _new_storage(value):
             and value.get("queued", False) is False)
 
 
+def _disabled_save(tool, value):
+    return (tool in {"publish", "push"} and value.get("stored") is False
+            and value.get("queued", False) is False and value.get("duplicate", False) is False
+            and "id" not in value and "hit" not in value)
+
+
 def _outcome(item, arguments, files):
     raw = item.get("result")
     raw = raw if isinstance(raw, dict) else {}
@@ -224,6 +230,10 @@ def _outcome(item, arguments, files):
         }.items():
             if isinstance(value.get(key), str):
                 out[key] = value[key] if value[key] in allowed else "other"
+        # Disclose only the observed write outcome. Keep the arm identifier private.
+        if (value.get("reason") == "memory_disabled" and _disabled_save(tool, value)
+                and not item.get("error") and len(texts) == 1):
+            out["reason"] = "storage_disabled"
         out["result_available"] = len(out) > 2
         if tool in {"ask", "research"}:
             text = value.get("content")
@@ -436,7 +446,11 @@ def validate(receipts, limits, files):
                     "status": {"validated", "unverified", "stale", "rejected", "other"},
                     "match_kind": {"answer", "evidence", "memory", "trail", "other"},
                 }
-                require(isinstance(value, str) and value in enums[key])
+                if key == "reason" and value == "storage_disabled":
+                    require(_disabled_save(tool, outcome) and outcome["result_available"] is True
+                            and outcome["is_error"] is False and receipt["status"] == "completed")
+                else:
+                    require(isinstance(value, str) and value in enums[key])
             else:
                 require(type(value) is bool)
 
