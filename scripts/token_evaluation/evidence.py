@@ -226,7 +226,7 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
         decision.update(successful_research=0, research_attempts=None, unresolved_mcp_calls=None,
                         source_scope_covered=None, errors=[])
         decisions[row['id']] = decision
-        if row['arm'] == 'no_colony':
+        if row['arm'] in {'no_colony', 'memory_disabled'}:
             continue
         decision['source_scope_covered'] = False
         workload = next(w for w in manifest['workloads'] if w['id'] == row['workload'])

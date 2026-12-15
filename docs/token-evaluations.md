@@ -1,5 +1,92 @@
 # Memory-use token evaluations
 
+## Four-arm comparisons in contract 47
+
+Select `--adapter task --main-adapter task --track natural`. The standard catalog
+has 14 tasks across two repositories. Each arm runs four learning tasks and ten
+reuse tasks, for **56 sessions** in one campaign. Both reviewers independently
+grade the same shuffled packet of 56 answers. Each review covers completion,
+correctness and grounding. Format, usage and tool-policy checks remain separate.
+
+| Arm | Source access | Cross-task memory | Comparison |
+| --- | --- | --- | --- |
+| `no_colony` | Repository listing, literal search, single-file reads | None | Cost of the entire workflow versus basic tools |
+| `memory_disabled` | Candidate task adapter with identical preparation options | Always empty, writes discarded | Isolate the effect of enabling memory on the candidate |
+| `main` | Pinned main task adapter | Separate store per workload | Reference implementation |
+| `colony` | Pinned candidate task adapter | Separate store per workload | Feature under test |
+
+The control derives its runtime from the candidate. It uses an isolated local
+identity for file authorization. It starts no memory server. Learning sessions
+retain the same decision and validation costs, including terminal writers.
+A requested save returns `stored=false` and never enters a queue. The control
+reports an empty memory scope and a lookup miss, so source fallbacks remain
+available. The same route can produce different inputs when a real store
+has a hit. This comparison measures the effect of persistence and retrieval
+with the writer workflow held constant. Compare against `no_colony` separately
+to include the cost of introducing that workflow.
+
+### Running a comparison
+
+Supply the usual candidate and main pins, client, model, discovery evidence
+and a fresh output path to `python scripts/token_evaluation.py template`.
+[The task adapter guide](task-adapter-evaluation.md) lists preparation flags.
+The template mirrors host guidance and preparation across task arms.
+Both installations must support the selected options. Only interpreter,
+revision and installed source hashes may differ. A mismatched option fails
+validation. To compare releases with different capabilities, select their
+common options. Ordinary or mixed adapters retain three groups. Explicit
+`--paired` retains two. Neither diagnostic includes a matched memory control.
+
+Prepare and preflight the frozen manifest. Check the total token and time
+stops before authorizing collection. The full catalog requires 56 attempts,
+including learning, with no retries or replacements. Task order is fixed and
+the starting arm rotates. For complete position balance across repeated
+campaigns, predeclare four independent runs with `--arm-order-offset` values
+0 through 3 and fresh stores. Report every run, including any partial run.
+
+### Interpreting results
+
+* `primary_comparison` compares candidate with main. `memory_comparison`
+  compares candidate with the disabled control. All six pairs are reported.
+  Main versus the disabled control changes both the runtime and memory state
+  when the products differ. Only the candidate has a matched disabled control.
+* Each pair uses the same quality, usage and tool-policy requirements on
+  both sides. A failed or disputed answer blocks every pair containing that
+  arm. A missing scheduled attempt invalidates the complete report.
+  `acceptance_pass` requires a qualified reduction in gross tokens. A lookup
+  miss cannot make an otherwise ineligible result pass. Uncached differences
+  appear alongside gross differences. Missing usage yields null differences.
+* Report each arm's `quality_passes`, `attempts`, `total_usage`,
+  `session_seconds_sum`, `memory_attempted` and `verified_reuse_count`.
+  Listing files and reading sources do not count as memory adoption.
+  The memory comparison's `memory_reuse_with_savings` also requires a
+  successful candidate handoff with verified prior publication and reuse
+  without additional research. This observation alone cannot attribute all
+  savings to a particular hit. Gross and uncached tokens are not billed costs.
+* Review receipt contract 9 uses common operation labels such as `source.read`.
+  Raw tool names remain in private logs for replay. Content, call patterns
+  and outcomes can still reveal treatment. Record suspected leakage.
+  Reviewers must never receive the identity map or performance totals.
+
+### Generalization and holdouts
+
+For a separate 16-session public check, use
+`--catalog tests/token_evaluations/fixtures/generalization-catalog.json`.
+It covers UTF-8 partition routing and ordered Unicode deduplication. Keep
+its results separate from the retry workloads. All bundled cases are public.
+
+For an independent four-arm run, use `--holdout-catalog PATH` with a private
+catalog in the same format. Freeze it after choosing the configurations and
+before looking at results. The template records the SHA-256 of the supplied
+catalog, prohibits workload filtering and rejects overlap with public
+workload IDs, normalized questions or exact source-file hashes. Preparation
+checks actual source bytes. These checks cannot detect paraphrases, training
+exposure or prior private tuning. Record provenance and obtain fresh tasks
+for subsequent confirmation runs. Never commit private questions or results.
+
+Use the original collector to replay contract 46 or earlier runs. The versioned
+notes below describe the historical protocols they name.
+
 ## First-request lookups (version /27)
 
 Freeze `--initial-lookup` for candidate and independently
@@ -164,7 +251,7 @@ All commands preserve existing evidence: choose new output directories/files.
 Windows generated data must be on D:. Keep private credentials, logs and answers
 outside Git. Source fixtures may be read from the checkout.
 
-## Default three-group campaign (version /10)
+## Historical three-group campaign (version /10)
 
 The default template freezes **one campaign with three groups**: the feature
 candidate (`colony`), a separately pinned Colony `main`, and **one** `no_colony`
@@ -275,7 +362,7 @@ old reader. New output paths remain mandatory; this change authorizes no native
 collection or regrading campaign. Review context grows, but review usage remains
 separate from the benchmark's execution-token accounting.
 
-## What is compared
+## Ordinary paired and controlled diagnostics
 
 Freeze one track per manifest; do not pool tracks or change them after seeing results.
 

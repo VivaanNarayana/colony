@@ -36,13 +36,17 @@ REASONS_BY_TOOL = {
                 "publication_failed_or_outcome_unknown", "invalid_evidence_selection"},
     "push": set(),
 }
-TOOLS = {
-    "repository.fixture_files", "repository.fixture_read", "repository.fixture_search",
-    "colony.ask", "colony.push", "colony.read", "colony.trace_read", "colony.research", "colony.publish",
-    "colony.fixture_files", "colony.fixture_search",
+# Keep native identifiers in the private events only. Equivalent tools share
+# one reviewer label, even when they came from different MCP servers.
+PUBLIC_TOOLS = {
+    "repository.fixture_read": "source.read", "colony.read": "source.read",
+    "repository.fixture_files": "source.list", "colony.fixture_files": "source.list",
+    "repository.fixture_search": "source.search", "colony.fixture_search": "source.search",
+    "colony.trace_read": "source.trace", "colony.research": "memory.lookup",
+    "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/8",
+    "contract": "colony.review-tool-receipts/9",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -302,7 +306,7 @@ def collect(events, files, *, verified_reader_trace=None):
         if event.get("type") != "item.completed" or item.get("type") != "mcp_tool_call":
             continue
         name = str(item.get("server", "")).lower() + "." + str(item.get("tool", ""))
-        if name not in TOOLS:
+        if name not in PUBLIC_TOOLS:
             omitted += 1
             continue
         budget = _call_budget(item) if name in BUDGET_TOOLS else None
@@ -324,7 +328,7 @@ def collect(events, files, *, verified_reader_trace=None):
                 outcome["source_origin"] = "current_reads_supplied_before_answer"
             receipts.append({
                 "id": "tool-" + str(len(receipts) + 1),
-                "tool": name,
+                "tool": PUBLIC_TOOLS[name],
                 "status": item.get("status") if item.get("status") in {"completed", "failed"} else "unknown",
                 "arguments": args, "outcome": outcome, "event_sha256": digest(event), **batch,
             })
@@ -344,20 +348,21 @@ def validate(receipts, limits, files):
         base_keys = {"id", "tool", "status", "arguments", "outcome", "event_sha256"}
         require(isinstance(receipt, dict) and set(receipt) in
                 (base_keys, base_keys | {'batch_index', 'batch_size'}))
-        require(receipt["id"] == "tool-" + str(n) and isinstance(receipt["tool"], str) and receipt["tool"] in TOOLS
+        require(receipt["id"] == "tool-" + str(n) and isinstance(receipt["tool"], str) and receipt["tool"] in PUBLIC_TOOLS.values()
                 and receipt["status"] in {"completed", "failed", "unknown"})
         require(isinstance(receipt["event_sha256"], str)
                 and re.fullmatch(r"[a-f0-9]{64}", receipt["event_sha256"]))
         if 'batch_index' in receipt:
-            require(receipt['tool'] == 'colony.read' and type(receipt['batch_index']) is int
+            require(receipt['tool'] == 'source.read' and type(receipt['batch_index']) is int
                     and type(receipt['batch_size']) is int
                     and 0 <= receipt['batch_index'] < receipt['batch_size'] <= 8)
         args, outcome = receipt["arguments"], receipt["outcome"]
         require(isinstance(args, dict) and isinstance(outcome, dict))
-        tool = receipt["tool"].split(".")[1]
-        allowed_args = ({"question"} if tool in {"ask", "push"} else {"query"} if tool == "fixture_search"
-                        else {"path", "start", "lines"} if tool == "fixture_read"
-                        else {"path", "start", "end", "offset"} if tool == "read" else {"paths"} if tool == "trace_read" else set())
+        tool = {"source.list": "fixture_files", "source.search": "fixture_search",
+                "source.trace": "trace_read", "source.read": "read",
+                "memory.lookup": "research", "memory.save": "publish", "memory.submit": "push"}[receipt["tool"]]
+        allowed_args = ({"question"} if tool in {"research", "push"} else {"query"} if tool == "fixture_search"
+                        else {"path", "start", "lines", "end", "offset"} if tool == "read" else {"paths"} if tool == "trace_read" else set())
         require(set(args) <= allowed_args)
         for key, value in args.items():
             if key == "paths":
@@ -374,7 +379,7 @@ def validate(receipts, limits, files):
                  {"returned_paths", "paths_truncated", "empty", "match_count"} if tool == "fixture_search" else
                  {"returned_paths", "paths_truncated", "reported_start", "reported_end"} if tool in {"fixture_read", "read"} else
                  {"hit", "stored", "duplicate", "queued", "reason", "status", "match_kind"})
-        if receipt["tool"] in BUDGET_TOOLS and receipt.get("batch_index", 0) == 0:
+        if receipt["tool"].startswith("source.") and receipt.get("batch_index", 0) == 0:
             extra.add("research_budget")
         if tool == "read":
             extra |= {"evidence_reference_available"}
@@ -382,7 +387,7 @@ def validate(receipts, limits, files):
             extra |= {"saved_answer_available", "saved_answer"}
         if tool in {"push", "publish"}:
             extra.add("submitted_finding")
-        if n == 1 and receipt["tool"] == "colony.trace_read":
+        if n == 1 and receipt["tool"] == "source.trace":
             extra.update({"coverage_note", "source_origin"})
             require(("coverage_note" in outcome) == ("source_origin" in outcome))
         require(base <= set(outcome) <= base | extra | {"error"})

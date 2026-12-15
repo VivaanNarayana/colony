@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from .output import OUTPUT_CONTRACT
-from .protocol import CONTRACT, collector_hashes, digest, validate_manifest
+from .protocol import CONTRACT, collector_hashes, digest, evaluation_arms, validate_manifest
 from .quality import CONTRACT as QUALITY_CONTRACT
 from .quality import (
     REVIEW_CONTRACT,
@@ -68,12 +68,14 @@ def _target(python, repo, revision, mcp_args, setup_args, server_args):
 
 def template(args):
     """Freeze explicit runtime/client/collector pins without launching a native session."""
-    catalog = getattr(args, 'catalog', None)
+    holdout = getattr(args, "holdout_catalog", None)
+    catalog = holdout or getattr(args, "catalog", None)
     if catalog is None:
         name = 'task-adapter-catalog.json' if 'task' in (args.adapter, args.main_adapter) else 'catalog.json'
         catalog = Path(__file__).resolve().parents[2] / 'tests/token_evaluations/fixtures' / name
     catalog_path = Path(catalog).resolve(strict=True)
-    catalog = _read(catalog_path)
+    catalog_bytes = catalog_path.read_bytes()
+    catalog = json.loads(catalog_bytes)
     target = _target(args.target_python, args.target_repo, args.revision,
                      getattr(args, "mcp_arg", []), getattr(args, "setup_arg", []), getattr(args, "server_arg", []))
     target['adapter'] = args.adapter
@@ -118,7 +120,7 @@ def template(args):
     if getattr(args, "scoped_lookup_returns", False):
         target["scoped_lookup_returns"] = True
     if match_current and (args.paired or match_main):
-        raise ValueError("Current main requires a dedicated three-arm comparison")
+        raise ValueError("Current main requires a dedicated matched comparison")
     main_flags = [getattr(args, key, None) for key in ("main_target_python", "main_target_repo", "main_revision")]
     if args.paired:
         if match_main or getattr(args, 'main_indexed_terminal_save', False) or getattr(args, 'main_legacy_terminal_prompt', False) or getattr(args, 'main_trace_answer_guidance', False) or getattr(args, 'main_terminal_writer', None) or any(main_flags) or getattr(args, 'main_startup_file_list', False) or getattr(args, 'main_initial_lookup', False):
@@ -126,7 +128,7 @@ def template(args):
         main_target = None
     else:
         if not all(main_flags):
-            raise ValueError("Default three-arm campaign requires --main-target-python, --main-target-repo and --main-revision; --paired is explicit opt-in")
+            raise ValueError("Default campaign requires --main-target-python, --main-target-repo and --main-revision; --paired is explicit opt-in")
         main_target = _target(*main_flags, args.main_mcp_arg, args.main_setup_arg, args.main_server_arg)
         if args.main_adapter is None:
             raise ValueError('Explicit --main-adapter required')
@@ -143,21 +145,18 @@ def template(args):
             main_target['initial_lookup'] = True
         if getattr(args, 'main_startup_file_list', False):
             main_target['startup_file_list'] = True
-        if getattr(args, 'initial_caller_trace', False):
-            main_target['initial_caller_trace'] = True
-        if inventory or match_main or match_current:
-            shared = ("initial_caller_trace", "initial_source_read", "prepared_read_guidance", "initial_reader_trace",
-                      "compact_initial_lookup", "cited_answer_save", "trace_answer_guidance",
-                      "initial_lookup", "startup_file_list", "terminal_writer")
-            if match_current:
-                shared += ("initial_inventory_read", "verified_evidence_guidance")
-            for key in shared:
-                if key in target:
-                    main_target.setdefault(key, target[key])
+        if (match_main or match_current) and not args.adapter == args.main_adapter == "task":
+            raise ValueError("Matching preparation requires two task adapters")
+        if args.adapter == args.main_adapter == "task":
+            for key, option in target.items():
+                if key not in {"python", "revision", "runtime_hashes"}:
+                    main_target.setdefault(key, option)
     executable = str(Path(args.client).resolve(strict=True))
     version = subprocess.run([executable, "--version"], capture_output=True, text=True,
                              check=True, timeout=15).stdout.strip()
     workloads = catalog["workloads"]
+    if holdout and args.workload:
+        raise ValueError("Run the entire holdout catalog without filtering")
     if args.workload:
         wanted = set(args.workload)
         workloads = [w for w in workloads if w["id"] in wanted]
@@ -175,8 +174,7 @@ def template(args):
         "client": {"executable": executable, "sha256": _sha(executable), "version": version,
                    "model": args.model, "effort": args.effort},
         "collector": {"files": collector_hashes()},
-        "limits": {"max_attempts": (2 if args.paired else 3) * sum(len(w["tasks"]) for w in workloads),
-                   "session_seconds": args.session_seconds, "wall_seconds": args.wall_seconds,
+        "limits": {"session_seconds": args.session_seconds, "wall_seconds": args.wall_seconds,
                    "gross_token_stop": args.gross_token_stop, "disk_bytes": args.disk_bytes,
                    "min_free_bytes": args.min_free_bytes, "retries": 0},
         "research": {"max_calls": args.research_calls},
@@ -184,8 +182,11 @@ def template(args):
                    "format": args.format},
         "provenance": catalog.get("provenance"), "workloads": workloads,
     }
+    if holdout:
+        value["holdout_catalog_sha256"] = hashlib.sha256(catalog_bytes).hexdigest()
     if main_target is not None:
         value["main_target"] = main_target
+    value["limits"]["max_attempts"] = len(evaluation_arms(value)) * sum(len(w["tasks"]) for w in workloads)
     if match_current:
         value["match_current_main"] = True
     if args.host_discovery:
@@ -260,11 +261,13 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
     command = commands.add_parser("template", help="Freeze explicit pins; only local version/import/Git reads")
-    command.add_argument("--catalog", help='Custom frozen catalog; task mode defaults to the prospective explicit-path catalog')
+    catalogs = command.add_mutually_exclusive_group()
+    catalogs.add_argument("--holdout-catalog", help="Separate four-arm run on a new private catalog")
+    catalogs.add_argument("--catalog", help='Custom frozen catalog; task mode defaults to the prospective explicit-path catalog')
     for flag in ("target-python", "target-repo", "revision", "client", "model", "output"):
         command.add_argument("--" + flag, required=True)
     command.add_argument("--arm-order-offset", type=int, default=0, help="Rotate the first arm on independent repeats")
-    command.add_argument("--paired", action="store_true", help="Explicit two-arm diagnostic; default is candidate/main/one No-Colony")
+    command.add_argument("--paired", action="store_true", help="Explicit two-arm diagnostic; matched task mode defaults to four arms")
     command.add_argument('--adapter', choices=('ordinary', 'task'), required=True)
     command.add_argument('--main-adapter', choices=('ordinary', 'task'))
     command.add_argument('--trace-answer-guidance', action='store_true')
@@ -283,7 +286,7 @@ def parser():
                          help='Match both task arms including inventory and verified evidence guidance')
     response = command.add_mutually_exclusive_group()
     response.add_argument('--single-final-response', action='store_true',
-                          help='Request final JSON only for eligible candidate traces with --match-current-main')
+                          help='Request final JSON only for eligible matched traces with --match-current-main')
     response.add_argument('--verified-reader-response', action='store_true',
                           help='Use final-only verified readers and unchanged writers with --match-current-main')
     command.add_argument('--cited-reader-schedule', action='store_true',
@@ -291,18 +294,18 @@ def parser():
     command.add_argument('--scoped-lookup-returns', action='store_true',
                          help='Scope verified schedule follow-ups to normal returns with --verified-reader-response')
     command.add_argument('--match-main-preparation', action='store_true',
-                         help='Mirror candidate preparation settings on main except inventory delivery')
+                         help='Mirror preparation on main (automatic for matched task campaigns)')
     command.add_argument('--initial-source-read', action='store_true',
-                         help='Prepare a single predictable source read on the candidate')
+                         help='Prepare a single predictable source read')
     command.add_argument('--prepared-read-guidance', action=argparse.BooleanOptionalAction,
-                         help='Cite complete candidate reads directly and constrain tools to the live balance')
+                         help='Cite complete prepared reads directly and constrain tools to the live balance')
     command.add_argument('--initial-reader-trace', action=argparse.BooleanOptionalAction,
                          help='Prepare bounded caller traces for independent read-only count questions')
     command.add_argument('--compact-initial-lookup', action=argparse.BooleanOptionalAction, help='Deliver verified complete follow-up evidence once')
-    command.add_argument('--initial-lookup', action='store_true', help='Prepare eligible read-only lookups on candidate')
+    command.add_argument('--initial-lookup', action='store_true', help='Prepare eligible read-only lookups')
     command.add_argument('--main-initial-lookup', action='store_true', help='Prepare eligible read-only lookups on main')
     command.add_argument('--startup-file-list', action='store_true',
-                         help='Enable charged startup filenames only on the candidate task adapter')
+                         help='Enable charged startup filenames on matched task adapters')
     command.add_argument('--initial-caller-trace', action='store_true',
                          help='Offer supported task adapters a host-delivered first caller trace.')
     command.add_argument('--main-startup-file-list', action='store_true',

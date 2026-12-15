@@ -21,7 +21,10 @@ from .protocol import (
     CONTRACT,
     arm_protocol,
     evaluation_arms,
+    four_arm,
+    validate_comparison,
     validate_contract,
+    validate_holdout,
     verify_active_collector,
 )
 from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
@@ -92,7 +95,7 @@ def extract_answer(events_path, policy):
 
 def activity(events_path, adapter='ordinary', *, startup_observation=None, maximum=None, host_trace=None):
     """Observe exact completed MCP calls and every JSON content block; never infer reuse."""
-    counts = dict.fromkeys(("colony_calls", "research_calls", "hits", "misses", "stored",
+    counts = dict.fromkeys(("colony_calls", "memory_calls", "research_calls", "hits", "misses", "stored",
                             "claimed_current_reads", "stale", "miss_or_research_advice", "claimed_validated_hits", "safe_refusals", "claimed_evidence_hits", "cache_misses", "unapproved_calls",
                             "task_adapter_calls", "task_read_attempts", "task_publish_attempts", "task_reference_results",
                             "research_admitted", "research_denied", "research_succeeded", "research_failed",
@@ -175,6 +178,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
                 counts['first_mcp_action'] = server + '.' + tool
             counts["unapproved_calls"] += not allowed
             counts["colony_calls"] += colony
+            counts["memory_calls"] += colony and tool in {"ask", "push", "research", "publish"}
             counts['task_adapter_calls'] += colony and tool in {'read', 'trace_read', 'research', 'publish'}
             counts['task_publish_attempts'] += colony and tool == 'publish'
         units = research_units(server, tool, item.get('arguments'), item.get('result'))
@@ -284,11 +288,40 @@ def repeated_source_pages(events, root, files, task):
     return source_read_counts(events, root, files, task)['repeated_source_pages']
 
 
+def verify_disabled_memory(events, trace, publication):
+    """Reject evidence from memory before creating any public review packet."""
+    if initial_trace.lookup_record(trace):
+        _require(trace["outcome"] == "ineligible" and not trace["suffix"],
+                 "Memory-disabled control received a host lookup")
+    if publication:
+        receipt = publication["receipt"]
+        _require(not receipt["stored"] and not receipt.get("queued") and "id" not in receipt,
+                 "Memory-disabled control retained a publication")
+    for event in events:
+        item = event.get("item", {})
+        if item.get("type") != "mcp_tool_call" or event.get("type") != "item.completed":
+            continue
+        tool = item.get("tool")
+        _require(tool not in {"ask", "push"}, "Unexpected memory tool in control")
+        if tool not in {"research", "publish"}:
+            continue
+        for value in _objects(item):
+            if tool == "research":
+                _require(value == {"hit": False, "reason": "no_relevant_trail", "continue_research": True},
+                         "Memory-disabled control received a lookup result")
+            else:
+                _require(value.get("stored") is False and not value.get("queued") and "id" not in value,
+                         "Memory-disabled control retained a publication")
+
+
 def _load(run_dir):
     root = Path(run_dir).resolve(strict=True)
     run = _read(root / "run.json")
     manifest = run["protocol"]
     validate_contract(manifest)
+    if four_arm(manifest) or "memory_disabled" in manifest:
+        validate_comparison(manifest)
+    validate_holdout(manifest)
     if (root / "collection.json").exists() and _read(root / "collection.json").get("native_evidence") is True:
         verify_active_collector(manifest)
     _require(run.get("contract") == "colony.token-evaluation-run/1", "Wrong run contract")
@@ -393,6 +426,8 @@ def _load(run_dir):
         _require(trace_keys == ({journal_key} if host_trace is not None else set())
                  and (host_trace is None or result[journal_key] == digest(host_trace)), "Host trace journal changed")
         selected = arm_protocol(manifest, key[0])
+        if key[0] == "memory_disabled":
+            verify_disabled_memory(event_values, host_trace, answer.get("terminal_publication"))
         if not initial_trace.reader_record(host_trace) and (
                 invocation.get('terminal_writer') or initial_trace.lookup_enabled(selected, task, key[0])
                 or initial_trace.lookup_record(host_trace) or initial_trace.inventory_record(host_trace)
@@ -573,8 +608,7 @@ def review_subject(run_dir, run, manifest, row, case):
         receipt_projection = collect_tool_receipts(events, {})
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
-    if current and trace_keys:
-        evidence_limit += " Host-prepared data is credited only when present in the retained task input."
+    evidence_limit += " Host-prepared data is credited only when present in the retained task input."
     return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
             "observed_current_evidence": observed,
             "evidence_limit": evidence_limit,
@@ -701,7 +735,7 @@ def report(run_dir, quality_path, output_path):
     for row in rows:
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
-        if (row["task"] == "useful_hit" and (row.get("initial_lookup")
+        if (row["arm"] in {"main", "colony"} and row["task"] == "useful_hit" and (row.get("initial_lookup")
                                              or row.get("initial_reader_trace", {}).get("fallback"))
                 and arm_protocol(manifest, row["arm"])["target"].get("cited_answer_save")):
             row["first_prompt_handoff"] = first_prompt_handoff(
@@ -711,9 +745,9 @@ def report(run_dir, quality_path, output_path):
         field = {"required_publication": "publication", "required_hit": "hit",
                  "required_miss": "miss", "required_stale": "stale",
                  "required_insufficient": "insufficient"}.get(task.get("expected_use"))
-        row["expected_use_verified"] = (row["arm"] == "no_colony" or
+        row["expected_use_verified"] = (row["arm"] in {"no_colony", "memory_disabled"} or
             manifest["track"] == "natural" or field is None or proof[field])
-        if row["arm"] != "no_colony" and manifest["track"] == "controlled":
+        if row["arm"] in {"main", "colony"} and manifest["track"] == "controlled":
             if task.get("expected_use") == "required_hit":
                 row["expected_use_verified"] &= (proof["useful_reuse"]
                                                 and row["activity"]["research_calls"] == 0)
@@ -739,20 +773,28 @@ def report(run_dir, quality_path, output_path):
                                                     for f in FIELDS} for phase in ("learn", "reuse")},
                      "session_seconds_sum": sum(r["seconds"] for r in selected)
                      if all(r["seconds"] is not None for r in selected) else None}
-    adoption = any(r["activity"]["colony_calls"] or r["activity"].get("host_lookup_delivered") or r["activity"].get("host_terminal_stored")
-                   for r in rows if r["arm"] == "colony")
+        totals = arms[arm]
+        totals["attempts"] = len(selected)
+        totals["quality_passes"] = sum(r["answer_quality_successful"] for r in selected)
+        totals["memory_enabled"] = arm in {"main", "colony"}
+        totals["memory_attempted"] = totals["memory_enabled"] and any(
+            r["activity"]["memory_calls"] or r["activity"]["host_lookup_attempts"]
+            or r["activity"].get("host_terminal_save_decisions") for r in selected)
+    adoption = arms["colony"]["memory_attempted"]
     policy_compliant = all((r["arm"] != "no_colony" or r["activity"]["colony_calls"] == 0) and
                           r["activity"]["unapproved_calls"] == 0 and
                           r["activity"]["research_calls"] <= manifest.get("research", {}).get("max_calls", 6)
                           for r in rows)
     for row in rows:
-        row["useful_reuse"] = (native and row["arm"] != "no_colony" and row["phase"] == "reuse"
+        row["useful_reuse"] = (native and row["arm"] in {"main", "colony"} and row["phase"] == "reuse"
             and row["successful"] and proofs[row["id"]]["useful_reuse"]
             and any(prior["id"] == proofs[row["id"]].get("published_attempt")
                     and prior["successful"] for prior in rows)
             and row["activity"]["research_calls"] == 0
             and row["activity"]["unapproved_calls"] == 0)
-    useful_reuse = any(r["useful_reuse"] for r in rows)
+    for arm, totals in arms.items():
+        totals["verified_reuse_count"] = sum(r["useful_reuse"] for r in rows if r["arm"] == arm)
+    useful_reuse = bool(arms["colony"]["verified_reuse_count"])
     answer_quality_complete = all(r["answer_quality_successful"] for r in rows)
     # Natural runs impose no controlled mechanism expectations. Do not report a
     # vacuous mechanism pass when the agent was free to bypass memory entirely.
@@ -765,33 +807,46 @@ def report(run_dir, quality_path, output_path):
         and adoption and policy_compliant and all(r["expected_use_verified"] for r in rows))
     reduction = None
     if (native and collection.get("status") == "complete"
-            and quality_complete and usage_complete and adoption and policy_compliant):
+            and quality_complete and usage_complete and policy_compliant):
         reduction = {}
         for field in ("gross_tokens", "uncached_input_plus_output"):
             baseline = arms["no_colony"]["total_usage"][field]
             reduction[field] = 1 - arms["colony"]["total_usage"][field] / baseline if baseline else None
     comparisons = {}
     if "main_target" in manifest:
-        for name, baseline, candidate in (("candidate_vs_main", "main", "colony"),
-                                           ("candidate_vs_no_colony", "no_colony", "colony"),
-                                           ("main_vs_no_colony", "no_colony", "main")):
+        contrasts = [("candidate_vs_main", "main", "colony"),
+                     ("candidate_vs_no_colony", "no_colony", "colony"),
+                     ("main_vs_no_colony", "no_colony", "main")]
+        if four_arm(manifest):
+            contrasts.extend([
+                ("candidate_vs_memory_disabled", "memory_disabled", "colony"),
+                ("main_vs_memory_disabled", "memory_disabled", "main"),
+                ("memory_disabled_vs_no_colony", "no_colony", "memory_disabled"),
+            ])
+        for name, baseline, candidate in contrasts:
             selected = [r for r in rows if r["arm"] in {baseline, candidate}]
             strict = (native and collection.get("status") == "complete"
                       and all(r["successful"] and r["usage_complete"] for r in selected)
                       and all(r["activity"]["unapproved_calls"] == 0
                               and r["activity"]["research_calls"] <= manifest["research"]["max_calls"]
                               and (r["arm"] != "no_colony" or r["activity"]["colony_calls"] == 0)
-                              for r in selected)
-                      and any(r["activity"]["colony_calls"] or r["activity"].get("host_lookup_delivered") or r["activity"].get("host_terminal_stored")
-                              for r in selected if r["arm"] == candidate))
-            base = arms[baseline]["known_usage"]["gross_tokens"]
-            actual = arms[candidate]["known_usage"]["gross_tokens"]
+                              for r in selected))
+            left, right = arms[baseline]["total_usage"], arms[candidate]["total_usage"]
+            complete = left is not None and right is not None
+            base = left["gross_tokens"] if complete else None
+            actual = right["gross_tokens"] if complete else None
+            memory_test = name == "candidate_vs_memory_disabled"
+            efficiency_pass = strict and complete and actual < base
             comparisons[name] = {"baseline": baseline, "candidate": candidate,
-                "informational": baseline == "no_colony", "quality_qualified": strict,
-                "gross_token_difference": actual - base,
+                "informational": name != "candidate_vs_main" and not memory_test,
+                "quality_qualified": strict,
+                "gross_token_difference": actual - base if complete else None,
+                "uncached_token_difference": (right["uncached_input_plus_output"]
+                                              - left["uncached_input_plus_output"] if complete else None),
+                "memory_reuse_with_savings": (efficiency_pass and useful_reuse) if memory_test else None,
                 "descriptive_gross_reduction": 1 - actual / base if base else None,
                 "qualified_gross_reduction": 1 - actual / base if strict and base else None,
-                "acceptance_pass": strict and actual < base}
+                "acceptance_pass": efficiency_pass}
         primary = comparisons["candidate_vs_main"]
         reduction = ({"gross_tokens": primary["qualified_gross_reduction"],
                       "uncached_input_plus_output": 1 - arms["colony"]["known_usage"]["uncached_input_plus_output"]
@@ -823,6 +878,8 @@ def report(run_dir, quality_path, output_path):
               "matched_task_usage": pairs, "matched_usage_totals": matched_totals(pairs, FIELDS),
               "comparisons": comparisons,
               "primary_comparison": comparisons.get("candidate_vs_main"),
+              "memory_comparison": comparisons.get("candidate_vs_memory_disabled"),
+              "holdout_catalog_sha256": manifest.get("holdout_catalog_sha256"),
               "quality_policy": review_policy(), "quality_reviews": quality["reviews"],
               "quality_artifact_sha256": digest(quality),
               "unresolved_quality_attempts": sum(r["quality_state"] == "unresolved" for r in rows),
@@ -835,7 +892,7 @@ def report(run_dir, quality_path, output_path):
               "mechanism_complete": mechanism_complete, "workflow_success": quality_complete,
               "controlled_mechanism_pass": controlled_pass,
               "adoption": adoption, "adoption_context": manifest["track"],
-              "natural_adoption_observed": (any(r["activity"]["colony_calls"] for r in rows if r["arm"] == "colony")
+              "natural_adoption_observed": (adoption
                                             if manifest["track"] == "natural" else None),
               "host_lookup": {arm: {k: sum(r["activity"].get(k, 0) for r in rows if r["arm"] == arm)
                                     for k in ("host_lookup_attempts", "host_lookup_delivered", "host_lookup_input_bytes")}
@@ -846,7 +903,9 @@ def report(run_dir, quality_path, output_path):
               "observed_reduction_not_confidence": True,
               "limitations": ["All learning, failures and agent messages are charged.",
                               "Prompt caching is not Colony memory reuse.",
-                              "MCP adoption and provenance require independent trace verification.",
+                              "Memory attempts include misses. Only successful source-bound handoffs count as verified reuse.",
+                               "Tool arguments, outcomes and answers may reveal treatment despite masking.",
+                               "Only candidate versus memory_disabled holds the candidate runtime fixed.",
                               "Unknown usage is not zero; no hypothetical future amortization.",
                               "Native receipts are declared counterproof, not cryptographic attestation.",
                               "Setup guidance is delivered manually; native loader fidelity is unverified.",

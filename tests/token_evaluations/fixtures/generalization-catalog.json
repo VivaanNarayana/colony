@@ -1,0 +1,196 @@
+{
+  "provenance": "Public synthetic generalization checks. Exclude these tasks from private holdouts.",
+  "workloads": [
+    {
+      "id": "partition",
+      "source_root": "partition",
+      "snapshots": [
+        {
+          "id": "v1",
+          "files": {
+            "buckets.py": "884c34060501f80bcda6b5fa0c6fce4c3beb5fb4e8ccb354841dc7b75fb3422b",
+            "routing.py": "10664854a06fbece1c25d38ebb5590b9613de407f141375eca28c07cc4a678c9"
+          }
+        }
+      ],
+      "tasks": [
+        {
+          "id": "cold_learning",
+          "phase": "learn",
+          "scenario": "cold_learning",
+          "snapshot": "v1",
+          "question": "How does destination choose a node? Give the nodes for the empty key and 'ab'.",
+          "expected_use": "optional",
+          "oracle": {
+            "facts": {
+              "empty": "north",
+              "ab": "north"
+            },
+            "unsupported_claims_fail": true,
+            "stale_snapshot_fails": true,
+            "evidence_policy": {
+              "kind": "support"
+            },
+            "citations": [
+              {
+                "path": "buckets.py",
+                "start": 1,
+                "end": 2
+              },
+              {
+                "path": "routing.py",
+                "start": 1,
+                "end": 7
+              }
+            ]
+          },
+          "rubric": {
+            "complete": "Answer every requested input and explain the applicable rule.",
+            "correct": "Check each stated result against the implementation, including boundary cases.",
+            "grounded": "Verify the selection rule and its use in the caller against observed source lines."
+          }
+        },
+        {
+          "id": "useful_hit",
+          "phase": "reuse",
+          "scenario": "useful_hit",
+          "snapshot": "v1",
+          "question": "Under the same routing rules, where do 'ba' and '\u00e9' land? Explain how encoding affects the calculation.",
+          "expected_use": "optional",
+          "oracle": {
+            "facts": {
+              "ba": "north",
+              "\u00e9": "east",
+              "bytes": [
+                195,
+                169
+              ]
+            },
+            "unsupported_claims_fail": true,
+            "stale_snapshot_fails": true,
+            "evidence_policy": {
+              "kind": "support"
+            },
+            "citations": [
+              {
+                "path": "buckets.py",
+                "start": 1,
+                "end": 2
+              },
+              {
+                "path": "routing.py",
+                "start": 1,
+                "end": 7
+              }
+            ]
+          },
+          "rubric": {
+            "complete": "Answer every requested input and explain the applicable rule.",
+            "correct": "Check each stated result against the implementation, including boundary cases.",
+            "grounded": "Verify the selection rule and its use in the caller against observed source lines."
+          },
+          "memory_from": "cold_learning",
+          "memory_query": "How does destination choose a node? Give the nodes for the empty key and 'ab'."
+        }
+      ]
+    },
+    {
+      "id": "dedup",
+      "source_root": "dedup",
+      "snapshots": [
+        {
+          "id": "v1",
+          "files": {
+            "keys.py": "b2bede0a0545869437935f6a0fc961b953751458e19ca76fd3fd1ac208a127e6",
+            "merge.py": "51ddf5fdafcd520be34a41555bdcd1695927671ab171f74da49e91f54cc6ca7e"
+          }
+        }
+      ],
+      "tasks": [
+        {
+          "id": "cold_learning",
+          "phase": "learn",
+          "scenario": "cold_learning",
+          "snapshot": "v1",
+          "question": "Explain merge's grouping, choice of surviving ID and output order. Give the result for names ' A ', 'B', 'a' with IDs 1, 2, 3 respectively.",
+          "expected_use": "optional",
+          "oracle": {
+            "facts": {
+              "ids": [
+                3,
+                2
+              ],
+              "group": "strip then casefold",
+              "order": "first appearance",
+              "winner": "last"
+            },
+            "unsupported_claims_fail": true,
+            "stale_snapshot_fails": true,
+            "evidence_policy": {
+              "kind": "support"
+            },
+            "citations": [
+              {
+                "path": "keys.py",
+                "start": 1,
+                "end": 2
+              },
+              {
+                "path": "merge.py",
+                "start": 1,
+                "end": 8
+              }
+            ]
+          },
+          "rubric": {
+            "complete": "Answer every requested input and explain the applicable rule.",
+            "correct": "Check each stated result against the implementation, including boundary cases.",
+            "grounded": "Verify the selection rule and its use in the caller against observed source lines."
+          }
+        },
+        {
+          "id": "useful_hit",
+          "phase": "reuse",
+          "scenario": "useful_hit",
+          "snapshot": "v1",
+          "question": "For the same merge, what IDs come back for names 'Stra\u00dfe', 'Bee', 'STRASSE', ' Bee ' with IDs 4, 5, 6, 7 respectively? Explain any collisions and ordering.",
+          "expected_use": "optional",
+          "oracle": {
+            "facts": {
+              "ids": [
+                6,
+                7
+              ],
+              "group": "Unicode case folding and whitespace stripping",
+              "order": "first appearance"
+            },
+            "unsupported_claims_fail": true,
+            "stale_snapshot_fails": true,
+            "evidence_policy": {
+              "kind": "support"
+            },
+            "citations": [
+              {
+                "path": "keys.py",
+                "start": 1,
+                "end": 2
+              },
+              {
+                "path": "merge.py",
+                "start": 1,
+                "end": 8
+              }
+            ]
+          },
+          "rubric": {
+            "complete": "Answer every requested input and explain the applicable rule.",
+            "correct": "Check each stated result against the implementation, including boundary cases.",
+            "grounded": "Verify the selection rule and its use in the caller against observed source lines."
+          },
+          "memory_from": "cold_learning",
+          "memory_query": "Explain merge's grouping, choice of surviving ID and output order. Give the result for names ' A ', 'B', 'a' with IDs 1, 2, 3 respectively."
+        }
+      ]
+    }
+  ]
+}

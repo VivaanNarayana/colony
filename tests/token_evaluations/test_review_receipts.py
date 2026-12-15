@@ -303,9 +303,9 @@ def test_end_to_end_receipts_are_bound_and_reconstructed_from_raw_log(run, forge
     assert not (root / "must-not-exist.json").exists()
 
 
-@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45])
+@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46])
 def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subject, legacy_version):
-    assert CONTRACT == "colony.token-evaluation/46"
+    assert CONTRACT == "colony.token-evaluation/47"
     before = copy.deepcopy(subject)
     legacy = {"contract": f"colony.token-evaluation/{legacy_version}"}
     with pytest.raises(ValueError, match="original pinned collector"):
@@ -316,7 +316,7 @@ def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subj
         validate_reviews(subject, advice)
     assert subject == before
     assert "tool_receipts_sha256" in BINDINGS
-    assert LIMITS["contract"] == "colony.review-tool-receipts/8"
+    assert LIMITS["contract"] == "colony.review-tool-receipts/9"
 
 
 def test_missing_completion_is_not_defaulted_to_a_pass(subject):
@@ -488,7 +488,7 @@ def test_saved_text_cannot_drop_trust_or_bounds_or_scrubbing(change):
         validate(projection["tool_receipts"], projection["tool_receipt_limits"], {})
 
 
-@pytest.mark.parametrize("legacy_version", [1, 4, 5, 6])
+@pytest.mark.parametrize("legacy_version", [1, 4, 5, 6, 8])
 def test_legacy_receipt_contract_is_rejected_without_modification(legacy_version):
     projection = project([])
     projection["tool_receipt_limits"]["contract"] = f"colony.review-tool-receipts/{legacy_version}"

@@ -818,7 +818,7 @@ python scripts/benchmark.py --results path/to/measurements.jsonl
 
 The [CI template](docs/ci.example.yml) runs tests on Linux and Windows, Python 3.11
 and 3.13 when copied to `.github/workflows/ci.yml`. The template also runs Ruff lint
-and format checks. To compare ordinary and task-scoped MCP on matched agent workloads,
+and format checks. To compare the candidate, main, a matched memory-disabled control and basic repository tools,
 see the [token evaluation protocol](docs/token-evaluations.md) and
 [task-adapter evaluation guide](docs/task-adapter-evaluation.md).
 Tests exercise enrollment,

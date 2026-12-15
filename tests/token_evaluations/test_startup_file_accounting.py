@@ -102,7 +102,7 @@ def test_tool_receipt_must_reconcile_against_startup_charge(tmp_path):
         measure()
 
 
-def test_frozen_options_are_independent(tmp_path):
+def test_four_arm_startup_options_must_match(tmp_path):
     spec = manifest(tmp_path)
     spec['track'] = 'natural'
     for workload in spec['workloads']:
@@ -111,12 +111,14 @@ def test_frozen_options_are_independent(tmp_path):
     spec['target']['adapter'] = 'task'
     spec['main_target'] = copy.deepcopy(spec['target'])
     spec['target']['startup_file_list'] = True
-    spec['limits']['max_attempts'] = sum(len(w['tasks']) for w in spec['workloads']) * 3
-    validate_manifest(spec)
+    spec['limits']['max_attempts'] = sum(len(w['tasks']) for w in spec['workloads']) * 4
+    with pytest.raises(ValueError, match='matching main'):
+        validate_manifest(spec)
     spec['main_target']['startup_file_list'] = True
     validate_manifest(spec)
     del spec['target']['startup_file_list']
-    validate_manifest(spec)
+    with pytest.raises(ValueError, match='matching main'):
+        validate_manifest(spec)
     spec['main_target']['adapter'] = 'ordinary'
     with pytest.raises(ValueError, match='selected task adapter'):
         validate_manifest(spec)
@@ -132,8 +134,8 @@ def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_ena
     spec['research']['max_calls'] = 6
     spec['target'].update(adapter='task', python=sys.executable)
     spec['main_target'] = copy.deepcopy(spec['target'])
-    spec['target']['startup_file_list'] = True
     if main_enabled:
+        spec['target']['startup_file_list'] = True
         spec['main_target']['startup_file_list'] = True
     task = {'phase': 'learn', 'question': 'Explain the source behavior.'}
     (tmp_path / 'control').mkdir()
@@ -144,7 +146,8 @@ def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_ena
                                    client_workspace=tmp_path / 'sessions' / arm)
         settings = _settings(args)
         mcp = 'mcp_servers.repository.' if arm == 'no_colony' else 'mcp_servers.colony.'
-        configured = arm == 'colony' or (arm == 'main' and main_enabled)
+        configured = arm != 'no_colony' and main_enabled
+        assert ('--memory-disabled' in settings[mcp + 'args']) == (arm == 'memory_disabled')
         assert ('--startup-output' in settings[mcp + 'args']) == configured
         assert ('--startup-journal' in settings[mcp + 'args']) == configured
         params = StdioServerParameters(command=settings[mcp + 'command'], args=settings[mcp + 'args'],
@@ -173,16 +176,16 @@ def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_ena
                                completed=True)['charged_units'] == int(configured)
 
     async def compare():
-        for arm in ('colony', 'main', 'no_colony'):
+        for arm in ('colony', 'memory_disabled', 'main', 'no_colony'):
             await check(arm)
         spec['workloads'][0]['id'] = repo.name
         spec['workloads'][0]['snapshots'][0]['files'] = dict.fromkeys(names)
         team = {'homes': {role: str(home) for role, home in homes.items()}}
         result = await task_preflight.check(team, spec, repo, dict(os.environ))
         for route, charged in [('learn_research', 1), ('learn_direct', 0), ('reuse_research', 1)]:
-            assert result['roles'][route]['startup_charged_units'] == charged
+            assert result['roles'][route].get('startup_charged_units', 0) == charged * int(main_enabled)
 
-    asyncio.run(asyncio.wait_for(compare(), timeout=60))
+    asyncio.run(asyncio.wait_for(compare(), timeout=90))
 
 
 @pytest.mark.parametrize("problem", ["stale", "scope", "missing", "receipt", "journal", "wire", "interrupted"])

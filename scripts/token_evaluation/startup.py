@@ -12,7 +12,7 @@ HINT_PREFIXES = ('Task paths: ', 'read(batch): ', SOURCE_PREFIX)
 
 
 def enabled(protocol, arm='colony'):
-    target = {'colony': 'target', 'main': 'main_target'}.get(arm)
+    target = {'colony': 'target', 'memory_disabled': 'target', 'main': 'main_target'}.get(arm)
     return target is not None and protocol.get(target, {}).get('startup_file_list') is True
 
 

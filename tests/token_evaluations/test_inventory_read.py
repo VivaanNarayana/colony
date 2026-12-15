@@ -22,7 +22,7 @@ from scripts.token_evaluation.research import Research
 
 
 @pytest.mark.parametrize('enabled', [True, False, 'verified', 'parity', 'single', 'reader', 'cited', 'scoped', 'both'])
-def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
+def test_matched_four_arm_preparation(tmp_path, monkeypatch, enabled):
     reader = enabled in ('reader', 'cited', 'scoped', 'both')
     current = enabled in ('parity', 'single') or reader
     catalog = Path(__file__).parent / 'fixtures/task-adapter-catalog.json'
@@ -46,7 +46,7 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
 
     def target(python, repo, revision, *flags):
         modules = [task_source, task_mcp, recall]
-        if revision == 'candidate' or current:
+        if enabled:
             modules.append(task_inventory)
         return {'python': str(tmp_path / python), 'revision': ('a' if revision == 'candidate' else 'b') * 40,
                 'runtime_hashes': {'colony/' + Path(m.__file__).name: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
@@ -57,23 +57,23 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
     monkeypatch.setattr(cli.subprocess, 'run', lambda *a, **k: SimpleNamespace(stdout='metadata-only'))
     assert cli.template(args)['native_sessions_started'] == 0
     frozen = json.loads(output.read_text())
-    assert frozen['limits']['max_attempts'] == 42
+    assert frozen['limits']['max_attempts'] == 56
     baseline = protocol.arm_protocol(frozen, 'main')
-    assert initial_trace.inventory_enabled(baseline, 'main') is current
+    assert initial_trace.inventory_enabled(baseline, 'main') is bool(enabled)
+    assert initial_trace.inventory_enabled(frozen, 'memory_disabled') is bool(enabled)
     assert not initial_trace.inventory_enabled(frozen, 'no_colony')
     assert all(baseline['target'][flag] for flag in ('initial_source_read', 'initial_reader_trace', 'initial_lookup',
                'initial_caller_trace', 'trace_answer_guidance', 'compact_initial_lookup', 'prepared_read_guidance',
                'terminal_writer', 'cited_answer_save', 'startup_file_list'))
-    assert baseline['target'].get('verified_evidence_guidance', False) is current
+    assert baseline['target'].get('verified_evidence_guidance', False) is (current or enabled == 'verified')
     assert frozen['target'].get('verified_evidence_guidance', False) is (current or enabled == 'verified')
     assert frozen['target'].get('single_final_response', False) is (enabled == 'single')
-    assert 'single_final_response' not in baseline['target']
+    assert baseline['target'].get('single_final_response', False) is (enabled == 'single')
     assert frozen['target'].get('verified_reader_response', False) is reader
     assert frozen['target'].get('cited_reader_schedule', False) is (enabled in ('cited', 'both'))
     assert frozen['target'].get('scoped_lookup_returns', False) is (enabled in ('scoped', 'both'))
-    assert 'scoped_lookup_returns' not in baseline['target']
-    assert 'cited_reader_schedule' not in baseline['target']
-    assert 'verified_reader_response' not in baseline['target']
+    for option in ('scoped_lookup_returns', 'cited_reader_schedule', 'verified_reader_response'):
+        assert baseline['target'].get(option) == frozen['target'].get(option)
     if current:
         assert frozen['match_current_main'] is True
         equal = copy.deepcopy(frozen)
@@ -105,14 +105,17 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
                                ('target', {'legacy_terminal_prompt': True}),
                                ('output', {'answer_policy': 'all_agent_messages'})]:
             changed = copy.deepcopy(frozen)
-            changed[target].update(option)
+            if target == 'main_target' and option.items() <= changed[target].items():
+                changed[target].pop(next(iter(option)))
+            else:
+                changed[target].update(option)
             with pytest.raises(ValueError):
                 protocol.validate_manifest(changed)
         changed = copy.deepcopy(frozen)
         del changed['main_target']['runtime_hashes']['colony/task_inventory.py']
         with pytest.raises(ValueError, match='pinned main'):
             protocol.validate_manifest(changed)
-        for key in ('match_current_main', 'main_target'):
+        for key in (('main_target',) if enabled == 'parity' else ('match_current_main', 'main_target')):
             changed = copy.deepcopy(frozen)
             del changed[key]
             with pytest.raises(ValueError):
@@ -125,7 +128,7 @@ def test_matched_three_arm_preparation(tmp_path, monkeypatch, enabled):
         for bad in ('main', 'disabled', 'missing'):
             changed = copy.deepcopy(frozen)
             if bad == 'main':
-                changed['main_target']['verified_evidence_guidance'] = True
+                del changed['main_target']['verified_evidence_guidance']
             elif bad == 'disabled':
                 changed['target']['verified_evidence_guidance'] = False
             else:

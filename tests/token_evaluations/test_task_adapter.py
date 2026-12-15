@@ -2635,7 +2635,7 @@ def handoff_session(bench_team, tmp_path, workload, task):
 
 @pytest.mark.parametrize('mode,skip,cited', [('inline', False, False), ('tool', False, False),
                                               ('inline', True, False), ('inline', False, True), ('inline', True, True),
-                                              ('inline', False, 'pilot')])
+                                              ('inline', False, 'pilot'), ('inline', False, 'disabled')])
 @pytest.mark.parametrize(('workload', 'caller', 'scope', 'finding'), [
     ('worker', 'dispatcher.py', 'Priority jobs without overrides',
      'A priority job submits up to four times and waits 250 ms between attempts.'),
@@ -2649,6 +2649,8 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
     from scripts.token_evaluation import initial_trace, terminal
 
     params, child, path = handoff_session(bench_team, tmp_path, workload, 'cold_learning')
+    if cited == 'disabled':
+        child.append('--memory-disabled')
     writer = terminal.HostWriter(mode)
 
     async def research(trace):
@@ -2689,13 +2691,16 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
         receipt = writer.finish(raw, 10)
         if skip:
             assert receipt['reason'] == 'writer_skipped' and receipt['stored'] is False
+        elif cited == 'disabled':
+            assert receipt == {'stored': False, 'reason': 'memory_disabled'}
         else:
             assert receipt['stored'], receipt
         with pytest.raises(ValueError, match='already consumed'):
             writer.finish(raw, 10)
     reader, child, path = handoff_session(bench_team, tmp_path, workload, 'useful_hit')
     with initial_trace.session(child, reader.env, path, lookup_task_id='reader') as packet:
-        if skip:
+        if skip or cited == 'disabled':
+            # A normal reader against the live server must find no disabled writer data.
             assert packet['outcome'] == 'ineligible' and packet['suffix'] == ''
             return
         assert packet['outcome'] == 'delivered'
@@ -3179,7 +3184,7 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
     if guided:
         spec['target']['prepared_read_guidance'] = True
     task = {'phase': 'reuse', 'question': question}
-    guidance = 'Use the configured tools.'
+    guidance = runtime.TASK_GUIDANCE
     with initial_trace.session(child, params.env, endpoint, lookup_task_id='reader', compact_lookup=True,
                                reader_files=files, prepared_read_guidance=guided) as record:
         assert initial_trace.reader_record(record)
@@ -3313,9 +3318,10 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                 for arm, rendered in [('main', prompt), ('colony', updated)]:
                     check_review_trace(tmp_path / arm, candidate, task, invocation, arm, rendered, repo, files, lines)
                 # Rebuild both arms under the matched recipe, including the new schedule wording.
-                matched = dict(candidate, match_current_main=True, main_target=candidate['target'],
-                               target=dict(candidate['target'], verified_reader_response=True))
-                for arm, header in [('main', runtime.TASK_GUIDANCE), ('colony', native.FINAL_READER)]:
+                common = dict(candidate['target'], verified_reader_response=True)
+                matched = dict(candidate, match_current_main=True, main_target=common, target=common)
+                for arm in ('main', 'colony', 'memory_disabled'):
+                    header = native.FINAL_READER
                     selected = arm_protocol(matched, arm)
                     rendered = native._first_prompt(selected, task, header, record)
                     assert_prompt_budget(monkeypatch, rendered.decode(), updated.decode().replace(guidance, header, 1))
@@ -3323,7 +3329,8 @@ def test_prepared_reader_trace_delivers_current_lines_once(bench_team, tmp_path,
                                  guidance_sha256=hashlib.sha256(header.encode()).hexdigest())
                     check_review_trace(tmp_path / 'matched-review' / arm, matched, task, bound, arm,
                                        rendered, repo, files, lines)
-                cited_spec = dict(matched, target=dict(matched['target'], cited_reader_schedule=True))
+                common = dict(matched['target'], cited_reader_schedule=True)
+                cited_spec = dict(matched, target=common, main_target=common)
                 header, cited = native.response_policy(cited_spec, task, runtime.TASK_GUIDANCE, record)
                 assert cited and header == native.FINAL_READER
                 compact = native._first_prompt(cited_spec, task, header, record, cited_schedule=cited)
@@ -3815,7 +3822,8 @@ def test_empty_followup_prepares_only_caller_evidence(bench_team, tmp_path, work
 
 
 @pytest.mark.parametrize('workload,lines', [('gateway', 33), ('worker', 36)])
-def test_inventory_read_real_transport_and_replay(bench_team, tmp_path, workload, lines, monkeypatch):
+@pytest.mark.parametrize("disabled", [False, True])
+def test_inventory_read_real_transport_and_replay(bench_team, tmp_path, workload, lines, monkeypatch, disabled):
     from mcp import ClientSession
     from mcp.client.stdio import stdio_client
 
@@ -3824,6 +3832,8 @@ def test_inventory_read_real_transport_and_replay(bench_team, tmp_path, workload
     repo = tmp_path / 'frozen'
     repo.mkdir()
     params, child, endpoint = handoff_session((bench_team[0], repo), tmp_path, workload, 'miss')
+    if disabled:
+        child.append('--memory-disabled')
     journal = startup.paths(tmp_path, 'first')
     journal['adapter'].parent.mkdir(exist_ok=True)
     child[child.index('--startup-journal') + 1] = str(journal['adapter'])
@@ -3927,6 +3937,7 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
     path = root / 'prompts/reader.txt'
     path.write_bytes(rendered)
     invocation = dict(invocation, arm=arm, workload='example', task='changed',
+                      configuration=dict(guidance=runtime.TASK_GUIDANCE),
                       prompt_sha256=hashlib.sha256(rendered).hexdigest())
     log = {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'Static imports have limits.'}}
     (root / 'logs/events').write_text(json.dumps(log))

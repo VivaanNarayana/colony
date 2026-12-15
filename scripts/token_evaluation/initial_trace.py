@@ -25,8 +25,9 @@ def source_enabled(protocol, arm):
 
 
 def inventory_enabled(protocol, arm):
-    matched_main = arm == 'main' and protocol.get('match_current_main') is True
-    return (arm == 'colony' or matched_main) and protocol['target'].get('initial_inventory_read') is True
+    eligible = (arm == "colony" or (arm == "main" and protocol.get("match_current_main") is True)
+                or (arm in {"main", "memory_disabled"} and "main_target" in protocol))
+    return eligible and protocol["target"].get("initial_inventory_read") is True
 
 
 def enabled(protocol, task, arm):

@@ -1,7 +1,11 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/46` requires an explicit `--adapter ordinary|task`
-and, for a three-arm campaign, `--main-adapter ordinary|task`. The choice, target
+Contract `colony.token-evaluation/47` uses four arms when both adapters
+are `task`. See [the comparison and holdout guide](token-evaluations.md#four-arm-comparisons-in-contract-47).
+The candidate, main and memory-disabled control share preparation and response
+options. All references below to independent candidate and main options in earlier
+contracts describe historical experiments. Ordinary and mixed configurations
+retain three arms when main is supplied. The choice, target
 revision, options, collector, client and workload bytes are frozen together. Old
 contracts require their original pinned collectors; do not upgrade or regrade
 historical runs with this implementation.
@@ -68,11 +72,10 @@ as the candidate. This freezes the /24 output wording and inline frame for that
 arm. Compare both writer and reader costs together, and verify the stored ID
 in the fresh reader's first prompt before counting a successful handoff.
 
-Enable charged startup filenames independently with `--startup-file-list` for
-the candidate and `--main-startup-file-list` for main. Each enabled arm requires
+Enable charged startup filenames with `--startup-file-list` for all three task arms. Each enabled arm requires
 the task adapter and a runtime supporting startup lists. Preflight and reporting
 verify its initialization receipt and discovery charge. No-Colony uses ordinary
-discovery. Omitting either flag preserves that arm's original configuration.
+discovery. The matched control charges startup, inventory and source reads identically.
 
 Version `/17` shares the exact source-listing and literal-search descriptions and
 argument schemas between the task boundary and No-Colony research server. Search
@@ -200,9 +203,8 @@ status or unavailable/incomplete metadata. These fields do not affect grades,
 quality acceptance, token accounting, or reviewer packets. Missing telemetry does
 not block the answer. Model awareness and abstention reasons remain unobserved.
 
-Reports also retain the frozen task scenario and phase: the default three-arm
-catalog has four substantive cold-learning Colony sessions, four value-focused
-partial-learning sessions, and twenty read-only reuse sessions. These are workload
+Reports retain the frozen task scenario and phase. The default four-arm catalog
+has eight cold-learning, eight partial-learning and forty reuse sessions. These are workload
 labels, not automatically proven publication eligibility or semantic truth. Judge
 future gains over gross learning plus reuse cost and answer quality, not write
 counts. Original `/11` through `/13` protocols, collectors and results stay frozen.
@@ -252,7 +254,7 @@ Before rollout, compare ordinary publication and both terminal modes with
 matched, order-balanced writer–reader pairs on each fixture. Track gross and
 uncached input plus output separately for workers and reviewers. Verify
 positive handoffs, negative skips and independent judgments on both answers
-and saved findings before running the full three-arm comparison.
+and saved findings before running the full four-arm comparison.
 
 ## First-batch selection and reviewer presentation
 
@@ -279,14 +281,14 @@ Compare both modes on the same frozen packet before adopting the compact view.
 For an order-balanced pilot, freeze a catalog containing each fixture's cold
 writer followed by its same-setup reader, give each run fresh stores, and hold
 reader guidance fixed. Repeat with template option `--arm-order-offset` set to
-0, 1 and 2 for three-arm collections (0 and 1 for paired collections).
+0 through 3 for four-arm collections, 0 through 2 for three arms and 0 or 1 for pairs.
 Replay uses the frozen offset when checking the actual invocation order.
 
 
 ### Single final response on verified traces
 
-Contract 46 adds optional guidance about returns for verified schedule lookups.
-Keep the original pinned collector for earlier contracts, including 45. To compare against a main revision that already
+Contract 47 shares optional guidance about returns for verified schedule lookups.
+Keep the original pinned collector for earlier contracts, including 46. To compare against a main revision that already
 supports inventory and verified guidance, use the following template options
 alongside the pinned runtimes, host discovery, client and output path.
 
@@ -304,11 +306,11 @@ alongside the pinned runtimes, host discovery, client and output path.
 `--match-current-main` mirrors all listed preparation options, including
 inventory and verified guidance, onto main. Both runtimes must pass the
 same helper and transport checks. No-Colony receives no preparation.
-Omit the response option and both modifiers for a parity check. The older
-`--match-main-preparation` mode still excludes inventory from main.
+The response options and modifiers also apply to all task arms.
+Use a separate matched run with them omitted to evaluate host guidance.
 
-Choose at most one candidate response option. Both require this matched
-three-arm configuration.
+Choose at most one shared response option. Both require this matched
+four-arm configuration.
 
 `--verified-reader-response` asks for final JSON only on complete,
 independent version 3 reader traces. For verified caller wait schedules
@@ -337,7 +339,7 @@ The original evidence, coverage limits, remaining budget and tool access
 are preserved. Replay reconstructs the citations from the retained evidence.
 
 `--single-final-response` preserves the contract 43 prompt recipe.
-It replaces the candidate's built-in task header only for a complete
+It replaces the built-in task header only for a complete
 independent version 3 reader trace or an inline writer with a reserved,
 copyable cited batch. If evidence suffices, the model is asked to give
 only the final JSON. The writer's JSON includes the explicit save or skip.
@@ -353,7 +355,7 @@ rules and scoring are unchanged. Compare gross and uncached totals across
 all attempts including any progress messages and later reads. A lower
 message count alone does not establish token savings.
 
-### Verified evidence guidance
+### Earlier contracts and verified evidence guidance
 
 Contract 42 tells readers to use verified current lines directly on compact
 schedule lookups and complete independent schedule traces. Confirmation

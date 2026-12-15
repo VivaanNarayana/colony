@@ -45,10 +45,26 @@ except ImportError:  # Launched as a pinned absolute script with target Python -
     spec.loader.exec_module(terminal)
 
 
+class MemoryDisabledClient(Client):
+    """Keep authorization and source validation local, with no memory transport or queue."""
+
+    def _memory_probe(self, namespace, repository_id):
+        return "empty"
+
+    def ask(self, *args, **kwargs):
+        return {"hit": False, "reason": "no_relevant_trail", "continue_research": True}
+
+    def push(self, *args, **kwargs):
+        return {"stored": False, "reason": "memory_disabled"}
+
+    def request(self, *args, **kwargs):
+        raise RuntimeError("The memory-disabled control cannot contact a memory server")
+
+
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
                   direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
                   trace_answer_guidance=False, initial_source_read=False, prepared_read_guidance=False,
-                  initial_inventory_read=False):
+                  initial_inventory_read=False, memory_disabled=False):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -114,6 +130,9 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             return instructions
 
         async def call_tool(self, name, arguments):
+            # Adaptive research constructs its own client. Never dispatch that delegate.
+            if memory_disabled and context_budget is not None and name == "research":
+                return [TextContent(type="text", text=json.dumps(client.ask()))]
             if name == 'trace_read':
                 async with lock:
                     return await self._trace(arguments)
@@ -172,7 +191,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
             options['prepared_read_guidance'] = True
         if initial_source_read or prepared_read_guidance:
             options['read_remaining'] = lambda: research.max_calls - research.calls
-    server = BoundedTaskMCP(Workflow(Client(home), 'bench', repo, read_only=read_only), question,
+    client = MemoryDisabledClient(home) if memory_disabled else Client(home)
+    server = BoundedTaskMCP(Workflow(client, 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
     original_read = server.evidence.read
 
@@ -199,6 +219,7 @@ def main():
     parser.add_argument('--max-calls', type=int, choices=range(1, 13), required=True)
     parser.add_argument('--direct-path')
     parser.add_argument('--remember', action='store_true')
+    parser.add_argument('--memory-disabled', action='store_true')
     parser.add_argument('--read-only', action='store_true')
     parser.add_argument('--context-budget', type=int)
     parser.add_argument('--context-encoding', choices=('utf8_bytes', 'o200k_base'))
@@ -221,7 +242,7 @@ def main():
         budget = _context_budget(args)
     server = create_server(args.home, args.repo, args.question, args.files, args.max_calls,
                            direct_path=args.direct_path, remember=args.remember,
-                           read_only=args.read_only, context_budget=budget,
+                           read_only=args.read_only, context_budget=budget, memory_disabled=args.memory_disabled,
                            startup_journal=args.startup_journal, initial_lookup=bool(args.prepare_initial_lookup),
                            trace_answer_guidance=args.trace_answer_guidance,
                            prepared_read_guidance=args.prepared_read_guidance,

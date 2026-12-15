@@ -17,6 +17,8 @@ def task_args(protocol, repo, team, task, files, *, startup_journal=None):
             '--question', task['question'], '--files', json.dumps(list(files)),
             '--max-calls', str(protocol['research']['max_calls']),
             *protocol['target'].get('mcp_args', [])]
+    if protocol.get("memory_disabled"):
+        args.append("--memory-disabled")
     intent = task.get('host_intent', {})
     if intent.get('direct_path'):
         args += ['--direct-path', intent['direct_path']]
