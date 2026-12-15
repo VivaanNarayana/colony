@@ -86,6 +86,8 @@ def template(args):
     compact = getattr(args, 'compact_initial_lookup', None)
     if compact is True or (compact is None and getattr(args, 'initial_lookup', False) and getattr(args, 'cited_answer_save', False)):
         target['compact_initial_lookup'] = True
+    if getattr(args, 'disable_answer_guidance', False):
+        target['disable_answer_guidance'] = True
     if getattr(args, 'initial_source_read', False):
         target['initial_source_read'] = True
     if getattr(args, 'prepared_read_guidance', None) is True or (
@@ -182,6 +184,23 @@ def template(args):
                    "format": args.format},
         "provenance": catalog.get("provenance"), "workloads": workloads,
     }
+    ordered = getattr(args, "ordered_results", None)
+    if ordered is None:
+        ordered = (args.format == "json" and args.answer_policy == "last_agent_message"
+                   and all("outputs_in_question_order" in t["oracle"]["facts"]
+                           for w in workloads for t in w["tasks"]))
+    if ordered:
+        value["output"]["ordered_results"] = True
+    excluded = getattr(args, "exclude_catalog", [])
+    if excluded:
+        from .protocol import catalog_fingerprints
+        if not holdout:
+            raise ValueError("Catalog exclusions require --holdout-catalog")
+        previous = {}
+        for path in excluded:
+            raw = Path(path).read_bytes()
+            previous[hashlib.sha256(raw).hexdigest()] = catalog_fingerprints(json.loads(raw)["workloads"])
+        value["excluded_catalogs"] = previous
     if holdout:
         value["holdout_catalog_sha256"] = hashlib.sha256(catalog_bytes).hexdigest()
     if main_target is not None:
@@ -262,6 +281,12 @@ def parser():
     commands = result.add_subparsers(dest="command", required=True)
     command = commands.add_parser("template", help="Freeze explicit pins; only local version/import/Git reads")
     catalogs = command.add_mutually_exclusive_group()
+    command.add_argument("--ordered-results", action=argparse.BooleanOptionalAction,
+                         help="Check RESULTS arrays (automatic for final JSON when every task declares outputs_in_question_order)")
+    command.add_argument("--disable-answer-guidance", action="store_true",
+                         help="Use unmodified saved-answer lookups on all matched adapters")
+    command.add_argument("--exclude-catalog", action="append", default=[],
+                         help="Reject overlap with this previously exposed catalog (repeatable with --holdout-catalog)")
     catalogs.add_argument("--holdout-catalog", help="Separate four-arm run on a new private catalog")
     catalogs.add_argument("--catalog", help='Custom frozen catalog; task mode defaults to the prospective explicit-path catalog')
     for flag in ("target-python", "target-repo", "revision", "client", "model", "output"):

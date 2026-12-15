@@ -21,6 +21,14 @@ LEGACY_INSTRUCTION = (
 )
 
 
+RESULT_INSTRUCTION = (
+    ' Start the first fact text with RESULTS= followed by one JSON array of outputs in question order. '
+    'Use one element per requested example, nesting lists of records as one output, arrays for tuples, '
+    'null for None and integer numbers for integers. Preserve exact strings. '
+    'Then give the requested explanations and citations as usual.'
+)
+
+
 def validate_output(output):
     if not isinstance(output, dict) or output.get("contract") not in (OUTPUT_CONTRACT, LEGACY_CONTRACT):
         raise ValueError("Missing or unsupported frozen output contract")
@@ -28,6 +36,10 @@ def validate_output(output):
         raise ValueError("Freeze output contract format")
     if output.get("answer_policy") not in {"last_agent_message", "all_agent_messages"}:
         raise ValueError("Freeze answer extraction")
+    if "ordered_results" in output and not (
+            output["ordered_results"] is True and output["format"] == "json"
+            and output["contract"] == OUTPUT_CONTRACT and output["answer_policy"] == "last_agent_message"):
+        raise ValueError("Ordered results require a single final structured JSON answer")
     return output
 
 
@@ -35,7 +47,8 @@ def instruction(output):
     validate_output(output)
     if output["format"] != "json":
         return ""
-    return JSON_INSTRUCTION if output["contract"] == OUTPUT_CONTRACT else LEGACY_INSTRUCTION
+    base = JSON_INSTRUCTION if output["contract"] == OUTPUT_CONTRACT else LEGACY_INSTRUCTION
+    return base + (RESULT_INSTRUCTION if output.get("ordered_results") else "")
 
 
 def uses_host_schema(output):
@@ -44,6 +57,13 @@ def uses_host_schema(output):
 
 def _invalid_constant(value):
     raise ValueError("Nonfinite values are not JSON")
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return obj
 
 
 def structurally_compliant(text, output):
@@ -56,7 +76,7 @@ def structurally_compliant(text, output):
     try:
         # Only structure matters: do not impose Python's integer-size/float limits
         # on otherwise valid JSON values that remain for independent quality review.
-        value = json.loads(text, parse_constant=_invalid_constant, parse_int=lambda _: 0, parse_float=lambda _: 0)
+        value = json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid_constant, parse_int=lambda _: 0, parse_float=lambda _: 0)
     except (TypeError, ValueError, RecursionError):
         return False
     if not isinstance(value, dict) or not {"facts", "sources"} <= value.keys():

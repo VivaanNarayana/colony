@@ -1,5 +1,89 @@
 # Memory-use token evaluations
 
+## Accuracy checks in contract 49
+
+Use the same collector, prompt settings, and result format for every arm.
+Keep historical runs with their original collectors. Contract 49 changes
+both the review policy and the worker-facing disabled-write reason.
+
+### Evidence and review
+
+The disabled adapter returns `{"stored": false, "reason": "storage_disabled"}`.
+Receipt version 11 carries that literal through to the reviewers. In version 10
+the tool returned a different string from the masked receipt, so a faithful
+quotation could appear wrong. A redacted or unknown field cannot disprove a
+quote. Do not edit old answers to match the new wording.
+
+Reviewers should provide separate findings for source behavior and tool
+outcomes. `source_claims` and `tool_claims` summarize the corresponding findings
+for correctness and grounding. A pass in either category requires support in
+both dimensions from both reviewers. `unassessed` means no findings of that type
+were cited. A task requiring source support cannot pass on tool evidence alone.
+Two reviewers rejecting a dimension for disjoint kinds of claims produce a
+disagreement. The overall gate still checks optional claims, completion, format
+and any declared exact results.
+
+The reviewers see the same evidence. Agreement can include correlated errors.
+`evaluation_scope` counts answers naming the control and cases with potentially
+revealing memory receipts. Treat review as label-masked. Reviewers may infer
+the treatment from honest statements about a lookup or write.
+
+### Deterministic results
+
+For final JSON answers, the template enables ordered checks when every task
+declares `oracle.facts.outputs_in_question_order`. Supply a nonempty array of
+strings, integers, booleans, nulls or nested arrays. Each entry corresponds to
+one requested example, including when an example returns a list of records.
+Use `--ordered-results` to require coverage and fail preparation for a missing
+oracle. Use `--no-ordered-results` to retain a prose-only comparison. Avoid
+pooling results from those two output policies.
+
+For a task that asks for two integers, a valid public answer could be
+
+```json
+{"facts":["RESULTS=[4,2]","Both examples use two units, then the discount applies."],"sources":["rates.py:1-5"]}
+```
+
+The exact answer stays out of the prompt. The first fact text must start
+with `RESULTS=` and a JSON array. Whitespace between JSON tokens is immaterial.
+Order, nesting, types and string contents matter. Duplicate object keys are
+invalid. The result is `matched`, `mismatch`, `invalid` or `not_requested`.
+A mismatch or invalid array blocks acceptance even under unanimous reviewer
+approval. A match alone earns no pass. Check the frozen oracle independently
+before evaluating models. The evaluator never executes supplied fixture code.
+
+### Reading comparisons
+
+* Use `paired_quality` to inspect wins, losses, ties and uncertain pairs per
+  workload. Pass-rate deltas subtract baseline from candidate. The lower
+  bound treats every unresolved or interrupted baseline as a pass and every
+  such candidate as a failure. The upper bound reverses those assumptions.
+  These bounds describe missing judgments only. They give no sampling
+  confidence guarantee. Report the spread across independent runs as well.
+* `efficiency_pass` requires a complete, compliant, fully successful pair of
+  arms and lower aggregate gross tokens. Informational comparisons always
+  have `acceptance_pass=false`. Matching product hashes make candidate versus
+  main a negative control in a four-arm campaign. Use its differences to
+  gauge run variation.
+* For the memory comparison, acceptance also requires verified reuse and
+  positive aggregate gross savings on those matched reader tasks. Check
+  `verified_pairs` and `verified_pair_gross_saved`. The latter is null when
+  evidence is unavailable. The full comparison still charges every writer
+  and miss. The verified subset is selected after observation and cannot
+  establish causality on its own.
+* `natural_adoption_observed` counts worker-initiated memory activity in a
+  natural run. Host-initiated attempts remain visible in `memory_attempted`.
+* For an experiment isolating the saved-answer guidance, freeze a second
+  matched configuration with `--disable-answer-guidance`. This disables
+  compact saved-answer promotion and its prompt across matched adapters.
+  Other configured host preparation remains active. See `evaluation_scope`
+  before interpreting any difference as a product effect.
+* For private confirmation, repeat `--exclude-catalog PATH` for each exposed
+  private catalog alongside `--holdout-catalog PATH`. The template freezes
+  comparison fingerprints and rejects reused workload IDs, normalized
+  questions or exact source hashes. This cannot detect omitted catalogs or
+  paraphrases. Keep exposure records and reserve fresh tasks for confirmation.
+
 ## Validated answer delivery in contract 48
 
 With prepared read guidance and compact initial lookup enabled, the task host
@@ -18,11 +102,11 @@ remain untrusted. The private lookup, visible text, prompt and source pins are
 checked on replay. Main and candidate use the same host policy. No task ID,
 oracle, reviewer verdict or expected-use label selects this route.
 
-Review receipt version 10 maps an explicit disabled write with no storage or
+Historical review receipt version 10 mapped an explicit disabled write with no storage or
 queue to `storage_disabled`. Reviewers can verify that outcome without the
 internal arm name. It provides no evidence for source claims. Other unknown
 reasons remain masked. The outcome can still suggest treatment. Use the old
-collector and its review policy for runs from contract 47 or earlier.
+collector and its review policy for runs from contract 48 or earlier.
 
 ## Four-arm comparisons in contract 47
 
@@ -83,11 +167,12 @@ campaigns, predeclare four independent runs with `--arm-order-offset` values
 * Report each arm's `quality_passes`, `attempts`, `total_usage`,
   `session_seconds_sum`, `memory_attempted` and `verified_reuse_count`.
   Listing files and reading sources do not count as memory adoption.
-  The memory comparison's `memory_reuse_with_savings` also requires a
+  In contract 49 the memory comparison's `memory_reuse_with_savings` requires
+  positive gross savings across verified reader pairs as well as a
   successful candidate handoff with verified prior publication and reuse
   without additional research. This observation alone cannot attribute all
   savings to a particular hit. Gross and uncached tokens are not billed costs.
-* Review receipt contracts 9 and 10 use common operation labels such as `source.read`.
+* Review receipt contracts 9 through 11 use common operation labels such as `source.read`.
   Raw tool names remain in private logs for replay. Content, call patterns
   and outcomes can still reveal treatment. Record suspected leakage.
   Reviewers must never receive the identity map or performance totals.
@@ -108,7 +193,7 @@ checks actual source bytes. These checks cannot detect paraphrases, training
 exposure or prior private tuning. Record provenance and obtain fresh tasks
 for subsequent confirmation runs. Never commit private questions or results.
 
-Use the original collector to replay contract 46 or earlier runs. The versioned
+Use the original collector to replay contract 48 or earlier runs. The versioned
 notes below describe the historical protocols they name.
 
 ## First-request lookups (version /27)

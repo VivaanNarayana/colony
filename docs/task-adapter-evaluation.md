@@ -1,6 +1,6 @@
 # Prospective task-adapter evaluation
 
-Contract `colony.token-evaluation/48` adds [verified answer delivery and disabled-write receipts](token-evaluations.md#validated-answer-delivery-in-contract-48).
+Contract `colony.token-evaluation/49` adds [exact results, matched quality reporting and verified memory acceptance](token-evaluations.md#accuracy-checks-in-contract-49).
 It uses four arms when both adapters
 are `task`. See [the comparison and holdout guide](token-evaluations.md#four-arm-comparisons-in-contract-47).
 The candidate, main and memory-disabled control share preparation and response

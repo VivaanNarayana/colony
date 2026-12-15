@@ -431,7 +431,7 @@ def _bridge(listener, secret, process):
 
 
 @contextmanager
-def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False,
+def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False, disable_answer_guidance=False,
             reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False, inventory_sizes=None):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
@@ -513,7 +513,7 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                                        question, int(child[child.index('--max-calls') + 1]))
                     elif lookup_task_id:
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
-                        if compact_lookup and prepared_read_guidance and not verified_reader(record):
+                        if compact_lookup and prepared_read_guidance and not disable_answer_guidance and not verified_reader(record):
                             pins = source_task[2] if source_task else reader_files
                             record = compact_answer(record, pins)
                     else:

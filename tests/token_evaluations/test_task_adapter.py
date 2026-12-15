@@ -2692,7 +2692,7 @@ def test_terminal_commit_after_writer_disconnect_reaches_reader(bench_team, tmp_
         if skip:
             assert receipt['reason'] == 'writer_skipped' and receipt['stored'] is False
         elif cited == 'disabled':
-            assert receipt == {'stored': False, 'reason': 'memory_disabled'}
+            assert receipt == {'stored': False, 'reason': 'storage_disabled'}
         else:
             assert receipt['stored'], receipt
         with pytest.raises(ValueError, match='already consumed'):

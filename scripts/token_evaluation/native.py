@@ -416,6 +416,9 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
     if scoped_writer and cited_pages:
         output_instruction = (cited_answer.COPY_INSTRUCTION if verified and cited_answer.copyable(cited_pages)
                               else cited_answer.INSTRUCTION)
+    if scoped_writer and protocol["output"].get("ordered_results"):
+        from .output import RESULT_INSTRUCTION
+        output_instruction += RESULT_INSTRUCTION
     if output_instruction:
         base += output_instruction + "\n"
     base += "Question: " + task["question"] + "\n"
@@ -599,6 +602,8 @@ def execute_live(run_dir, authorization, auth_home):
                                                             source_task=((ident, task, snapshot['files'])
                                                                          if initial_trace.source_enabled(selected, arm) else None),
                                                             prepare_trace=initial_trace.trace_enabled(selected, task, arm),
+                                                            disable_answer_guidance=selected['target'].get(
+                                                                'disable_answer_guidance', False),
                                                             compact_lookup=selected['target'].get('compact_initial_lookup', False),
                                                             writer=writer, lookup_task_id=ident if initial_trace.lookup_enabled(
                                                                 selected, task, arm) else None)

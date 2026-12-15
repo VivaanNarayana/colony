@@ -78,7 +78,8 @@ def _prompt(root, invocation, protocol, task, arm):
                          for s in w['snapshots'] if s['id'] == task.get('snapshot')), None)
         original = dict(record)
         original['suffix'] = original.pop('verified_suffix')
-        _require(protocol['target'].get('prepared_read_guidance') and snapshot
+        _require(not protocol['target'].get('disable_answer_guidance')
+                 and protocol['target'].get('prepared_read_guidance') and snapshot
                  and initial_trace.compact_answer(original, snapshot['files']) == record,
                  'verified answer differs from frozen snapshot')
     if record is not None:

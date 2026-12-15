@@ -46,7 +46,7 @@ PUBLIC_TOOLS = {
     "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/10",
+    "contract": "colony.review-tool-receipts/11",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -231,9 +231,9 @@ def _outcome(item, arguments, files):
             if isinstance(value.get(key), str):
                 out[key] = value[key] if value[key] in allowed else "other"
         # Disclose only the observed write outcome. Keep the arm identifier private.
-        if (value.get("reason") == "memory_disabled" and _disabled_save(tool, value)
+        if (value.get("reason") == "storage_disabled" and _disabled_save(tool, value)
                 and not item.get("error") and len(texts) == 1):
-            out["reason"] = "storage_disabled"
+            out["reason"] = value["reason"]
         out["result_available"] = len(out) > 2
         if tool in {"ask", "research"}:
             text = value.get("content")

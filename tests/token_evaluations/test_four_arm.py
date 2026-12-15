@@ -78,7 +78,7 @@ def test_memory_disabled_real_adapter(tmp_path):
                     response = await server.call_tool("publish", {
                         "content": "VALUE is 42", "applicability": "fixture",
                         "evidence_refs": [page["evidence_ref"]]})
-                    assert json.loads(response[0].text) == {"stored": False, "reason": "memory_disabled"}
+                    assert json.loads(response[0].text) == {"stored": False, "reason": "storage_disabled"}
                 result = await server.call_tool("research", {})
                 assert json.loads(result[0].text)["hit"] is False
                 assert server.workflow.client.memory_availability("bench") == "empty"
@@ -97,9 +97,12 @@ def call(name, payload, arguments=None):
 
 
 @pytest.fixture
-def campaign(tmp_path, monkeypatch):
+def campaign(tmp_path, monkeypatch, request):
     # Drive the actual writer and replay machinery with deterministic synthetic workers.
     spec = configuration(tmp_path)
+    ordered = getattr(request, "param", False)
+    if ordered:
+        spec["output"]["ordered_results"] = True
     raw = b"VALUE = 42\n"
     sha = hashlib.sha256(raw).hexdigest()
     source = tmp_path / "source/v1/value.py"
@@ -108,6 +111,8 @@ def campaign(tmp_path, monkeypatch):
     workload = spec["workloads"][0]
     oracle = {"facts": {"value": 42}, "unsupported_claims_fail": True, "stale_snapshot_fails": True,
               "evidence_policy": {"kind": "support"}, "citations": [{"path": "value.py", "start": 1, "end": 1}]}
+    if ordered:
+        oracle["facts"]["outputs_in_question_order"] = [42]
     workload.update(source_root=str(tmp_path / "source"), snapshots=[dict(id="v1", files={"value.py": sha})],
                     tasks=[dict(id=phase, phase=phase, scenario=scenario, question="What is VALUE?",
                                 snapshot="v1", expected_use="optional", oracle=oracle,
@@ -152,6 +157,12 @@ def campaign(tmp_path, monkeypatch):
                       {"type": "turn.completed", "usage": {
                           "input_tokens": 80 if self.arm == "colony" else 100,
                           "cached_input_tokens": 20, "output_tokens": 10}}]
+            if ordered:
+                assert prompt.count(b"RESULTS=") == 1
+                assert b"[42]" not in prompt
+                value = 41 if self.arm == ordered else 42
+                events[-2]["item"]["text"] = json.dumps(
+                    {"facts": [f"RESULTS=[{value}]"], "sources": ["value.py:1-1"]})
             self.stdout.write(("\n".join(map(json.dumps, events)) + "\n").encode())
             self.returncode = 0
 
@@ -199,7 +210,12 @@ def test_four_arm_acceptance_is_independent_of_misses(campaign):
             rewrite_events(root, ids[side], change)
         result = score(root, arm)
         assert len(result["comparisons"]) == 6
-        assert result["primary_comparison"]["acceptance_pass"]
+        assert result["primary_comparison"]["efficiency_pass"]
+        assert result["primary_comparison"]["identical_runtime_control"]
+        assert not result["primary_comparison"]["acceptance_pass"]
+        assert result["memory_comparison"]["efficiency_pass"]
+        assert not result["memory_comparison"]["acceptance_pass"]
+        assert result["memory_comparison"]["paired_quality"]["both_passed"] == 2
         assert result["memory_comparison"]["gross_token_difference"] == -40
         assert result["memory_comparison"]["uncached_token_difference"] == -40
         assert not result["memory_comparison"]["memory_reuse_with_savings"]
@@ -334,3 +350,19 @@ def test_replay_refuses_removal_of_memory_disable_switch(campaign):
     put(path, invocation)
     with pytest.raises(ValueError, match="arguments differ"):
         score(root, "tampered")
+
+
+@pytest.mark.parametrize("campaign", protocol.FOUR_ARMS, indirect=True)
+def test_ordered_results_override_unanimous_false_pass(campaign, request):
+    result = score(campaign[0], "ordered")
+    changed = request.node.callspec.params["campaign"]
+    for row in result["attempts"]:
+        wrong = row["arm"] == changed
+        assert row["review_agreement"]["correct"] == "both_passed"
+        assert row["ordered_result"] == ("mismatch" if wrong else "matched")
+        assert row["answer_quality_successful"] is not wrong
+    for pair in result["comparisons"].values():
+        assert pair["quality_qualified"] == (changed not in (pair["candidate"], pair["baseline"]))
+        counts = pair["paired_quality"]
+        assert counts["baseline_only_passed"] == 2 * (pair["candidate"] == changed)
+        assert counts["candidate_only_passed"] == 2 * (pair["baseline"] == changed)

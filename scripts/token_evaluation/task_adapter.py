@@ -55,7 +55,7 @@ class MemoryDisabledClient(Client):
         return {"hit": False, "reason": "no_relevant_trail", "continue_research": True}
 
     def push(self, *args, **kwargs):
-        return {"stored": False, "reason": "memory_disabled"}
+        return {"stored": False, "reason": "storage_disabled"}
 
     def request(self, *args, **kwargs):
         raise RuntimeError("The memory-disabled control cannot contact a memory server")

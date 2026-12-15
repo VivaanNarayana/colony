@@ -62,6 +62,10 @@ def test_answer_projection_and_replay(tmp_path, newline):
                prompt_sha256=hashlib.sha256(body).hexdigest())
     for arm in ("colony", "main"):
         assert receipt._prompt(tmp_path, inv, spec, task, arm) == len(body)
+    spec["target"]["disable_answer_guidance"] = True
+    with pytest.raises(ValueError, match="frozen snapshot"):
+        receipt._prompt(tmp_path, inv, spec, task, "colony")
+    del spec["target"]["disable_answer_guidance"]
     snapshot["files"] = {"count.py": "0" * 64}
     with pytest.raises(ValueError, match="frozen snapshot"):
         receipt._prompt(tmp_path, inv, spec, task, "colony")

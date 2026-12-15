@@ -12,7 +12,7 @@ import secrets
 from collections import Counter
 from pathlib import Path
 
-from . import answer_diagnostics, initial_trace, reader_trace, source_read, startup
+from . import accuracy, answer_diagnostics, initial_trace, reader_trace, source_read, startup
 from .adapters import allowed_tool, research_call, research_units
 from .evidence import _objects, _research, covers, evaluate_mechanisms, verify_current_reads
 from .output import instruction
@@ -635,6 +635,7 @@ def _finding_subject(subject, finding):
     subject['evidence_limit'] = 'Only current lines selected by the writer before storage support the finding.'
     subject.update(collect_tool_receipts([], {k: v['sha256'] for k, v in files.items()}))
     subject['output'] = {**subject['output'], 'format': 'free_text'}
+    subject['output'].pop('ordered_results', None)
     subject['output_instruction'] = instruction(subject['output'])
     subject.update(answer_sha256=hashlib.sha256(subject['answer'].encode()).hexdigest(),
                    question_sha256=hashlib.sha256(subject['question'].encode()).hexdigest(),
@@ -720,6 +721,7 @@ def report(run_dir, quality_path, output_path):
     # A missing review cannot pass. Submitted judgments are replayed against the actual
     # frozen subject, closing the direct-report / changed-packet bypass.
     _require(isinstance(quality["reviews"], list), "Agent reviews must be a list")
+    public = []
     if quality["reviews"]:
         public = [review_subject(root, run, manifest, row, lookup[row["id"]]["case"]) for row in rows]
         validate_reviews(public, {"contract": REVIEW_CONTRACT, "reviews": quality["reviews"]})
@@ -727,7 +729,9 @@ def report(run_dir, quality_path, output_path):
         case_id = lookup[row["id"]]["case"]
         cases = [next(case for case in review["cases"] if case["case"] == case_id)
                  for review in quality["reviews"]]
-        row.update(assess(row["text"], manifest["output"], cases))
+        task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
+                    for t in w["tasks"] if t["id"] == row["task"])
+        row.update(assess(row["text"], manifest["output"], cases, oracle=task["oracle"]))
         row["answer_quality_successful"] &= row["state"] == "completed" and row["native_finished"]
         row["successful"] = row["answer_quality_successful"]
     proofs = evaluate_mechanisms(root, manifest, rows)
@@ -776,6 +780,10 @@ def report(run_dir, quality_path, output_path):
         totals = arms[arm]
         totals["attempts"] = len(selected)
         totals["quality_passes"] = sum(r["answer_quality_successful"] for r in selected)
+        totals["claim_diagnostics"] = {field: dict(Counter(r[field] for r in selected))
+                                       for field in ("source_claims", "tool_claims", "ordered_result")}
+        totals["review_disagreements"] = sum("disagreement" in r["review_agreement"].values() for r in selected)
+        totals["worker_memory_calls"] = sum(r["activity"]["memory_calls"] for r in selected)
         totals["memory_enabled"] = arm in {"main", "colony"}
         totals["memory_attempted"] = totals["memory_enabled"] and any(
             r["activity"]["memory_calls"] or r["activity"]["host_lookup_attempts"]
@@ -813,6 +821,8 @@ def report(run_dir, quality_path, output_path):
             baseline = arms["no_colony"]["total_usage"][field]
             reduction[field] = 1 - arms["colony"]["total_usage"][field] / baseline if baseline else None
     comparisons = {}
+    same_runtime = (four_arm(manifest) and bool(manifest["target"].get("runtime_hashes"))
+                    and manifest["target"]["runtime_hashes"] == manifest["main_target"].get("runtime_hashes"))
     if "main_target" in manifest:
         contrasts = [("candidate_vs_main", "main", "colony"),
                      ("candidate_vs_no_colony", "no_colony", "colony"),
@@ -837,16 +847,23 @@ def report(run_dir, quality_path, output_path):
             actual = right["gross_tokens"] if complete else None
             memory_test = name == "candidate_vs_memory_disabled"
             efficiency_pass = strict and complete and actual < base
+            negative_control = same_runtime and name == "candidate_vs_main"
+            informational = negative_control or (name != "candidate_vs_main" and not memory_test)
+            memory = accuracy.memory_decision(rows, efficiency_pass) if memory_test else {}
             comparisons[name] = {"baseline": baseline, "candidate": candidate,
-                "informational": name != "candidate_vs_main" and not memory_test,
+                "paired_quality": accuracy.paired_quality(rows, baseline, candidate),
+                "identical_runtime_control": negative_control,
+                "efficiency_pass": efficiency_pass,
+                "informational": informational,
                 "quality_qualified": strict,
                 "gross_token_difference": actual - base if complete else None,
                 "uncached_token_difference": (right["uncached_input_plus_output"]
                                               - left["uncached_input_plus_output"] if complete else None),
-                "memory_reuse_with_savings": (efficiency_pass and useful_reuse) if memory_test else None,
+                **(memory or {"memory_reuse_with_savings": None}),
                 "descriptive_gross_reduction": 1 - actual / base if base else None,
                 "qualified_gross_reduction": 1 - actual / base if strict and base else None,
-                "acceptance_pass": efficiency_pass}
+                "acceptance_pass": (memory["memory_reuse_with_savings"] if memory_test
+                                    else efficiency_pass and not informational)}
         primary = comparisons["candidate_vs_main"]
         reduction = ({"gross_tokens": primary["qualified_gross_reduction"],
                       "uncached_input_plus_output": 1 - arms["colony"]["known_usage"]["uncached_input_plus_output"]
@@ -855,6 +872,7 @@ def report(run_dir, quality_path, output_path):
                      if primary["quality_qualified"] else None)
     pairs = matched_task_usage(rows, FIELDS)
     result = {"contract": CONTRACT, "protocol_sha256": run["protocol_sha256"],
+              "evaluation_scope": accuracy.scope(manifest, rows, public),
               'adapter_selection': {arm: ('none' if arm == 'no_colony' else
                     arm_protocol(manifest, arm).get('target', {}).get('adapter', 'ordinary')) for arm in evaluation_arms(manifest)},
               'task_adapter_observations': {arm: {
@@ -892,7 +910,7 @@ def report(run_dir, quality_path, output_path):
               "mechanism_complete": mechanism_complete, "workflow_success": quality_complete,
               "controlled_mechanism_pass": controlled_pass,
               "adoption": adoption, "adoption_context": manifest["track"],
-              "natural_adoption_observed": (adoption
+              "natural_adoption_observed": (bool(arms["colony"]["worker_memory_calls"])
                                             if manifest["track"] == "natural" else None),
               "host_lookup": {arm: {k: sum(r["activity"].get(k, 0) for r in rows if r["arm"] == arm)
                                     for k in ("host_lookup_attempts", "host_lookup_delivered", "host_lookup_input_bytes")}

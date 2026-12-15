@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/48"
+CONTRACT = "colony.token-evaluation/49"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 FOUR_ARMS = ("no_colony", "memory_disabled", "main", "colony")
@@ -221,13 +221,9 @@ def validate_comparison(manifest):
             "Inventory and response options require matching main task adapters")
 
 
-def validate_holdout(manifest):
-    """Reject known development material. Prior exposure still requires human disclosure."""
-    if "holdout_catalog_sha256" not in manifest:
-        return
-    require(four_arm(manifest) and re.fullmatch("[a-f0-9]{64}", manifest["holdout_catalog_sha256"]),
-            "Holdout evaluation requires a frozen four-arm catalog")
-    fixtures = Path(__file__).resolve().parents[2] / "tests/token_evaluations/fixtures"
+def catalog_fingerprints(workloads):
+    """Persist comparison keys without embedding earlier questions or file paths."""
+    require(isinstance(workloads, list) and bool(workloads), "Empty exclusion catalog")
 
     def entries(workloads):
         for workload in workloads:
@@ -238,10 +234,29 @@ def validate_holdout(manifest):
                 for fingerprint in snapshot["files"].values():
                     yield ("source", fingerprint)
 
-    proposed = set(entries(manifest["workloads"]))
+    return sorted({digest(entry) for entry in entries(workloads)})
+
+
+def validate_holdout(manifest):
+    """Reject known development material. Prior exposure still requires human disclosure."""
+    if "holdout_catalog_sha256" not in manifest:
+        require("excluded_catalogs" not in manifest, "Exclusions require holdout mode")
+        return
+    require(four_arm(manifest) and re.fullmatch("[a-f0-9]{64}", manifest["holdout_catalog_sha256"]),
+            "Holdout evaluation requires a frozen four-arm catalog")
+    fixtures = Path(__file__).resolve().parents[2] / "tests/token_evaluations/fixtures"
+
+    proposed = set(catalog_fingerprints(manifest["workloads"]))
+    prior = manifest.get("excluded_catalogs", {})
+    require(isinstance(prior, dict) and (prior or "excluded_catalogs" not in manifest), "Invalid exclusions")
+    for sha, keys in prior.items():
+        require(re.fullmatch("[a-f0-9]{64}", sha) and isinstance(keys, list) and keys
+                and all(re.fullmatch("[a-f0-9]{64}", key) for key in keys), "Invalid exclusion fingerprints")
+        require(sha != manifest["holdout_catalog_sha256"] and proposed.isdisjoint(keys),
+                "Holdout overlaps a previously exposed catalog")
     for name in ("catalog.json", "task-adapter-catalog.json", "generalization-catalog.json"):
         known = json.loads((fixtures / name).read_bytes())
-        require(proposed.isdisjoint(entries(known["workloads"])),
+        require(proposed.isdisjoint(catalog_fingerprints(known["workloads"])),
                 "Holdout overlaps a public workload, question or source file")
 
 
@@ -256,6 +271,10 @@ def _validate_manifest(manifest):
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
+        if "disable_answer_guidance" in target:
+            require(target["disable_answer_guidance"] is True and target.get("compact_initial_lookup")
+                    and target.get("prepared_read_guidance") and target.get("initial_source_read"),
+                    "Answer guidance ablation requires a prepared compact lookup")
         if "trace_answer_guidance" in target:
             require(target["trace_answer_guidance"] is True and target.get("adapter") == "task",
                     "Independent trace guidance requires the task adapter")
@@ -389,6 +408,9 @@ def _validate_manifest(manifest):
             oracle = task["oracle"]
             require(isinstance(oracle.get("facts"), dict) and oracle["facts"],
                     "Freeze nonempty independent facts")
+            if manifest["output"].get("ordered_results"):
+                from .accuracy import expected_results
+                expected_results(oracle)
             require(oracle.get("unsupported_claims_fail") is True
                     and oracle.get("stale_snapshot_fails") is True,
                     "Unsupported claims and stale evidence must fail")
