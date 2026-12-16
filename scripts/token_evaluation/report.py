@@ -685,14 +685,14 @@ def reuse_diagnostics(rows):
     """Report observed mechanisms separately from the strict release gate."""
     writers = [r for r in rows if r["phase"] == "learn"]
     readers = [r for r in rows if r["phase"] == "reuse"]
-    observed = [(r.get("publication_diagnostics") or {}).get("observed") or {} for r in writers]
+    # Keep optional wire diagnostics out of authoritative report totals.
+    activity = [r["activity"] for r in writers]
     proofs = [r["mechanism_proof"] for r in readers]
     direct = [r for r in readers if r.get("task_scenario") == "useful_hit"]
     return {
         "writers": len(writers),
-        "referenced_read": sum(bool(o.get("referenced_read")) for o in observed),
-        "catalog_refresh_with_publish": sum(bool(o.get("refreshed_with_publish")) for o in observed),
-        "publication_attempted": sum(bool(o.get("publication_attempts")) for o in observed),
+        "referenced_read": sum(bool(o.get("task_reference_results")) for o in activity),
+        "publication_attempted": sum(bool(o.get("task_publish_attempts")) for o in activity),
         "published": sum(r["mechanism_proof"]["publication"] for r in writers),
         "readers": len(readers),
         "direct_opportunities": len(direct),
