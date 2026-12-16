@@ -3951,7 +3951,11 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
     assert outcome['coverage_note'] == reader_trace.COVERAGE_NOTE
     assert outcome['source_origin'] == 'current_reads_supplied_before_answer'
     assert rendered.count(outcome['coverage_note'].encode()) == 1
-    assert not any(key in json.dumps(projected) for key in ('host_reader_trace', 'evidence_ref', 'verified_evidence'))
+    # The public instructions name matched_evidence_ref. Check that exact static
+    # text separately, and keep the privacy assertion over every dynamic field.
+    dynamic = copy.deepcopy(projected)
+    assert dynamic['tool_receipt_limits'].pop('meaning') == tool_receipts.LIMITS['meaning']
+    assert not any(key in json.dumps(dynamic) for key in ('host_reader_trace', 'evidence_ref', 'verified_evidence'))
     row = dict(id='reader', arm=arm, task='changed', workload='example', text=log['item']['text'],
                answer_sha256=hashlib.sha256(log['item']['text'].encode()).hexdigest(),
                question_sha256=hashlib.sha256(task['question'].encode()).hexdigest(),
