@@ -241,7 +241,7 @@ class StartupFiles:
         return "Find the default definition. Read its matching path if needed."
 
     def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False,
-                     caller_question=None, scalar_default=False, miss_balance=None):
+                     caller_question=None, scalar_default=False, miss_balance=None, can_search=False):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -255,7 +255,9 @@ class StartupFiles:
                 return None
             paths_json = self._scope()
             if miss_balance is not None:
-                guidance = "Lookup missed. Use read(batch=[{\"path\":\"...\"}]) for needed files. Cite current lines."
+                guidance = ("Lookup missed. Known path? Read it. Unsure? Use fixture_search for the "
+                            "operation name, then read its definition. Cite lines." if can_search else
+                            "Lookup missed. Read likely definitions. If missing, try another path. Cite lines.")
             elif caller_question is not None:
                 guidance = self._caller_guidance(caller_question, outer_count)
                 if may_publish:
@@ -298,6 +300,8 @@ class StartupFiles:
                     return None
                 if type(left) is not int or not 2 <= left <= self.unit_limit:
                     return None
+                if left == 2:
+                    guidance = "Lookup missed. One read left. Read the most likely definition. Cite lines."
             remaining = self._charge(paths_json)
             if remaining is None:
                 return None

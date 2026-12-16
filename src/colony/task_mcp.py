@@ -289,9 +289,13 @@ def _complete_followup(evidence, checked):
     return followup_caller(evidence[:2], {caller["ref"]: caller["text"]}, {caller["ref"]}) == caller["ref"]
 
 
+def _called_operations(question):
+    return set(re.findall(r"\b([a-zA-Z_]\w*)\(", question))
+
+
 def _missing_operation(question, evidence):
     """Keep paraphrases eligible. Only explicit calls can suppress this shortcut."""
-    calls = set(re.findall(r"\b([a-zA-Z_]\w*)\(", question))
+    calls = _called_operations(question)
     if not calls:
         return False
     names = {name for page in evidence for name in re.findall(r"\b\w+\b", page["text"])}
@@ -438,6 +442,8 @@ class TaskMCP(FastMCP):
         self._read_remaining = read_remaining
         self.prepared_read_guidance = prepared_read_guidance
         self._list_after_miss = list_after_miss
+        self._discovery_search = False
+        self._check_first_read = False
         self._reuse_complete_citations = reuse_complete_citations
         self._advertised_limit = None
         # Trusted host classification; tool/source arguments cannot promote this.
@@ -568,6 +574,13 @@ class TaskMCP(FastMCP):
                     self._prior_refs = {}
                 if not any(result["evidence_ref"] for result in results):
                     return response
+                if self._check_first_read:
+                    # Only the first successful call. Never start a search from inside
+                    # read(), spend unreported units or turn an absence into a fact.
+                    self._check_first_read = False
+                    hint = self._recovery_hint(results)
+                    if hint:
+                        response = {"discovery_guidance": hint, **response}
                 if count_guidance and (not self._followup or self._followup_source_ready):
                     response = {"count_guidance": count_guidance, **response}
                     count_guidance = None
@@ -1319,6 +1332,27 @@ class TaskMCP(FastMCP):
             return preview
         return await self._prepare_startup_instructions(fallback)
 
+    def _recovery_hint(self, results):
+        if not all(r.get("complete_file") and r.get("evidence_ref") for r in results):
+            return None
+        # Do not steer ambiguous requests or repeat work after a relevant read.
+        calls = _called_operations(self.question)
+        if len(calls) != 1:
+            return None
+        operation = calls.pop()
+        if any(operation in re.findall(r"\b\w+\b", r["content"]) for r in results):
+            return None
+        try:
+            left = self._read_remaining()
+        except Exception:
+            return None
+        if type(left) is not int or left < 1:
+            return None
+        if self._discovery_search and left >= 2:
+            return ("Requested operation missing here. Use fixture_search once for its name, "
+                    "then read the matching definition. Do not guess.")
+        return "Requested operation missing here. Check another likely path within budget."
+
     async def _prepare_startup_instructions(self, fallback):
         startup = self._startup_files
         if startup.decided:
@@ -1331,6 +1365,9 @@ class TaskMCP(FastMCP):
         after_miss = (self._list_after_miss and populated and self._recall_first and self._followup
                       and self._initial_miss_question == self.question
                       and callable(self._read_remaining) and callable(self._read_access.admit))
+        discovery = (after_miss or self._missing_operation) and self.workflow.read_only and self._startup_source_route
+        if discovery:
+            self._discovery_search = any(t.name == "fixture_search" for t in await super().list_tools())
         eligible = not self._recall_first and (
             self._availability_state == "empty" or (populated and not self._followup)
         )
@@ -1338,11 +1375,16 @@ class TaskMCP(FastMCP):
             self.evidence,
             eligible=self._startup_source_route and (eligible or after_miss),
             miss_balance=self._read_remaining if after_miss else None,
+            can_search=self._discovery_search,
             populated=populated, outer_count=self._outer_count, scalar_default=self._scalar_default,
             caller_question=self.question if self._caller_read else None,
             may_publish=self._may_publish,
         )
+        self._check_first_read = discovery and (preview is not None or self._missing_operation)
         if preview is None:
+            if self._missing_operation and self._discovery_search:
+                return ("Citations lack a requested operation. Use fixture_search to locate its "
+                        "definition before reading. Check dependencies. " + self._base_instructions)
             return fallback
         if self._followup and self._availability_state == "empty":
             self._followup_source_ready = True

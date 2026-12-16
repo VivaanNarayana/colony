@@ -108,7 +108,8 @@ def test_followup_listing_after_accepted_miss(identity, monkeypatch, case):
     assert charges[0]["charged_units"] == 1 and charges[0]["remaining_units"] == left == expected
     if case != "empty":
         assert delivered == "delivered" and server._availability_state == "present"
-        assert "read(batch" in preview[:STARTUP_PREVIEW_CHARS]
+        assert "Lookup missed." in preview[:STARTUP_PREVIEW_CHARS]
+        assert "fixture_search" not in preview
     page = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
     assert json.loads(page[0].text)["content"] == "TIMEOUT = 30"
     assert left == expected - 1 and server.evidence._observations
@@ -539,3 +540,79 @@ def test_cited_operation_guard_keeps_paraphrases_and_flags_unrelated_complete_so
     assert _missing_operation("Compare shelf(1) and firing([50]).", pages)
     assert not _missing_operation("For the same studio, explain shelf(3).", pages)
     assert not _missing_operation("When do items go on hold?", pages)
+
+
+@pytest.mark.parametrize("case", [
+    "miss", "unrelated", "known", "one_left", "exhausted", "no_search", "mixed", "ambiguous",
+    "partial", "disabled", "balance_error", "non_python", "paraphrase", "failed_entry",
+])
+def test_discovery_guidance_is_scoped_to_missing_evidence(identity, monkeypatch, case):
+    client, repo, sources = identity
+    question = "For the same setup, explain convert(7)."
+    if case == "ambiguous":
+        question += " Compare with parse(7)."
+    if case == "paraphrase":
+        question = "For the same setup, explain the conversion."
+    (repo / "units.js").write_text("function convert(x) { return x * 10; }\n")
+    (repo / "other.js").write_text("const first = 1;\nconst second = 2;\n")
+    paths = ["settings.py", "other.js", "units.js"]
+    left = {"one_left": 3, "exhausted": 2}.get(case, 6)
+    charges = []
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    result = {"hit": False, "reason": "no_relevant_trail"}
+    if case == "unrelated":
+        src = next(s for s in sources if s.ref == "settings.py")
+        result = {"hit": True, "id": "prior", "status": "validated", "match_kind": "answer",
+                  "content": "A timeout setting", "sources": [src.model_dump()],
+                  "checks": [{"ref": src.ref, "result": "validated"}],
+                  "evidence": [{"ref": src.ref, "line": 1, "end_line": 1, "text": "TIMEOUT = 30"}]}
+    monkeypatch.setattr(client, "request", lambda *_a, **_kw: result)
+
+    def admit():
+        nonlocal left
+        if not left:
+            return False
+        left -= 1
+        return True
+
+    def balance():
+        if case == "balance_error" and left < 5:
+            raise RuntimeError("No live balance")
+        return left
+
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True), question,
+                     startup_files=paths, startup_file_unit_limit=6, read_remaining=balance,
+                     startup_file_admission=lambda: left if admit() else None,
+                     startup_file_receipt=charges.append, read_path_allowed=paths.__contains__,
+                     read_admission=admit, prepared_read_guidance=True, list_after_miss=case != "disabled")
+    if case != "no_search":
+        @server.tool()
+        def fixture_search(query: str) -> str:
+            raise AssertionError("No automatic search")
+
+    assert asyncio.run(server.prepare_initial_lookup(lambda _: True)) == "delivered"
+    preview = asyncio.run(server._initialization_instructions(server._startup_instructions()))
+    assert len(charges) == int(case not in {"disabled", "unrelated"})
+    assert ("fixture_search" in preview[:STARTUP_PREVIEW_CHARS]) == (
+        case not in {"no_search", "exhausted", "disabled"})
+    if case == "unrelated":
+        assert "Citations lack" in preview
+    before = left
+    args = {"path": "settings.py"}
+    if case == "known":
+        args = {"path": "units.js"}
+    if case == "partial":
+        args = {"path": "other.js", "end": 1}
+    if case in {"mixed", "failed_entry"}:
+        args = {"batch": [args, {"path": "units.js" if case == "mixed" else "missing.js"}]}
+    if case == "non_python":
+        args = {"path": "other.js"}
+    page = json.loads(asyncio.run(server.call_tool("read", args))[0].text)
+    hint = page.get("discovery_guidance", "")
+    assert bool(hint) == (case in {"miss", "unrelated", "no_search", "one_left", "non_python"})
+    assert ("fixture_search" in hint) == (case in {"miss", "unrelated", "non_python"})
+    assert "convert" not in hint
+    assert left == before - (2 if "batch" in args else 1)
+    if left:
+        again = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+        assert "discovery_guidance" not in json.loads(again[0].text)
