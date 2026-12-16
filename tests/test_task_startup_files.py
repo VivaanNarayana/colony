@@ -33,6 +33,86 @@ def check_startup(server):
     return asyncio.run(initialize())
 
 
+@pytest.mark.parametrize("case", [
+    "miss", "empty", "hit", "unavailable", "unknown", "declined", "short", "revoked",
+    "missing", "oversize", "no_balance", "denied", "changed", "other_reason",
+    "last_read", "probe_error", "stale_balance", "changed_question",
+])
+def test_followup_listing_after_accepted_miss(identity, monkeypatch, case):
+    client, repo, sources = identity
+    state = "empty" if case == "empty" else "present"
+    monkeypatch.setattr(client, "memory_availability", lambda *_: state)
+    result = {"hit": False, "reason": "no_relevant_trail"}
+    if case == "hit":
+        result = {"hit": True, "status": "validated", "match_kind": "answer", "id": "prior",
+                  "content": "Earlier rule", "sources": [sources[0].model_dump()]}
+    elif case == "unavailable":
+        result = {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
+    elif case == "other_reason":
+        result = {"hit": False, "reason": "unknown"}
+    monkeypatch.setattr(client, "request", lambda *_a, **_kw: result)
+    paths = ["settings.py", "README.md"]
+    if case == "missing":
+        paths.append("missing.py")
+    if case == "oversize":
+        paths = [str(i) + "a" * 45 + ".py" for i in range(6)]
+        for path in paths:
+            (repo / path).touch()
+    allowed = set(paths)
+    left = {"short": 1, "last_read": 2}.get(case, 4)
+    charges = []
+
+    def remaining():
+        if case == "probe_error":
+            raise RuntimeError("No live balance")
+        return left
+
+    def admit():
+        nonlocal left
+        left -= 1
+        return True
+
+    def listing():
+        if case == "denied":
+            return None
+        admit()
+        if case == "changed":
+            allowed.clear()
+        return 0 if case == "stale_balance" else left
+
+    server = TaskMCP(
+        Workflow(client, "team", repo, read_only=True), "For the same setup, explain the default.",
+        startup_files=paths, startup_file_unit_limit=4, startup_file_admission=listing,
+        startup_file_receipt=charges.append, read_path_allowed=allowed.__contains__,
+        read_admission=admit, read_remaining=None if case == "no_balance" else remaining,
+    )
+    delivered = asyncio.run(server.prepare_initial_lookup(lambda _: case != "declined"))
+    if case == "revoked":
+        allowed.remove("settings.py")
+    if case == "changed_question":
+        server.question = "Another question"
+    if case == "unknown":
+        server._availability_until = 0
+        monkeypatch.setattr(client, "memory_availability", lambda *_: "unknown")
+    fallback = server._startup_instructions()
+    preview = asyncio.run(server._initialization_instructions(fallback))
+    assert asyncio.run(server._initialization_instructions(fallback)) == fallback
+    assert not server.evidence._observations
+    assert len(charges) == int(case in {"miss", "empty", "last_read", "changed", "stale_balance"})
+    if case not in {"miss", "empty", "last_read"}:
+        assert preview == fallback
+        return
+    expected = 1 if case == "last_read" else 3
+    assert preview.startswith(f'Task paths: ["settings.py","README.md"] End files. {expected} left.')
+    assert charges[0]["charged_units"] == 1 and charges[0]["remaining_units"] == left == expected
+    if case != "empty":
+        assert delivered == "delivered" and server._availability_state == "present"
+        assert "read(batch" in preview[:STARTUP_PREVIEW_CHARS]
+    page = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(page[0].text)["content"] == "TIMEOUT = 30"
+    assert left == expected - 1 and server.evidence._observations
+
+
 @pytest.mark.parametrize("question,options,memory,paths", [
     ("Explain behavior", {"direct_path": "settings.py"}, "present", ["settings.py"]),
     ("Explain behavior", {}, "unknown", ["settings.py"]),

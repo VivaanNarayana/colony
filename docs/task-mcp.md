@@ -111,6 +111,14 @@ ambiguous delivery never initiates an automatic retry. Use the ordinary task
 input on a confirmed omission. A host that queues the task should prepare
 immediately at dispatch. Standard MCP-only clients continue to call `research()`.
 
+After accepting an explicit `no_relevant_trail` miss, a follow-up reader can
+receive the authorized task paths during initialization. This requires a
+configured startup list, live read balance and admission callbacks. The list
+spends one unit only when at least one more unit remains for reading. A
+revocation after admission suppresses the preview and retains the charge.
+Names are navigation hints. The store remains populated and an explicit
+`research()` can discover a later publication.
+
 The runnable [task host example](../examples/first_request_lookup.py) takes
 `--home`, `--repo`, `--ns` and `--question`. Its parent reads one UTF-8 JSON
 line as the first worker message, then attaches an MCP stdio client to the

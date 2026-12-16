@@ -406,6 +406,7 @@ class TaskMCP(FastMCP):
         self._source_initialized = False
         self._initial_lookup_started = False
         self._initial_lookup_delivered = False
+        self._initial_miss_question = None
         self._stdio_started = False
         self._availability_enabled = False
         self._empty_memory_routing = empty_memory_routing and direct_path is None
@@ -1090,6 +1091,8 @@ class TaskMCP(FastMCP):
                 if accepted is not True:
                     return "declined"
                 self._initial_lookup_delivered = True
+                if result.get("hit") is False and result == {"hit": False, "reason": "no_relevant_trail"}:
+                    self._initial_miss_question = question
                 self._followup_source_ready = True
                 return "delivered"
         except TimeoutError:
@@ -1279,10 +1282,18 @@ class TaskMCP(FastMCP):
         if self._startup_source_route:
             await self._refresh_availability()
         populated = self._availability_state == "present"
-        eligible = self._availability_state == "empty" or (populated and not self._followup)
+        # A miss on this question allows navigation, but says nothing about other
+        # findings. Keep the populated route and explicit research available.
+        after_miss = (populated and self._recall_first and self._followup
+                      and self._initial_miss_question == self.question
+                      and callable(self._read_remaining) and callable(self._read_access.admit))
+        eligible = not self._recall_first and (
+            self._availability_state == "empty" or (populated and not self._followup)
+        )
         preview = startup.instructions(
             self.evidence,
-            eligible=self._startup_source_route and not self._recall_first and eligible,
+            eligible=self._startup_source_route and (eligible or after_miss),
+            miss_balance=self._read_remaining if after_miss else None,
             populated=populated, outer_count=self._outer_count, scalar_default=self._scalar_default,
             caller_question=self.question if self._caller_read else None,
             may_publish=self._may_publish,
