@@ -294,6 +294,18 @@ def _complete_followup(evidence, checked):
     return followup_caller(evidence[:2], {caller["ref"]: caller["text"]}, {caller["ref"]}) == caller["ref"]
 
 
+def _matches_file(span, raw):
+    """Verify the supplied citation against the same bytes used for the source hash."""
+    text = span.get("text")
+    if (span.get("line") != 1 or not isinstance(text, str) or not text.strip()
+            or span.get("redacted") or span.get("truncated")
+            or text.split("\n") != text.splitlines()
+            or span.get("end_line") != len(text.splitlines())):
+        return False
+    # Excerpts use LF and omit a single final line ending. Preserve all other whitespace.
+    return raw.replace(b"\r\n", b"\n").removesuffix(b"\n") == text.encode("utf-8")
+
+
 def _render_unbudgeted_lookup(result: dict, *, recall_first: bool, complete_recall: bool = False,
                               followup: bool = False) -> dict:
     rendered = result.copy()
@@ -407,6 +419,7 @@ class TaskMCP(FastMCP):
         self._initial_lookup_started = False
         self._initial_lookup_delivered = False
         self._initial_miss_question = None
+        self._lookup_files_complete = False
         self._stdio_started = False
         self._availability_enabled = False
         self._empty_memory_routing = empty_memory_routing and direct_path is None
@@ -952,7 +965,8 @@ class TaskMCP(FastMCP):
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
-        if self._reader_trace_supplied or self._source_delivered or self.writer_remaining is not None:
+        if (self._reader_trace_supplied or self._source_delivered or self._lookup_files_complete
+                or self.writer_remaining is not None):
             descriptions = {
                 "read": ('Only missing lines or changes since capture. Use path or batch=[{"path":"..."}]. '
                          'One unit per entry. Continue a partial page at next_offset with the same path and range.'),
@@ -986,6 +1000,10 @@ class TaskMCP(FastMCP):
         if self.direct_path is not None:
             return "Call read() for the requested file first. " + self._base_instructions + " " + lookup
         if self._initial_lookup_delivered:
+            if self._lookup_files_complete:
+                return ("The lookup supplied complete cited files at capture. Check saved claims against "
+                        "those lines. If sufficient, cite them directly. Read for gaps, dependencies "
+                        "or changes. " + self._base_instructions)
             return ("Use the lookup supplied with the task. Cite sufficient current lines. "
                     "Research any missing facts. " + self._base_instructions)
         if self._recall_first and self._followup:
@@ -1063,14 +1081,26 @@ class TaskMCP(FastMCP):
                 compact = (deliver_complete is not None and result.get("match_kind") == "evidence"
                            and result.get("status") == "validated" and bool(result.get("id"))
                            and _complete_followup(evidence, _validated_refs(result)))
-                pages = {e["ref"]: e for e in evidence} if compact else {}
+                complete_answer = (
+                    self.prepared_read_guidance and result.get("hit") is True
+                    and result.get("match_kind") == "answer" and result.get("status") == "validated"
+                    and isinstance(result.get("id"), str) and bool(result["id"])
+                    and isinstance(result.get("content"), str) and bool(result["content"].strip())
+                    and not result.get("content_truncated") and not result.get("sources_without_excerpts")
+                    and not result.get("suggested_read") and bool(evidence)
+                )
+                pages = {e["ref"]: e for e in evidence} if compact or complete_answer else {}
                 compact = compact and len(pages) == len(sources) == 3 and pages.keys() == {s["ref"] for s in sources}
+                complete_answer = (complete_answer and len(pages) == len(sources) == len(evidence)
+                                   and pages.keys() == _validated_refs(result) == {s["ref"] for s in sources})
                 for source in sources:
                     path = source["ref"]
                     if result.get("status") == "validated":
                         _, raw = repo_contents(self.workflow.repo, path, path_allowed=pins)
                         if hashlib.sha256(raw).hexdigest() != source["content_hash"]:
                             return "changed"
+                        if complete_answer:
+                            complete_answer = _matches_file(pages[path], raw)
                         if compact:
                             span = pages[path]
                             lines = raw.decode("utf-8").splitlines()
@@ -1091,6 +1121,7 @@ class TaskMCP(FastMCP):
                 if accepted is not True:
                     return "declined"
                 self._initial_lookup_delivered = True
+                self._lookup_files_complete = complete_answer
                 if result.get("hit") is False and result == {"hit": False, "reason": "no_relevant_trail"}:
                     self._initial_miss_question = question
                 self._followup_source_ready = True

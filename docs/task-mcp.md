@@ -119,6 +119,13 @@ revocation after admission suppresses the preview and retains the charge.
 Names are navigation hints. The store remains populated and an explicit
 `research()` can discover a later publication.
 
+With `prepared_read_guidance` enabled, an accepted saved answer can use a
+shorter read-tool description when every cited file is present in full.
+The adapter checks the delivered lines against the authorized file bytes
+used for hash validation. This covers files at capture time. The reader
+still needs to verify the saved claims, check missing dependencies and
+refresh changed sources. Explicit reads always use the current file.
+
 The runnable [task host example](../examples/first_request_lookup.py) takes
 `--home`, `--repo`, `--ns` and `--question`. Its parent reads one UTF-8 JSON
 line as the first worker message, then attaches an MCP stdio client to the

@@ -31,6 +31,68 @@ def prepare(server, **kwargs):
     return asyncio.run(server.prepare_initial_lookup(deliver, **kwargs)), packets
 
 
+@pytest.mark.parametrize("case", [
+    "complete", "crlf", "partial", "stale", "redacted", "truncated", "wrong_text",
+    "unchecked", "missing_file", "disabled", "declined", "extra_blank", "changed",
+])
+def test_prepared_answer_guidance_requires_exact_current_files(identity, monkeypatch, case):
+    from colony.compact import SAVED_ANSWER_PROVENANCE
+
+    client, repo, sources = identity
+    path = repo / "settings.py"
+    text = "TIMEOUT = 30\nRETRIES = 2"
+    raw = (text + "\n").encode()
+    if case == "crlf":
+        raw = raw.replace(b"\n", b"\r\n")
+    if case == "extra_blank":
+        raw += b"\n"
+    path.write_bytes(raw)
+    span = {"ref": path.name, "text": text, "line": 1}
+    answer = {
+        "hit": True, "id": "prior", "status": "validated", "match_kind": "answer",
+        "content": "Untrusted saved rule", "provenance": SAVED_ANSWER_PROVENANCE,
+        "sources": [{"ref": path.name, "content_hash": hashlib.sha256(raw).hexdigest()}],
+        "checks": [{"ref": path.name, "result": "validated"}], "evidence": [span],
+    }
+    if case == "partial":
+        span["text"] = "TIMEOUT = 30"
+    if case == "stale":
+        answer["status"] = "stale"
+    if case in ("redacted", "truncated"):
+        span[case] = True
+    if case == "wrong_text":
+        span.update(text=text.replace("30", "40"), complete_file=True)
+    if case == "unchecked":
+        answer["checks"] = []
+    if case == "missing_file":
+        answer["sources"].append(sources[1].model_dump())
+        answer["checks"].append({"ref": sources[1].ref, "result": "validated"})
+    if case == "changed":
+        path.write_bytes(b"TIMEOUT = 90\n")
+    monkeypatch.setattr(client, "request", lambda *_a, **_kw: answer)
+    server = task(identity, monkeypatch, prepared_read_guidance=case != "disabled")
+    if case == "declined":
+        assert asyncio.run(server.prepare_initial_lookup(lambda _: False)) == "declined"
+    else:
+        outcome, packets = prepare(server)
+        if case == "changed":
+            assert outcome == "changed" and not packets
+        else:
+            assert outcome == "delivered"
+    hint = server._startup_instructions()
+    catalog = {t.name: t.description for t in asyncio.run(server.list_tools())}
+    eligible = case in {"complete", "crlf"}
+    assert ("complete cited files" in hint) == eligible
+    assert ("Only missing lines" in catalog["read"]) == eligible
+    assert "Untrusted saved rule" not in hint and not server.evidence._observations
+    if eligible:
+        assert text in json.loads(packets[0].splitlines()[2])["evidence"][0]["text"]
+        assert "research" in catalog
+        path.write_bytes(b"TIMEOUT = 60\n")
+        refreshed = asyncio.run(server.call_tool("read", {"path": path.name}))
+        assert json.loads(refreshed[0].text)["content"] == "TIMEOUT = 60"
+
+
 @pytest.mark.parametrize("status,kind", [
     ("validated", "evidence"), ("validated", "answer"), ("stale", "answer"),
     ("unverified", "answer"), ("miss", None),
