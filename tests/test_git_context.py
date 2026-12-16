@@ -231,8 +231,14 @@ def test_global_config_preserves_builtin_crlf_and_excludes_without_callbacks(
     excludes = home / "excluded"
     excludes.write_text("ignored-globally.txt\n")
     (repository / ".gitattributes").write_text("*.txt filter=global-tripwire\n")
-    git(repository, "add", ".gitattributes")
+    fact = repository / "fact.txt"
+    fact.write_bytes(b"TIMEOUT = 30\n")
+    git(repository, "add", ".gitattributes", "fact.txt")
     git(repository, "commit", "-qm", "attributes")
+    # Record the CRLF worktree size in the index before installing the tripwire callbacks.
+    fact.unlink()
+    git(repository, "-c", "core.autocrlf=true", "checkout-index", "-u", "--", "fact.txt")
+    assert fact.read_bytes() == b"TIMEOUT = 30\r\n"
     config = home / ".gitconfig"
     for key, value in [
         ("core.autocrlf", "true"),
@@ -246,12 +252,17 @@ def test_global_config_preserves_builtin_crlf_and_excludes_without_callbacks(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    (repository / "fact.txt").write_bytes(b"TIMEOUT = 30\r\n")
+    # Force Git to recheck the content using the global autocrlf setting.
+    checked_out = fact.stat()
+    os.utime(fact, (checked_out.st_atime, checked_out.st_mtime - 10))
     (repository / "ignored-globally.txt").write_text("ignored\n")
     index = repository / ".git/index"
     before = index.read_bytes(), index.stat().st_mtime_ns
     context = git_context.capture(repository, "project")
     assert context.state == "git" and context.dirty is False
+    fact.write_bytes(b"TIMEOUT = 31\r\n")
+    os.utime(fact, (checked_out.st_atime, checked_out.st_mtime - 20))
+    assert git_context.capture(repository, "project").dirty is True
     assert not marker.exists()
     assert (index.read_bytes(), index.stat().st_mtime_ns) == before
 

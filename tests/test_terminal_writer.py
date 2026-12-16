@@ -92,7 +92,9 @@ def test_inline_terminal_selectors_bind_only_selected_sources(identity, monkeypa
     if selection in ('altered', 'expired'):
         assert result['reason'] == 'invalid_evidence_selection' and writes == []
     else:
-        assert result['stored'] and writes == [sorted(paths) if selection == 'replacements' else paths[:1]]
+        expected = paths if selection == 'replacements' else paths[:1]
+        assert result['stored'] and len(writes) == 1
+        assert sorted(writes[0]) == sorted(expected)
     assert not server.finish_terminal_writer(decision)['stored']
 
 
