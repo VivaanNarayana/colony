@@ -46,7 +46,7 @@ PUBLIC_TOOLS = {
     "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/12",
+    "contract": "colony.review-tool-receipts/13",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -64,6 +64,8 @@ LIMITS = {
         "current reads supplied with the task. A zero balance alone cannot establish a denial "
         "or which tools were visible. publication_id_check compares a single explicit publication "
         "ID claim with this save event privately. Unknown means ambiguous or unavailable. "
+        "matched_evidence_ref gives the matching [evidence-ref-N] index for this read. A different handle on another read is normal. "
+        "delivered_sources gives verified prompt ranges and full_file coverage. Flags distinguish upstream and delivered reports. "
         "complete_file reports the read tool flag only. It cannot establish source coverage."
     ),
 }
@@ -157,17 +159,65 @@ def _disabled_save(tool, value):
 
 # Project only an explicitly named identifier, never source hashes or arbitrary numbers.
 _PUBLICATION_ID = re.compile(
-    r"(?i)\b(?:publication|trail|finding)\s+(?:id|identifier)\b[\s:=#\x60]*([a-f0-9]{32})\b"
+    r"(?i)(?:\b(?:publication|trail|finding)\s+|\(\s*)(?:id|identifier)\b[\s:=#\x60]*([a-f0-9]{32})\b"
 )
+# Limit matching to explicitly attributed handles. A 24-character result,
+# source symbol or hash must survive masking unchanged.
+_NAMED_HANDLE = re.compile(
+    r"(?i)\bevidence(?:[ _-]+(?:ref(?:erence)?s?|id))?[\s:=#\x60]+([a-z0-9_-]{24})(?![\w-])"
+)
+
+
+def _references(text):
+    return list(dict.fromkeys(_NAMED_HANDLE.findall(text)))
 
 
 def mask_publication_ids(text):
     def mask(match):
         return match[0][:-len(match[1])] + "[publication-id]"
-    return _PUBLICATION_ID.sub(mask, text)
+    text = _PUBLICATION_ID.sub(mask, text)
+    indices = {token: n for n, token in enumerate(_references(text), 1)}
+
+    def mask_ref(match):
+        return match[0][:-len(match[1])] + f"[evidence-ref-{indices[match[1]]}]"
+    return _NAMED_HANDLE.sub(mask_ref, text)
 
 
-def _outcome(item, arguments, files, claims):
+def lookup_projection(visible, upstream, root, files):
+    """Bind only delivered, byte-verified excerpts. No hidden claims or handles."""
+    if visible.get("status") != "validated" or visible.get("hit") is not True:
+        return []
+    result = []
+    sources = upstream.get("sources") or []
+    hashes = {s.get("ref"): s.get("content_hash") for s in sources if isinstance(s, dict)}
+    if len(hashes) != len(sources):
+        return []
+    originals = upstream.get("evidence") or []
+    for span in (visible.get("evidence") or [])[:MAX_PATHS]:
+        if not isinstance(span, dict) or span.get("truncated") or span.get("redacted"):
+            continue
+        path = _path(span.get("ref"), files)
+        a, b = span.get("line"), span.get("end_line")
+        if (not path or hashes.get(path) != files[path] or type(a) is not int or type(b) is not int
+                or not 1 <= a <= b or not isinstance(span.get("text"), str)):
+            continue
+        raw = (root / path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != files[path]:
+            raise ValueError("Current lookup source changed")
+        lines = raw.decode("utf8").splitlines()
+        if b > len(lines) or span["text"].splitlines() != lines[a-1:b]:
+            continue
+        bound = dict(path=path, start=a, end=b, sha256=files[path], full_file=a == 1 and b == len(lines))
+        original = next((e for e in originals if isinstance(e, dict) and e.get("ref") == path
+                         and all(e.get(k) == span.get(k) for k in ("line", "end_line", "text"))), {})
+        for key, page in (("delivered_flag", span), ("upstream_flag", original)):
+            if type(page.get("complete_file")) is bool:
+                bound[key] = page["complete_file"]
+        result.append(bound)
+    return result
+
+
+def _outcome(item, arguments, files, claims, references):
     raw = item.get("result")
     raw = raw if isinstance(raw, dict) else {}
     blocks = raw.get("content")
@@ -229,6 +279,14 @@ def _outcome(item, arguments, files, claims):
         path = _path(value.get("path"), files)
         if path is not None:
             out.update(result_available=True, returned_paths=[path], paths_truncated=False)
+            if references and tool == "read" and not item.get("error"):
+                ref = value.get("evidence_ref")
+                if isinstance(ref, str) and ref in references:
+                    out["matched_evidence_ref"] = references.index(ref) + 1
+                elif len(references) == 1 and isinstance(ref, str) and ref:
+                    out["evidence_ref_check"] = "different"
+                else:
+                    out["evidence_ref_check"] = "unknown"
             if type(value.get("complete_file")) is bool and not item.get("error"):
                 out["complete_file"] = value["complete_file"]
             for key in ("start", "end"):
@@ -329,12 +387,13 @@ def _call_budget(item):
     return None
 
 
-def collect(events, files, *, verified_reader_trace=None):
+def collect(events, files, *, verified_reader_trace=None, delivered_lookup=None):
     """Select only completed MCP events preceding the selected final message."""
     final = max((i for i, e in enumerate(events) if e.get("type") == "item.completed"
                  and e.get("item", {}).get("type") == "agent_message"), default=0)
     answer = events[final]["item"].get("text") if final else None
     claims = set(_PUBLICATION_ID.findall(answer)) if isinstance(answer, str) else set()
+    references = _references(answer) if isinstance(answer, str) else []
     receipts, omitted = [], 0
     for index, event in enumerate(events[:final]):
         item = event.get("item", {})
@@ -351,7 +410,9 @@ def collect(events, files, *, verified_reader_trace=None):
                 continue
             raw_args = _raw_arguments(entry)
             args, available, truncated = _arguments(entry["tool"], raw_args, files)
-            outcome = _outcome(entry, raw_args, files, claims)
+            outcome = _outcome(entry, raw_args, files, claims, references)
+            if index == 0 and delivered_lookup and event.get("origin") == "host_initial_lookup":
+                outcome["delivered_sources"] = delivered_lookup
             if budget is not None and batch.get("batch_index", 0) == 0:
                 outcome["research_budget"] = budget
             outcome.update(arguments_available=available, arguments_truncated=truncated)
@@ -417,13 +478,13 @@ def validate(receipts, limits, files):
         if receipt["tool"].startswith("source.") and receipt.get("batch_index", 0) == 0:
             extra.add("research_budget")
         if tool == "read":
-            extra |= {"evidence_reference_available", "complete_file"}
+            extra |= {"evidence_reference_available", "complete_file", "matched_evidence_ref", "evidence_ref_check"}
             if "complete_file" in outcome:
                 require(receipt["status"] == "completed" and outcome.get("is_error") is False
                         and outcome.get("result_available") is True and isinstance(outcome.get("returned_paths"), list)
                         and len(outcome["returned_paths"]) == 1)
         if tool in {"ask", "research"}:
-            extra |= {"saved_answer_available", "saved_answer"}
+            extra |= {"saved_answer_available", "saved_answer", "delivered_sources"}
         if tool in {"push", "publish"}:
             extra.update({"submitted_finding", "publication_id_check"})
         if n == 1 and receipt["tool"] == "source.trace":
@@ -431,7 +492,25 @@ def validate(receipts, limits, files):
             require(("coverage_note" in outcome) == ("source_origin" in outcome))
         require(base <= set(outcome) <= base | extra | {"error"})
         for key, value in outcome.items():
-            if key == "publication_id_check":
+            if key == "delivered_sources":
+                require(n == 1 and receipt["status"] == "completed" and outcome.get("hit") is True
+                        and outcome.get("status") == "validated" and outcome["is_error"] is False
+                        and isinstance(value, list) and 1 <= len(value) <= MAX_PATHS)
+                for span in value:
+                    fields = {"path", "start", "end", "sha256", "full_file"}
+                    require(isinstance(span, dict) and fields <= set(span) <= fields | {"upstream_flag", "delivered_flag"}
+                            and isinstance(span["path"], str) and span["path"] in files
+                            and span["sha256"] == files[span["path"]]
+                            and type(span["start"]) is type(span["end"]) is int and 1 <= span["start"] <= span["end"]
+                            and all(type(span[k]) is bool for k in ("full_file", "upstream_flag", "delivered_flag") if k in span))
+            elif key in {"matched_evidence_ref", "evidence_ref_check"}:
+                require(receipt["status"] == "completed" and outcome["is_error"] is False and outcome["result_available"] is True
+                        and ("matched_evidence_ref" in outcome) != ("evidence_ref_check" in outcome))
+                if key == "matched_evidence_ref":
+                    require(type(value) is int and value >= 1 and outcome.get("evidence_reference_available") is True)
+                else:
+                    require(value in ("unknown", "different"))
+            elif key == "publication_id_check":
                 require(value in ("match", "mismatch", "unknown") and receipt["status"] == "completed"
                         and outcome.get("result_available") is True and outcome.get("is_error") is False
                         and outcome.get("arguments_available") is True and "error" not in outcome

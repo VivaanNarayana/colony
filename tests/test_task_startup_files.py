@@ -508,3 +508,34 @@ def test_reader_startup_uses_actual_admissions_once(identity, monkeypatch, failu
             assert "missing" in updated[name].description
     assert "Batch config" in original["read"].description
     assert "Start at" in original["trace_read"].description
+
+
+@pytest.mark.parametrize("state", ["empty", "present"])
+def test_publish_catalog_survives_prior_learning_without_granting_early_write(identity, monkeypatch, state):
+    from colony.task_mcp import PUBLICATION_CUE
+
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: state)
+    server = TaskMCP(Workflow(client, "team", repo), "Explain how settings work",
+                     startup_files=["settings.py"], startup_file_unit_limit=4,
+                     startup_file_admission=lambda: 3, startup_file_receipt=lambda _: None,
+                     read_path_allowed=lambda _: True)
+    instructions, _ = check_startup(server)
+    assert "Publish new rules" in instructions
+    assert "publish" in {tool.name for tool in asyncio.run(server.list_tools())}
+    before = asyncio.run(server.call_tool("publish", dict(content="guess", applicability="settings",
+                                                         evidence_refs=["unobserved"])))
+    assert json.loads(before[0].text)["reason"] == "publication_not_eligible"
+    response = asyncio.run(server.call_tool("read", dict(path="settings.py")))
+    assert json.loads(response[0].text)["publication_guidance"] == PUBLICATION_CUE
+    assert not server._publication_attempted
+
+
+def test_cited_operation_guard_keeps_paraphrases_and_flags_unrelated_complete_sources():
+    from colony.task_mcp import _missing_operation
+
+    pages = [{"text": "def shelf(days): return days > 8"}]
+    assert _missing_operation("For the same studio, explain firing([50]).", pages)
+    assert _missing_operation("Compare shelf(1) and firing([50]).", pages)
+    assert not _missing_operation("For the same studio, explain shelf(3).", pages)
+    assert not _missing_operation("When do items go on hold?", pages)

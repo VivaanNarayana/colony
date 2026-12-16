@@ -122,6 +122,7 @@ def test_partial_then_successful_gap_research(trace):
     events['gap'] = [call('colony', 'ask', {}, partial),
         call('repository', 'fixture_read', {'path': 'a.py', 'start': 2}, {**read, 'start': 2, 'content': 'beta = 2'})]
     assert evaluate()['gap']['insufficient']
+    assert evaluate()['gap']['partial_hit']
     events['gap'][1]['item']['status'] = 'failed'
     assert not evaluate()['gap']['insufficient']
 
@@ -352,3 +353,14 @@ def test_uninspected_arm_does_not_report_zero_research_attempts(tmp_path):
     proof = evaluate_mechanisms(tmp_path, {}, [{'id': 'baseline', 'arm': 'no_colony'}])['baseline']
     assert proof['research_attempts'] is None and proof['unresolved_mcp_calls'] is None
     assert proof['source_scope_covered'] is None
+
+
+def test_natural_direct_opportunity_distinguishes_absent_prior_from_search_failure(trace):
+    _, manifest, events, _, _, evaluate = trace
+    manifest["track"] = "natural"
+    task = manifest["workloads"][0]["tasks"][1]
+    task.update(memory_from="learn", scenario="useful_hit")
+    assert evaluate()["reuse"]["declared_prior"] == "current"
+    events["learn"].pop()
+    outcome = evaluate()["reuse"]
+    assert outcome["declared_prior"] == "absent" and not outcome["hit"]

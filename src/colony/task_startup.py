@@ -266,7 +266,7 @@ class StartupFiles:
             elif outer_count:
                 guidance = ("One batch: read only config, caller and outer loop. "
                             "Stop at the requested interface. Skip adapter internals.")
-            elif populated:
+            elif populated and not may_publish:
                 guidance = ("Read defaults at their definition. For changed behavior batch config, "
                             "caller and loop. Cite reads.")
             else:

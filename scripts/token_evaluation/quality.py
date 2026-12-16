@@ -144,6 +144,14 @@ def validate_packet(public, private=None):
             lines = source["content"].splitlines()
             require(type(start) is int and type(end) is int and 1 <= start <= end <= len(lines)
                     and excerpt["content"] == "\n".join(lines[start - 1:end]), "Observed evidence changed")
+        for receipt in row["tool_receipts"]:
+            for page in receipt["outcome"].get("delivered_sources", []):
+                source = next(s for s in sources if s["path"] == page["path"])
+                count = len(source["content"].splitlines())
+                require(page["end"] <= count and page["full_file"] == (page["start"] == 1 and page["end"] == count)
+                        and any(e["path"] == page["path"] and e["start"] <= page["start"]
+                                and e["end"] >= page["end"] for e in observed),
+                        "Unverified lookup coverage")
         expected = {
             "answer_sha256": hashlib.sha256(row["answer"].encode()).hexdigest(),
             "question_sha256": hashlib.sha256(row["question"].encode()).hexdigest(),

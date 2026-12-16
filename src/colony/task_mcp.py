@@ -81,14 +81,9 @@ RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match o
 SOURCE_ROUTING = "Read changes. List gaps. Batch caller + loop. Read listed defaults. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
-    "For new reusable behavior call publish(content=finding, applicability=scope, evidence_refs=refs) "
-    "from supporting refs. Save only the demonstrated behavior. Skip known reuse and unrequested values. "
-    "Publish directly."
-)
-
-EMPTY_PUBLICATION_CUE = (
-    "Behavior established? Now publish(content=rule, applicability=scope, evidence_refs=supporting_refs) before the final answer. This uses no source-read units. "
-    "Save only the demonstrated rule. Publish counts and timings derived from behavior with the rule. Skip standalone values unless asked to remember."
+    "New reusable rule established? Now publish(content=rule, applicability=scope, "
+    "evidence_refs=supporting_refs) before final. No source-read units. "
+    "Skip duplicates, unsupported claims and secrets. Skip standalone values unless asked to remember."
 )
 
 
@@ -294,6 +289,15 @@ def _complete_followup(evidence, checked):
     return followup_caller(evidence[:2], {caller["ref"]: caller["text"]}, {caller["ref"]}) == caller["ref"]
 
 
+def _missing_operation(question, evidence):
+    """Keep paraphrases eligible. Only explicit calls can suppress this shortcut."""
+    calls = set(re.findall(r"\b([a-zA-Z_]\w*)\(", question))
+    if not calls:
+        return False
+    names = {name for page in evidence for name in re.findall(r"\b\w+\b", page["text"])}
+    return bool(calls - names)
+
+
 def _matches_file(span, raw):
     """Verify the supplied citation against the same bytes used for the source hash."""
     text = span.get("text")
@@ -421,6 +425,7 @@ class TaskMCP(FastMCP):
         self._initial_lookup_delivered = False
         self._initial_miss_question = None
         self._lookup_files_complete = False
+        self._missing_operation = False
         self._stdio_started = False
         self._availability_enabled = False
         self._empty_memory_routing = empty_memory_routing and direct_path is None
@@ -575,7 +580,7 @@ class TaskMCP(FastMCP):
                     if first:
                         # Trusted adapter guidance, outside source text and batch entries.
                         # One cue per task; no extra call, read, or publication attempt.
-                        cue = EMPTY_PUBLICATION_CUE if self._availability_state == "empty" else PUBLICATION_CUE
+                        cue = PUBLICATION_CUE
                         if (source_calls == 1 and "results" in response
                                 and all(r.get("complete_file") and r.get("evidence_ref") for r in results)
                                 and len({r["path"] for r in results}) == len(results)):
@@ -1003,6 +1008,9 @@ class TaskMCP(FastMCP):
         if self.direct_path is not None:
             return "Call read() for the requested file first. " + self._base_instructions + " " + lookup
         if self._initial_lookup_delivered:
+            if self._missing_operation:
+                return ("The cited files lack a requested operation. Check its definition and "
+                        "missing dependencies before answering. " + self._base_instructions)
             if self._lookup_files_complete:
                 return ("The lookup supplied complete cited files at capture. Check saved claims against "
                         "those lines. If sufficient, cite them directly. Read for gaps, dependencies "
@@ -1124,7 +1132,9 @@ class TaskMCP(FastMCP):
                 if accepted is not True:
                     return "declined"
                 self._initial_lookup_delivered = True
-                self._lookup_files_complete = complete_answer
+                # A complete file can still be unrelated to the requested operation.
+                self._missing_operation = complete_answer and _missing_operation(question, evidence)
+                self._lookup_files_complete = complete_answer and not self._missing_operation
                 if result.get("hit") is False and result == {"hit": False, "reason": "no_relevant_trail"}:
                     self._initial_miss_question = question
                 self._followup_source_ready = True
@@ -1336,7 +1346,9 @@ class TaskMCP(FastMCP):
             return fallback
         if self._followup and self._availability_state == "empty":
             self._followup_source_ready = True
-        self._startup_publish_visible = self._may_publish and not populated
+        # A client may cache its startup catalog. A successful read is still
+        # required by _publish_finding_locked before any write is allowed.
+        self._startup_publish_visible = self._may_publish
         return (preview + " The names cover the host's task scope. Use current reads as evidence. "
                 "Each requested file spends one unit. " + self._base_instructions)
 

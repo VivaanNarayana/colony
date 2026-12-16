@@ -1179,3 +1179,29 @@ with their original pinned evaluator. Do not rewrite, remask, regrade or relabel
 historical campaigns using `/10`. Questions, actor prompts, budgets, runtime
 behavior and completion/correctness/grounding obligations are unchanged. The review
 instruction hash and receipt/protocol versions identify the new evidence projection.
+
+## Diagnosing save coverage and reuse
+
+Contract 51 adds per-arm `reuse_diagnostics` and receipt version 13. Rebuild old
+sessions with the collector pinned for their original contract. Keep any offline
+projection of the new receipt fields separate from the original grades.
+
+On natural tasks the declared prior is evaluation metadata. It never supplies
+the worker's lookup query. Report whether the named writer actually stored a
+finding, whether the linked sources are current, and how many direct
+opportunities had a full source hit. Mechanism flags can overlap. A partial
+hit that helps fill a gap or a stale result followed by fresh research does
+not earn zero-research credit. The final reuse count still requires successful
+writer and reader judgments. A catalog refresh records an observed transport
+event and cannot prove what the worker saw.
+
+For host lookups the reviewer receives only spans verified against the frozen
+file and the retained worker prompt. The delivered flag and upstream flag may
+differ. Use the independently computed full-file coverage to check completeness.
+Match an opaque reference to its numbered read receipt. A different handle
+on another read is normal. Raw identifiers and the treatment map stay private.
+
+For a controlled replay, preload known scoped findings in a disposable store,
+check exact source coverage on the same natural questions, and include stale,
+partial and unrelated controls. Measure learning costs and successful answers
+in a separate live comparison. Rotate writer order as well as launch order.

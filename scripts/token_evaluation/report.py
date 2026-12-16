@@ -532,8 +532,19 @@ def _review_receipts(root, manifest, invocation, task, current, events):
                                     selected['research']['max_calls'])
         if trace.get('version') == 3:
             verified = trace
+    delivered = None
+    if initial_trace.lookup_record(trace) and trace.get("outcome") == "delivered":
+        from .receipt import _prompt
+        from .tool_receipts import lookup_projection
+        arm = invocation["arm"]
+        _prompt(root, invocation, arm_protocol(manifest, arm), task, arm)
+        source_root = root / "workspaces" / arm / invocation["workload"] / current["id"]
+        visible = initial_trace._lookup_payload(trace["suffix"])
+        upstream = initial_trace._lookup_payload(trace.get("verified_suffix", trace["suffix"]))
+        delivered = lookup_projection(visible, upstream, source_root, current["files"])
     events = initial_trace.events(trace) + events
-    return events, collect_tool_receipts(events, current['files'] if current else {}, verified_reader_trace=verified)
+    return events, collect_tool_receipts(events, current['files'] if current else {},
+                                         verified_reader_trace=verified, delivered_lookup=delivered)
 
 
 def review_subject(run_dir, run, manifest, row, case):
@@ -668,6 +679,32 @@ def mask(run_dir, output_dir, *, saved_findings=False):
     (output / "answers.json").write_text(json.dumps(public, indent=2), encoding="utf-8")
     (output / "private-map.json").write_text(json.dumps(private, indent=2), encoding="utf-8")
     return {"answers": str(output / "answers.json"), "private_map": str(output / "private-map.json")}
+
+
+def reuse_diagnostics(rows):
+    """Report observed mechanisms separately from the strict release gate."""
+    writers = [r for r in rows if r["phase"] == "learn"]
+    readers = [r for r in rows if r["phase"] == "reuse"]
+    observed = [(r.get("publication_diagnostics") or {}).get("observed") or {} for r in writers]
+    proofs = [r["mechanism_proof"] for r in readers]
+    direct = [r for r in readers if r.get("task_scenario") == "useful_hit"]
+    return {
+        "writers": len(writers),
+        "referenced_read": sum(bool(o.get("referenced_read")) for o in observed),
+        "catalog_refresh_with_publish": sum(bool(o.get("refreshed_with_publish")) for o in observed),
+        "publication_attempted": sum(bool(o.get("publication_attempts")) for o in observed),
+        "published": sum(r["mechanism_proof"]["publication"] for r in writers),
+        "readers": len(readers),
+        "direct_opportunities": len(direct),
+        "direct_prior_status": dict(Counter(r["mechanism_proof"].get("declared_prior", "undeclared") for r in direct)),
+        "direct_hits": sum(r["mechanism_proof"]["hit"] for r in direct),
+        "mechanisms": {key: sum(bool(p.get(key)) for p in proofs)
+                       for key in ("miss", "hit", "unrelated_hit", "partial_hit", "insufficient", "stale", "useful_reuse")},
+        "hit_with_research": sum(p["hit"] and bool(p["research_attempts"]) for p in proofs),
+        "hit_with_unresolved_grade": sum(r["mechanism_proof"]["hit"] and r["quality_state"] == "unresolved"
+                                         for r in readers),
+        "verified_reuse": sum(r["useful_reuse"] for r in readers),
+    }
 
 
 def build_report(run_dir, quality_path):
@@ -808,6 +845,8 @@ def build_report(run_dir, quality_path):
             and row["activity"]["unapproved_calls"] == 0)
     for arm, totals in arms.items():
         totals["verified_reuse_count"] = sum(r["useful_reuse"] for r in rows if r["arm"] == arm)
+        if arm in {"main", "colony"}:
+            arms[arm]["reuse_diagnostics"] = reuse_diagnostics([r for r in rows if r["arm"] == arm])
     useful_reuse = bool(arms["colony"]["verified_reuse_count"])
     answer_quality_complete = all(r["answer_quality_successful"] for r in rows)
     # Natural runs impose no controlled mechanism expectations. Do not report a
