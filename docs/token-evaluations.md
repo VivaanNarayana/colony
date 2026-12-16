@@ -1,5 +1,237 @@
 # Memory-use token evaluations
 
+## Accuracy checks in contract 49
+
+Use the same collector, prompt settings, and result format for every arm.
+Keep historical runs with their original collectors. Contract 49 changes
+both the review policy and the worker-facing disabled-write reason.
+
+### Evidence and review
+
+The disabled adapter returns `{"stored": false, "reason": "storage_disabled"}`.
+Receipt version 11 carries that literal through to the reviewers. In version 10
+the tool returned a different string from the masked receipt, so a faithful
+quotation could appear wrong. A redacted or unknown field cannot disprove a
+quote. Do not edit old answers to match the new wording.
+
+Reviewers should provide separate findings for source behavior and tool
+outcomes. `source_claims` and `tool_claims` summarize the corresponding findings
+for correctness and grounding. A pass in either category requires support in
+both dimensions from both reviewers. `unassessed` means no findings of that type
+were cited. A task requiring source support cannot pass on tool evidence alone.
+Two reviewers rejecting a dimension for disjoint kinds of claims produce a
+disagreement. The overall gate still checks optional claims, completion, format
+and any declared exact results.
+
+The reviewers see the same evidence. Agreement can include correlated errors.
+`evaluation_scope` counts answers naming the control and cases with potentially
+revealing memory receipts. Treat review as label-masked. Reviewers may infer
+the treatment from honest statements about a lookup or write.
+
+### Deterministic results
+
+For final JSON answers, the template enables ordered checks when every task
+declares `oracle.facts.outputs_in_question_order`. Supply a nonempty array of
+strings, integers, booleans, nulls or nested arrays. Each entry corresponds to
+one requested example, including when an example returns a list of records.
+Use `--ordered-results` to require coverage and fail preparation for a missing
+oracle. Use `--no-ordered-results` to retain a prose-only comparison. Avoid
+pooling results from those two output policies.
+
+For a task that asks for two integers, a valid public answer could be
+
+```json
+{"facts":["RESULTS=[4,2]","Both examples use two units, then the discount applies."],"sources":["rates.py:1-5"]}
+```
+
+The exact answer stays out of the prompt. The first fact text must start
+with `RESULTS=` and a JSON array. Whitespace between JSON tokens is immaterial.
+Order, nesting, types and string contents matter. Duplicate object keys are
+invalid. The result is `matched`, `mismatch`, `invalid` or `not_requested`.
+A mismatch or invalid array blocks acceptance even under unanimous reviewer
+approval. A match alone earns no pass. Check the frozen oracle independently
+before evaluating models. The evaluator never executes supplied fixture code.
+
+### Reading comparisons
+
+* Use `paired_quality` to inspect wins, losses, ties and uncertain pairs per
+  workload. Pass-rate deltas subtract baseline from candidate. The lower
+  bound treats every unresolved or interrupted baseline as a pass and every
+  such candidate as a failure. The upper bound reverses those assumptions.
+  These bounds describe missing judgments only. They give no sampling
+  confidence guarantee. Report the spread across independent runs as well.
+* `efficiency_pass` requires a complete, compliant, fully successful pair of
+  arms and lower aggregate gross tokens. Informational comparisons always
+  have `acceptance_pass=false`. Matching product hashes make candidate versus
+  main a negative control in a four-arm campaign. Use its differences to
+  gauge run variation.
+* For the memory comparison, acceptance also requires verified reuse and
+  positive aggregate gross savings on those matched reader tasks. Check
+  `verified_pairs` and `verified_pair_gross_saved`. The latter is null when
+  evidence is unavailable. The full comparison still charges every writer
+  and miss. The verified subset is selected after observation and cannot
+  establish causality on its own.
+* `natural_adoption_observed` counts worker-initiated memory activity in a
+  natural run. Host-initiated attempts remain visible in `memory_attempted`.
+* For an experiment isolating the saved-answer guidance, freeze a second
+  matched configuration with `--disable-answer-guidance`. This disables
+  compact saved-answer promotion and its prompt across matched adapters.
+  Other configured host preparation remains active. See `evaluation_scope`
+  before interpreting any difference as a product effect.
+* For private confirmation, repeat `--exclude-catalog PATH` for each exposed
+  private catalog alongside `--holdout-catalog PATH`. The template freezes
+  comparison fingerprints and rejects reused workload IDs, normalized
+  questions or exact source hashes. This cannot detect omitted catalogs or
+  paraphrases. Keep exposure records and reserve fresh tasks for confirmation.
+
+### Checking four repetitions together
+
+After each offset has run in its own directory, use the same pinned
+collector to rebuild the four reports from their journals and bound reviews.
+The command is offline. It reads evidence and creates a new summary file.
+On Windows use a private directory on D for evaluation data.
+
+```sh
+python scripts/token_evaluation.py balanced-report \
+  --input run0 quality0.json --input run1 quality1.json \
+  --input run2 quality2.json --input run3 quality3.json \
+  --output balanced.json
+```
+
+Supply all four offsets exactly once. The frozen protocols must match
+apart from arm order. The report checks for distinct launch directories,
+complete native accounting and two distinct reviewer sessions per scored
+rotation. It rejects reused review sessions across rotations. Keep each
+answer-guidance setting in its own set of four runs.
+
+For a stopped rotation, use e.g. `--input run2 -`. The summary retains
+the attempt count and known gross subtotal, marks the batch partial,
+leaves pooled rates null and returns a nonzero exit status. It never
+retries a session or invents a token count. The measured-run range
+remains visible.
+
+For each metric, positive `saved` means memory off consumed more tokens.
+The pooled rate divides total savings by the total memory-off count.
+`consistent_qualified_savings` requires positive overall savings and
+positive savings on verified reader pairs in every quality-qualified
+rotation, with all four present. Gross and uncached results are separate.
+The single-run acceptance gate still uses gross tokens. When the main and
+candidate runtimes match, `within_control_variation` flags a measured
+difference no larger in magnitude than the main versus candidate gap in
+that rotation. Inspect these flags before interpreting small effects.
+
+## Validated answer delivery in contract 48
+
+With prepared read guidance and compact initial lookup enabled, the task host
+can deliver saved answers with complete current source pages on the first turn.
+For each distinct cited path it checks a validated lookup, a matching source
+check, line bounds starting at line one, and the exact file SHA-256 against
+the pinned snapshot. It checks only the supplied text, accounting for LF or
+CRLF and an optional final newline. No extra repository read is needed.
+Partial, stale, truncated, inconsistent or unrecognized evidence stays on the
+ordinary route. The previous three-file evidence route still works independently.
+
+The prompt tells the reader to cite the supplied code directly when sufficient.
+It preserves tools for missing dependencies and explicit refresh requests.
+A complete file can still be insufficient to answer a question. Saved claims
+remain untrusted. The private lookup, visible text, prompt and source pins are
+checked on replay. Main and candidate use the same host policy. No task ID,
+oracle, reviewer verdict or expected-use label selects this route.
+
+Historical review receipt version 10 mapped an explicit disabled write with no storage or
+queue to `storage_disabled`. Reviewers can verify that outcome without the
+internal arm name. It provides no evidence for source claims. Other unknown
+reasons remain masked. The outcome can still suggest treatment. Use the old
+collector and its review policy for runs from contract 48 or earlier.
+
+## Four-arm comparisons in contract 47
+
+Select `--adapter task --main-adapter task --track natural`. The standard catalog
+has 14 tasks across two repositories. Each arm runs four learning tasks and ten
+reuse tasks, for **56 sessions** in one campaign. Both reviewers independently
+grade the same shuffled packet of 56 answers. Each review covers completion,
+correctness and grounding. Format, usage and tool-policy checks remain separate.
+
+| Arm | Source access | Cross-task memory | Comparison |
+| --- | --- | --- | --- |
+| `no_colony` | Repository listing, literal search, single-file reads | None | Cost of the entire workflow versus basic tools |
+| `memory_disabled` | Candidate task adapter with identical preparation options | Always empty, writes discarded | Isolate the effect of enabling memory on the candidate |
+| `main` | Pinned main task adapter | Separate store per workload | Reference implementation |
+| `colony` | Pinned candidate task adapter | Separate store per workload | Feature under test |
+
+The control derives its runtime from the candidate. It uses an isolated local
+identity for file authorization. It starts no memory server. Learning sessions
+retain the same decision and validation costs, including terminal writers.
+A requested save returns `stored=false` and never enters a queue. The control
+reports an empty memory scope and a lookup miss, so source fallbacks remain
+available. The same route can produce different inputs when a real store
+has a hit. This comparison measures the effect of persistence and retrieval
+with the writer workflow held constant. Compare against `no_colony` separately
+to include the cost of introducing that workflow.
+
+### Running a comparison
+
+Supply the usual candidate and main pins, client, model, discovery evidence
+and a fresh output path to `python scripts/token_evaluation.py template`.
+[The task adapter guide](task-adapter-evaluation.md) lists preparation flags.
+The template mirrors host guidance and preparation across task arms.
+Both installations must support the selected options. Only interpreter,
+revision and installed source hashes may differ. A mismatched option fails
+validation. To compare releases with different capabilities, select their
+common options. Ordinary or mixed adapters retain three groups. Explicit
+`--paired` retains two. Neither diagnostic includes a matched memory control.
+
+Prepare and preflight the frozen manifest. Check the total token and time
+stops before authorizing collection. The full catalog requires 56 attempts,
+including learning, with no retries or replacements. Task order is fixed and
+the starting arm rotates. For complete position balance across repeated
+campaigns, predeclare four independent runs with `--arm-order-offset` values
+0 through 3 and fresh stores. Report every run, including any partial run.
+
+### Interpreting results
+
+* `primary_comparison` compares candidate with main. `memory_comparison`
+  compares candidate with the disabled control. All six pairs are reported.
+  Main versus the disabled control changes both the runtime and memory state
+  when the products differ. Only the candidate has a matched disabled control.
+* Each pair uses the same quality, usage and tool-policy requirements on
+  both sides. A failed or disputed answer blocks every pair containing that
+  arm. A missing scheduled attempt invalidates the complete report.
+  `acceptance_pass` requires a qualified reduction in gross tokens. A lookup
+  miss cannot make an otherwise ineligible result pass. Uncached differences
+  appear alongside gross differences. Missing usage yields null differences.
+* Report each arm's `quality_passes`, `attempts`, `total_usage`,
+  `session_seconds_sum`, `memory_attempted` and `verified_reuse_count`.
+  Listing files and reading sources do not count as memory adoption.
+  In contract 49 the memory comparison's `memory_reuse_with_savings` requires
+  positive gross savings across verified reader pairs as well as a
+  successful candidate handoff with verified prior publication and reuse
+  without additional research. This observation alone cannot attribute all
+  savings to a particular hit. Gross and uncached tokens are not billed costs.
+* Review receipt contracts 9 through 11 use common operation labels such as `source.read`.
+  Raw tool names remain in private logs for replay. Content, call patterns
+  and outcomes can still reveal treatment. Record suspected leakage.
+  Reviewers must never receive the identity map or performance totals.
+
+### Generalization and holdouts
+
+For a separate 16-session public check, use
+`--catalog tests/token_evaluations/fixtures/generalization-catalog.json`.
+It covers UTF-8 partition routing and ordered Unicode deduplication. Keep
+its results separate from the retry workloads. All bundled cases are public.
+
+For an independent four-arm run, use `--holdout-catalog PATH` with a private
+catalog in the same format. Freeze it after choosing the configurations and
+before looking at results. The template records the SHA-256 of the supplied
+catalog, prohibits workload filtering and rejects overlap with public
+workload IDs, normalized questions or exact source-file hashes. Preparation
+checks actual source bytes. These checks cannot detect paraphrases, training
+exposure or prior private tuning. Record provenance and obtain fresh tasks
+for subsequent confirmation runs. Never commit private questions or results.
+
+Use the original collector to replay contract 48 or earlier runs. The versioned
+notes below describe the historical protocols they name.
+
 ## First-request lookups (version /27)
 
 Freeze `--initial-lookup` for candidate and independently
@@ -164,7 +396,7 @@ All commands preserve existing evidence: choose new output directories/files.
 Windows generated data must be on D:. Keep private credentials, logs and answers
 outside Git. Source fixtures may be read from the checkout.
 
-## Default three-group campaign (version /10)
+## Historical three-group campaign (version /10)
 
 The default template freezes **one campaign with three groups**: the feature
 candidate (`colony`), a separately pinned Colony `main`, and **one** `no_colony`
@@ -275,7 +507,7 @@ old reader. New output paths remain mandatory; this change authorizes no native
 collection or regrading campaign. Review context grows, but review usage remains
 separate from the benchmark's execution-token accounting.
 
-## What is compared
+## Ordinary paired and controlled diagnostics
 
 Freeze one track per manifest; do not pool tracks or change them after seeing results.
 

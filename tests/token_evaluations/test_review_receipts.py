@@ -303,9 +303,9 @@ def test_end_to_end_receipts_are_bound_and_reconstructed_from_raw_log(run, forge
     assert not (root / "must-not-exist.json").exists()
 
 
-@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45])
+@pytest.mark.parametrize("legacy_version", [9, 17, 18, 19, 23, 24, 25, 26, 29, 30, 31, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48])
 def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subject, legacy_version):
-    assert CONTRACT == "colony.token-evaluation/46"
+    assert CONTRACT == "colony.token-evaluation/49"
     before = copy.deepcopy(subject)
     legacy = {"contract": f"colony.token-evaluation/{legacy_version}"}
     with pytest.raises(ValueError, match="original pinned collector"):
@@ -316,7 +316,7 @@ def test_prospective_contract_rejects_legacy_packets_without_upgrading_them(subj
         validate_reviews(subject, advice)
     assert subject == before
     assert "tool_receipts_sha256" in BINDINGS
-    assert LIMITS["contract"] == "colony.review-tool-receipts/8"
+    assert LIMITS["contract"] == "colony.review-tool-receipts/11"
 
 
 def test_missing_completion_is_not_defaulted_to_a_pass(subject):
@@ -488,7 +488,7 @@ def test_saved_text_cannot_drop_trust_or_bounds_or_scrubbing(change):
         validate(projection["tool_receipts"], projection["tool_receipt_limits"], {})
 
 
-@pytest.mark.parametrize("legacy_version", [1, 4, 5, 6])
+@pytest.mark.parametrize("legacy_version", [1, 4, 5, 6, 8])
 def test_legacy_receipt_contract_is_rejected_without_modification(legacy_version):
     projection = project([])
     projection["tool_receipt_limits"]["contract"] = f"colony.review-tool-receipts/{legacy_version}"
@@ -660,3 +660,32 @@ def test_claims_and_other_tools_cannot_supply_coverage_note(subject):
     bind_projection(subject[0], projection)
     with pytest.raises(ValueError):
         validate_packet(subject)
+
+
+@pytest.mark.parametrize("tool", ["publish", "push"])
+def test_disabled_publication_receipt_is_specific_without_arm_label(subject, tool):
+    original = call("colony." + tool, {"content": "PRIVATE", "applicability": "PRIVATE"},
+                    {"stored": False, "reason": "storage_disabled"})
+    projection = project([original])
+    item, = projection["tool_receipts"]
+    assert item["outcome"]["reason"] == "storage_disabled"
+    assert item["outcome"]["stored"] is False and item["event_sha256"] == digest(original)
+    assert "memory_disabled" not in json.dumps(projection) and "PRIVATE" not in json.dumps(projection)
+    bind_projection(subject[0], projection)
+    validate_packet(subject)
+    for change in ({"stored": True}, {"queued": True}, {"is_error": True}, {"result_available": False}):
+        bad = copy.deepcopy(projection)
+        bad["tool_receipts"][0]["outcome"].update(change)
+        with pytest.raises(ValueError):
+            validate(bad["tool_receipts"], bad["tool_receipt_limits"], {})
+
+
+@pytest.mark.parametrize("tool,fields", [
+    ("research", {"stored": False}), ("ask", {"hit": False}), ("publish", {}),
+    ("push", {"stored": True}), ("publish", {"stored": False, "queued": True}),
+    ("publish", {"stored": False, "id": "PRIVATE"}), ("publish", {"stored": 0}),
+])
+def test_reasons_cannot_imply_disabled_storage_from_unrelated_results(tool, fields):
+    for reason in ("memory_disabled", "storage_disabled"):
+        result = project([call("colony." + tool, payload=dict(fields, reason=reason))])
+        assert result["tool_receipts"][0]["outcome"]["reason"] == "other"

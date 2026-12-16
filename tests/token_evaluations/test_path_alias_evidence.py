@@ -147,9 +147,10 @@ def test_review_and_report_treat_alias_reads_equally_in_either_arm(run, identity
     assert value['tool_policy_compliant'] and value['quality_complete']
     assert value['arms']['colony']['total_usage']['gross_tokens'] == 100
     assert value['arms']['no_colony']['total_usage']['gross_tokens'] == 120
-    # When both arms use repository reads, absence of Colony adoption must still block a reduction claim.
+    # Efficiency is independent of memory adoption.
     if identity == 'b':
-        assert not value['adoption'] and value['observed_token_reduction'] is None
+        assert not value['adoption'] and not value['useful_reuse']
+        assert value['observed_token_reduction']['gross_tokens'] == pytest.approx(1 - 100 / 120)
 
 
 def test_missing_alias_component_is_not_normalized_lexically(sources):

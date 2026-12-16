@@ -204,7 +204,7 @@ def test_caller_read_charges_expansion_and_binds_only_observed_files(identity, t
     projected = collect(events, hashes)
     validate(projected["tool_receipts"], projected["tool_receipt_limits"], hashes)
     receipt, = projected["tool_receipts"]
-    assert receipt["tool"] == "colony.trace_read" and len(receipt["outcome"]["returned_paths"]) == limit
+    assert receipt["tool"] == "source.trace" and len(receipt["outcome"]["returned_paths"]) == limit
 
 
 @pytest.mark.parametrize(("names", "question", "expected"), [

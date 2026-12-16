@@ -11,7 +11,7 @@ import time
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
-from .protocol import ATTEMPT_ID_PATTERN, evaluation_arms, validate_authorization
+from .protocol import ATTEMPT_ID_PATTERN, arm_order, evaluation_arms, validate_authorization
 
 
 def _sha(path):
@@ -71,7 +71,7 @@ def prepare(manifest_path, output_dir):
             shutil.copyfile(source, destination)
             if _sha(destination) != digest:
                 raise ValueError("Copied fixture hash mismatch")
-        arms[arm] = {"workspace": str(workspace), "store": str(output / arm / "store")}
+        arms[arm] = {"workspace": str(workspace), "store": (None if arm in {"memory_disabled", "no_colony"} else str(output / arm / "store"))}
     run = {"protocol": manifest, "contract": "colony.token-evaluation-run/1",
            "manifest_sha256": _sha(manifest_path), "protocol_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest(), "run_dir": str(output), "arms": arms,
            "fidelity": {"mode": "manual", "native_evidence": False},
@@ -182,9 +182,9 @@ def execute(run_dir, authorization_path=None, auth_home=None, execute_native=Fal
                    "native_evidence": False, "usage": value.get("result", {}).get("gross_tokens")}
             with (control / "attempts.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(row, sort_keys=True) + "\n")
-    for arm in run["arms"]:
-        for workload in run["protocol"]["workloads"]:
-            for task in workload["tasks"]:
+    for wi, workload in enumerate(run["protocol"]["workloads"]):
+        for ti, task in enumerate(workload["tasks"]):
+            for arm in arm_order(run["protocol"], wi, ti):
                 if attempts >= limits["max_attempts"] or time.monotonic() - start >= limits["wall_seconds"] or tokens >= limits["gross_token_stop"]:
                     status = "stopped"
                     break

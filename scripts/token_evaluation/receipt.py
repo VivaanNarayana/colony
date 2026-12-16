@@ -73,14 +73,25 @@ def _prompt(root, invocation, protocol, task, arm):
         _require(record is None or initial_trace.source_record(record), "handoff writer received a preloaded trace")
     verified = initial_trace.verified_reader(record)
     _require(not verified or protocol['target'].get('compact_initial_lookup'), "Unexpected complete lookup")
+    if initial_trace.verified_answer(record):
+        snapshot = next((s for w in protocol['workloads'] if w['id'] == invocation.get('workload')
+                         for s in w['snapshots'] if s['id'] == task.get('snapshot')), None)
+        original = dict(record)
+        original['suffix'] = original.pop('verified_suffix')
+        _require(not protocol['target'].get('disable_answer_guidance')
+                 and protocol['target'].get('prepared_read_guidance') and snapshot
+                 and initial_trace.compact_answer(original, snapshot['files']) == record,
+                 'verified answer differs from frozen snapshot')
     if record is not None:
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
     options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
+                   verified_answer=initial_trace.verified_answer(record),
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, active))
-    matched = protocol.get("match_current_main") and arm != "no_colony"
+    from .protocol import four_arm
+    matched = (protocol.get("match_current_main") or four_arm(protocol)) and arm != "no_colony"
     cited_schedule = False
     if matched:
         # Reconstruct from the configured policy, never from text selected by the worker.
@@ -121,9 +132,11 @@ def validate_native_receipts(root, run, manifest, rows):
     execution or provider billing. Relocated read-only replay uses captured launch
     paths from run.run_dir while reading prompt bytes in the replay directory.
     """
+    from . import initial_trace, startup
+    from .adapters import task_args
     from .host_discovery import validate_host_discovery
     from .native import _client_args
-    from .protocol import arm_order, arm_protocol, cohort_root
+    from .protocol import arm_order, arm_protocol, cohort_root, four_arm
 
     validate_host_discovery(manifest)
 
@@ -169,6 +182,15 @@ def validate_native_receipts(root, run, manifest, rows):
                               for r in ("a", "b")}}
             env = {"CODEX_HOME": str(launch / "private/client"), **dict.fromkeys(names, "")}
             selected = arm_protocol(manifest, row["arm"])
+            if four_arm(manifest):
+                expected_child = None
+                if initial_trace.enabled(selected, task, row["arm"]):
+                    journal = (startup.paths(launch, row["id"])["adapter"]
+                               if startup.enabled(manifest, row["arm"]) else None)
+                    expected_child = [selected["target"]["python"], *task_args(
+                        selected, repo, team, task, snapshot["files"], startup_journal=journal)]
+                _require(invocation.get("prepared_adapter_args") == expected_child,
+                         "prepared adapter differs from the frozen configuration")
             pages = (cited_answer.batch(selected["target"], invocation.get("initial_caller_trace"))
                      if invocation.get("terminal_writer") else None)
             expected_args = _client_args(manifest, repo, team, task, launch, row["arm"], env,

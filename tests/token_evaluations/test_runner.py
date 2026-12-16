@@ -7,7 +7,7 @@ from scripts.token_evaluation.runner import execute, inventory
 
 
 def fixture_run(tmp_path, **limits):
-    run = {"arms": {"baseline": {}, "colony": {}}, "protocol": {
+    run = {"arms": {"no_colony": {}, "colony": {}}, "protocol": {
         "limits": {"max_attempts": 4, "wall_seconds": 60, "gross_token_stop": 100, **limits},
         "workloads": [{"id": "w", "tasks": [{"id": "t"}]}]}}
     (tmp_path / "run.json").write_text(json.dumps(run))

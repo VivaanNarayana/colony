@@ -131,7 +131,8 @@ async def _check(team, protocol, repo, env, *, startup_root=None):
                 raise ValueError('Task adapter conditional publication catalog mismatch')
             roles[identity] = {
                 'args': args, 'tools_after_read': sorted(names), 'evidence_reference': reference,
-                'authenticated_empty_miss': True, 'tools_changed_received': notifications.is_set(),
+                'authenticated_empty_miss': not protocol.get('memory_disabled', False),
+                'memory_disabled': protocol.get('memory_disabled', False), 'tools_changed_received': notifications.is_set(),
             }
         if paths:
             charged = startup.inspect(startup_root, identity, startup.hashes(paths), files, limit,

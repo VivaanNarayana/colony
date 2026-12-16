@@ -9,17 +9,29 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/46"
+CONTRACT = "colony.token-evaluation/49"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
+FOUR_ARMS = ("no_colony", "memory_disabled", "main", "colony")
+
+
+def four_arm(manifest):
+    return (manifest.get("target", {}).get("adapter") == "task"
+            and isinstance(manifest.get("main_target"), dict)
+            and manifest["main_target"].get("adapter") == "task")
 
 
 def evaluation_arms(manifest):
+    if four_arm(manifest):
+        return FOUR_ARMS
     return THREE_ARMS if "main_target" in manifest else ARMS
 
 
 def arm_protocol(manifest, arm):
     """Use one frozen client/workload policy and the selected runtime only."""
+    if arm == "memory_disabled":
+        require(four_arm(manifest), "Memory-disabled control requires matched task adapters")
+        return {**manifest, "memory_disabled": True}
     return {**manifest, "target": manifest["main_target"]} if arm == "main" else manifest
 
 
@@ -33,7 +45,7 @@ def arm_order(manifest, workload_index, task_index):
 
 
 def cohort_root(root, arm):
-    return root / "cohorts" / "main" if arm == "main" else root
+    return root / "cohorts" / arm if arm in {"main", "memory_disabled"} else root
 
 
 ATTEMPT_ID_PATTERN = r"[a-zA-Z0-9_-]{1,128}"
@@ -91,7 +103,7 @@ def verify_active_collector(manifest):
 def attempt_id(workload, task, arm):
     """Bounded identifier from an unambiguous tuple, independent of display-name length."""
     require(all(isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", value)
-                for value in (workload, task)) and arm in THREE_ARMS, "Invalid attempt components")
+                for value in (workload, task)) and arm in FOUR_ARMS, "Invalid attempt components")
     return "attempt-" + digest([workload, task, arm])
 
 
@@ -172,13 +184,14 @@ def validate_evidence_policy(oracle, files):
     return policy
 
 
-def _validate_comparison(manifest):
+def validate_comparison(manifest):
+    require("memory_disabled" not in manifest, "Control is derived from the candidate")
     candidate = manifest["target"]
     baseline = manifest.get("main_target")
     matched = manifest.get("match_current_main", False)
     if "match_current_main" in manifest:
         require(matched is True and isinstance(baseline, dict),
-                "Current main requires a three-arm comparison")
+                "Current main requires a main comparison")
         require(candidate.get("verified_evidence_guidance") is True
                 and candidate.get("terminal_writer") == "inline"
                 and all(candidate.get(key) is True for key in (
@@ -193,22 +206,58 @@ def _validate_comparison(manifest):
     for option in modifiers.intersection(candidate):
         require(candidate[option] is True and candidate.get("verified_reader_response") is True,
                 "Reader modifiers require verified reader response")
-    candidate_only = response_options | modifiers
     if baseline is None:
         return
-    require(isinstance(baseline, dict) and candidate_only.isdisjoint(baseline),
-            "Response options are candidate-only")
-    preparation = {"initial_inventory_read", "verified_evidence_guidance"}
-    require(matched or not preparation.intersection(baseline),
-            "Inventory on main requires matched current main")
-    if matched or "initial_inventory_read" in candidate:
-        excluded = {"revision", "python", "runtime_hashes"}
-        excluded.update(candidate_only if matched else preparation)
+    if four_arm(manifest):
+        # All host behavior is a shared treatment. Only the installed product may vary.
+        pins = {"revision", "python", "runtime_hashes"}
+        require({k: v for k, v in candidate.items() if k not in pins}
+                == {k: v for k, v in baseline.items() if k not in pins},
+                "Four-arm comparison requires matching main settings")
+        return
+    require(isinstance(baseline, dict) and not matched
+            and (response_options | modifiers).isdisjoint(baseline)
+            and not any("initial_inventory_read" in target for target in (candidate, baseline)),
+            "Inventory and response options require matching main task adapters")
 
-        def options(target):
-            return {k: v for k, v in target.items() if k not in excluded}
 
-        require(options(candidate) == options(baseline), "Inventory comparison requires matching main settings")
+def catalog_fingerprints(workloads):
+    """Persist comparison keys without embedding earlier questions or file paths."""
+    require(isinstance(workloads, list) and bool(workloads), "Empty exclusion catalog")
+
+    def entries(workloads):
+        for workload in workloads:
+            yield ("workload", workload["id"].casefold())
+            for task in workload["tasks"]:
+                yield ("question", " ".join(task["question"].casefold().split()))
+            for snapshot in workload["snapshots"]:
+                for fingerprint in snapshot["files"].values():
+                    yield ("source", fingerprint)
+
+    return sorted({digest(entry) for entry in entries(workloads)})
+
+
+def validate_holdout(manifest):
+    """Reject known development material. Prior exposure still requires human disclosure."""
+    if "holdout_catalog_sha256" not in manifest:
+        require("excluded_catalogs" not in manifest, "Exclusions require holdout mode")
+        return
+    require(four_arm(manifest) and re.fullmatch("[a-f0-9]{64}", manifest["holdout_catalog_sha256"]),
+            "Holdout evaluation requires a frozen four-arm catalog")
+    fixtures = Path(__file__).resolve().parents[2] / "tests/token_evaluations/fixtures"
+
+    proposed = set(catalog_fingerprints(manifest["workloads"]))
+    prior = manifest.get("excluded_catalogs", {})
+    require(isinstance(prior, dict) and (prior or "excluded_catalogs" not in manifest), "Invalid exclusions")
+    for sha, keys in prior.items():
+        require(re.fullmatch("[a-f0-9]{64}", sha) and isinstance(keys, list) and keys
+                and all(re.fullmatch("[a-f0-9]{64}", key) for key in keys), "Invalid exclusion fingerprints")
+        require(sha != manifest["holdout_catalog_sha256"] and proposed.isdisjoint(keys),
+                "Holdout overlaps a previously exposed catalog")
+    for name in ("catalog.json", "task-adapter-catalog.json", "generalization-catalog.json"):
+        known = json.loads((fixtures / name).read_bytes())
+        require(proposed.isdisjoint(catalog_fingerprints(known["workloads"])),
+                "Holdout overlaps a public workload, question or source file")
 
 
 def _validate_manifest(manifest):
@@ -218,10 +267,14 @@ def _validate_manifest(manifest):
     require(manifest.get("track") in {"natural", "controlled"}, "Unknown evaluation track")
     for key in ("target", "client", "limits", "research", "output"):
         require(isinstance(manifest.get(key), dict), "Missing " + key)
-    _validate_comparison(manifest)
+    validate_comparison(manifest)
     client = manifest["client"]
     for target in ([manifest["target"], manifest["main_target"]] if "main_target" in manifest else [manifest["target"]]):
         require(isinstance(target, dict), "Invalid target runtime")
+        if "disable_answer_guidance" in target:
+            require(target["disable_answer_guidance"] is True and target.get("compact_initial_lookup")
+                    and target.get("prepared_read_guidance") and target.get("initial_source_read"),
+                    "Answer guidance ablation requires a prepared compact lookup")
         if "trace_answer_guidance" in target:
             require(target["trace_answer_guidance"] is True and target.get("adapter") == "task",
                     "Independent trace guidance requires the task adapter")
@@ -355,6 +408,9 @@ def _validate_manifest(manifest):
             oracle = task["oracle"]
             require(isinstance(oracle.get("facts"), dict) and oracle["facts"],
                     "Freeze nonempty independent facts")
+            if manifest["output"].get("ordered_results"):
+                from .accuracy import expected_results
+                expected_results(oracle)
             require(oracle.get("unsupported_claims_fail") is True
                     and oracle.get("stale_snapshot_fails") is True,
                     "Unsupported claims and stale evidence must fail")
@@ -395,9 +451,11 @@ def _validate_manifest(manifest):
         require(phases == sorted(phases) and "reuse" in phases, "Freeze finite learn-then-reuse horizon")
         tasks_total += len(tasks)
     if "main_target" in manifest:
-        require(tasks_total * 3 == limits["max_attempts"], "Attempt budget must exactly match the three-arm schedule")
+        require(tasks_total * len(evaluation_arms(manifest)) == limits["max_attempts"],
+                "Attempt budget must exactly match the arm schedule")
     else:
         require(tasks_total * 2 <= limits["max_attempts"], "Attempt budget cannot complete the paired schedule")
+    validate_holdout(manifest)
     planned_attempt_ids(manifest)
     # JSON round-trip rejects hidden non-serializable inputs/nonfinite numbers.
     json.dumps(manifest, allow_nan=False)
