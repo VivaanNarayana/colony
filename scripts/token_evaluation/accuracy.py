@@ -29,8 +29,11 @@ def ordered_result(answer, output, oracle):
         if not isinstance(facts, list) or not facts or not all(isinstance(x, str) for x in facts):
             return "invalid"
         prefix = "RESULTS="
-        text = facts[0].lstrip()
-        if not text.startswith(prefix) or any(x.lstrip().startswith(prefix) for x in facts[1:]):
+        position = output.get("result_position", "first")
+        if position not in ("first", "last"):
+            return "invalid"
+        text = facts[0 if position == "first" else -1].lstrip()
+        if not text.startswith(prefix) or sum(f.count(prefix) for f in facts) != 1:
             return "invalid"
         raw = text[len(prefix):].lstrip()
         actual, end = decoder.raw_decode(raw)

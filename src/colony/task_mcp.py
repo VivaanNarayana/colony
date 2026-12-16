@@ -390,7 +390,8 @@ class TaskMCP(FastMCP):
                  empty_memory_routing: bool = True, trace_reads: bool = False,
                  read_admission=None, read_path_allowed=None, read_remaining=None, startup_files=None,
                  startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None,
-                 trace_answer_guidance=False, prepared_read_guidance=False):
+                 trace_answer_guidance=False, prepared_read_guidance=False,
+                 list_after_miss=True, reuse_complete_citations=True):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
         self.workflow = workflow
@@ -431,6 +432,8 @@ class TaskMCP(FastMCP):
         self._read_access = ReadAccess(self.evidence, read_admission)
         self._read_remaining = read_remaining
         self.prepared_read_guidance = prepared_read_guidance
+        self._list_after_miss = list_after_miss
+        self._reuse_complete_citations = reuse_complete_citations
         self._advertised_limit = None
         # Trusted host classification; tool/source arguments cannot promote this.
         self._may_publish = not workflow.read_only and (remember or direct_path is None)
@@ -1082,7 +1085,7 @@ class TaskMCP(FastMCP):
                            and result.get("status") == "validated" and bool(result.get("id"))
                            and _complete_followup(evidence, _validated_refs(result)))
                 complete_answer = (
-                    self.prepared_read_guidance and result.get("hit") is True
+                    self._reuse_complete_citations and self.prepared_read_guidance and result.get("hit") is True
                     and result.get("match_kind") == "answer" and result.get("status") == "validated"
                     and isinstance(result.get("id"), str) and bool(result["id"])
                     and isinstance(result.get("content"), str) and bool(result["content"].strip())
@@ -1315,7 +1318,7 @@ class TaskMCP(FastMCP):
         populated = self._availability_state == "present"
         # A miss on this question allows navigation, but says nothing about other
         # findings. Keep the populated route and explicit research available.
-        after_miss = (populated and self._recall_first and self._followup
+        after_miss = (self._list_after_miss and populated and self._recall_first and self._followup
                       and self._initial_miss_question == self.question
                       and callable(self._read_remaining) and callable(self._read_access.admit))
         eligible = not self._recall_first and (

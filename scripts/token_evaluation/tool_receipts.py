@@ -46,7 +46,7 @@ PUBLIC_TOOLS = {
     "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/11",
+    "contract": "colony.review-tool-receipts/12",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -62,7 +62,9 @@ LIMITS = {
         "receipt entries, including individual batch entries. research_budget is procedural telemetry for "
         "one physical call, recorded only on its first entry. source_origin identifies verified "
         "current reads supplied with the task. A zero balance alone cannot establish a denial "
-        "or which tools were visible."
+        "or which tools were visible. publication_id_check compares a single explicit publication "
+        "ID claim with this save event privately. Unknown means ambiguous or unavailable. "
+        "complete_file reports the read tool flag only. It cannot establish source coverage."
     ),
 }
 
@@ -137,7 +139,7 @@ def _arguments(tool, raw, files):
 
 
 def _excerpt(text, limit, trust):
-    cleaned = scrub(text, maximum=None)
+    cleaned = mask_publication_ids(scrub(text, maximum=None))
     return {"text": cleaned[:limit], "trust": trust, "redacted": cleaned != text,
             "truncated": len(cleaned) > limit}
 
@@ -153,7 +155,19 @@ def _disabled_save(tool, value):
             and "id" not in value and "hit" not in value)
 
 
-def _outcome(item, arguments, files):
+# Project only an explicitly named identifier, never source hashes or arbitrary numbers.
+_PUBLICATION_ID = re.compile(
+    r"(?i)\b(?:publication|trail|finding)\s+(?:id|identifier)\b[\s:=#\x60]*([a-f0-9]{32})\b"
+)
+
+
+def mask_publication_ids(text):
+    def mask(match):
+        return match[0][:-len(match[1])] + "[publication-id]"
+    return _PUBLICATION_ID.sub(mask, text)
+
+
+def _outcome(item, arguments, files, claims):
     raw = item.get("result")
     raw = raw if isinstance(raw, dict) else {}
     blocks = raw.get("content")
@@ -215,6 +229,8 @@ def _outcome(item, arguments, files):
         path = _path(value.get("path"), files)
         if path is not None:
             out.update(result_available=True, returned_paths=[path], paths_truncated=False)
+            if type(value.get("complete_file")) is bool and not item.get("error"):
+                out["complete_file"] = value["complete_file"]
             for key in ("start", "end"):
                 if type(value.get(key)) is int and 0 <= value[key] <= 1_000_000:
                     out["reported_" + key] = value[key]
@@ -243,6 +259,13 @@ def _outcome(item, arguments, files):
             if available:
                 out["saved_answer"] = _excerpt(text, MAX_SAVED_ANSWER, SAVED_ANSWER_TRUST)
         elif _new_storage(value) and not item.get("error") and isinstance(arguments, dict):
+            if claims:
+                identifier = value.get("id")
+                check = "unknown"
+                if (len(claims) == 1 and isinstance(identifier, str)
+                        and re.fullmatch("[a-f0-9]{32}", identifier) and len(blocks) == 1):
+                    check = "match" if identifier in claims else "mismatch"
+                out["publication_id_check"] = check
             content = arguments.get("content")
             if isinstance(content, str) and content.strip():
                 if tool == "publish":
@@ -310,6 +333,8 @@ def collect(events, files, *, verified_reader_trace=None):
     """Select only completed MCP events preceding the selected final message."""
     final = max((i for i, e in enumerate(events) if e.get("type") == "item.completed"
                  and e.get("item", {}).get("type") == "agent_message"), default=0)
+    answer = events[final]["item"].get("text") if final else None
+    claims = set(_PUBLICATION_ID.findall(answer)) if isinstance(answer, str) else set()
     receipts, omitted = [], 0
     for index, event in enumerate(events[:final]):
         item = event.get("item", {})
@@ -326,7 +351,7 @@ def collect(events, files, *, verified_reader_trace=None):
                 continue
             raw_args = _raw_arguments(entry)
             args, available, truncated = _arguments(entry["tool"], raw_args, files)
-            outcome = _outcome(entry, raw_args, files)
+            outcome = _outcome(entry, raw_args, files, claims)
             if budget is not None and batch.get("batch_index", 0) == 0:
                 outcome["research_budget"] = budget
             outcome.update(arguments_available=available, arguments_truncated=truncated)
@@ -392,17 +417,26 @@ def validate(receipts, limits, files):
         if receipt["tool"].startswith("source.") and receipt.get("batch_index", 0) == 0:
             extra.add("research_budget")
         if tool == "read":
-            extra |= {"evidence_reference_available"}
+            extra |= {"evidence_reference_available", "complete_file"}
+            if "complete_file" in outcome:
+                require(receipt["status"] == "completed" and outcome.get("is_error") is False
+                        and outcome.get("result_available") is True and isinstance(outcome.get("returned_paths"), list)
+                        and len(outcome["returned_paths"]) == 1)
         if tool in {"ask", "research"}:
             extra |= {"saved_answer_available", "saved_answer"}
         if tool in {"push", "publish"}:
-            extra.add("submitted_finding")
+            extra.update({"submitted_finding", "publication_id_check"})
         if n == 1 and receipt["tool"] == "source.trace":
             extra.update({"coverage_note", "source_origin"})
             require(("coverage_note" in outcome) == ("source_origin" in outcome))
         require(base <= set(outcome) <= base | extra | {"error"})
         for key, value in outcome.items():
-            if key in {"saved_answer", "submitted_finding"}:
+            if key == "publication_id_check":
+                require(value in ("match", "mismatch", "unknown") and receipt["status"] == "completed"
+                        and outcome.get("result_available") is True and outcome.get("is_error") is False
+                        and outcome.get("arguments_available") is True and "error" not in outcome
+                        and _new_storage(outcome))
+            elif key in {"saved_answer", "submitted_finding"}:
                 require(outcome["is_error"] is False and outcome["result_available"] is True)
                 if key == "saved_answer":
                     limit, trust = MAX_SAVED_ANSWER, SAVED_ANSWER_TRUST

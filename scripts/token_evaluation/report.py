@@ -36,6 +36,7 @@ from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
 from .tool_receipts import collect as collect_tool_receipts
 from .tool_receipts import digest as receipt_digest
+from .tool_receipts import mask_publication_ids
 from .usage import matched_task_usage, matched_totals, message_counts, native_usage
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "gross_tokens",
@@ -538,6 +539,8 @@ def _review_receipts(root, manifest, invocation, task, current, events):
 def review_subject(run_dir, run, manifest, row, case):
     """Rebuild reviewer subject from frozen bytes, not submitted grading claims."""
     binding = {key: row[key] for key in BINDINGS}
+    visible_answer = mask_publication_ids(row["text"])
+    binding["answer_sha256"] = hashlib.sha256(visible_answer.encode()).hexdigest()
     workload = next(w for w in manifest["workloads"] if w["id"] == row["workload"])
     task = next(t for t in workload["tasks"] if t["id"] == row["task"])
     current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
@@ -609,7 +612,7 @@ def review_subject(run_dir, run, manifest, row, case):
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
     evidence_limit += " Host-prepared data is credited only when present in the retained task input."
-    return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
+    return {**receipt_projection, "case": case, "answer": visible_answer, "current_sources": sources,
             "observed_current_evidence": observed,
             "evidence_limit": evidence_limit,
             "question": task["question"], "oracle": task["oracle"], "rubric": task["rubric"],
@@ -717,7 +720,10 @@ def build_report(run_dir, quality_path):
         review = lookup[row["id"]]
         _require(set(review) == {"id", "case", *BINDINGS}, "Identity bindings only; bare Boolean grades are not accepted")
         for field in BINDINGS:
-            _require(review.get(field) == row[field], "Quality binding changed: " + field)
+            expected = row[field]
+            if field == "answer_sha256":
+                expected = hashlib.sha256(mask_publication_ids(row["text"]).encode()).hexdigest()
+            _require(review.get(field) == expected, "Quality binding changed: " + field)
     # A missing review cannot pass. Submitted judgments are replayed against the actual
     # frozen subject, closing the direct-report / changed-packet bypass.
     _require(isinstance(quality["reviews"], list), "Agent reviews must be a list")

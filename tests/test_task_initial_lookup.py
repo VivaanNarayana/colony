@@ -33,7 +33,7 @@ def prepare(server, **kwargs):
 
 @pytest.mark.parametrize("case", [
     "complete", "crlf", "partial", "stale", "redacted", "truncated", "wrong_text",
-    "unchecked", "missing_file", "disabled", "declined", "extra_blank", "changed",
+    "unchecked", "missing_file", "disabled", "citation_switch_off", "declined", "extra_blank", "changed",
 ])
 def test_prepared_answer_guidance_requires_exact_current_files(identity, monkeypatch, case):
     from colony.compact import SAVED_ANSWER_PROVENANCE
@@ -70,7 +70,8 @@ def test_prepared_answer_guidance_requires_exact_current_files(identity, monkeyp
     if case == "changed":
         path.write_bytes(b"TIMEOUT = 90\n")
     monkeypatch.setattr(client, "request", lambda *_a, **_kw: answer)
-    server = task(identity, monkeypatch, prepared_read_guidance=case != "disabled")
+    server = task(identity, monkeypatch, prepared_read_guidance=case != "disabled",
+                  reuse_complete_citations=case != "citation_switch_off", list_after_miss=False)
     if case == "declined":
         assert asyncio.run(server.prepare_initial_lookup(lambda _: False)) == "declined"
     else:

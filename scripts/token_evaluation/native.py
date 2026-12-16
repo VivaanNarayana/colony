@@ -417,8 +417,8 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
         output_instruction = (cited_answer.COPY_INSTRUCTION if verified and cited_answer.copyable(cited_pages)
                               else cited_answer.INSTRUCTION)
     if scoped_writer and protocol["output"].get("ordered_results"):
-        from .output import RESULT_INSTRUCTION
-        output_instruction += RESULT_INSTRUCTION
+        from .output import result_instruction
+        output_instruction += result_instruction(protocol["output"])
     if output_instruction:
         base += output_instruction + "\n"
     base += "Question: " + task["question"] + "\n"

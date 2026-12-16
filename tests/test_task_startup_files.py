@@ -36,7 +36,7 @@ def check_startup(server):
 @pytest.mark.parametrize("case", [
     "miss", "empty", "hit", "unavailable", "unknown", "declined", "short", "revoked",
     "missing", "oversize", "no_balance", "denied", "changed", "other_reason",
-    "last_read", "probe_error", "stale_balance", "changed_question",
+    "last_read", "probe_error", "stale_balance", "changed_question", "listing_switch_off",
 ])
 def test_followup_listing_after_accepted_miss(identity, monkeypatch, case):
     client, repo, sources = identity
@@ -85,6 +85,7 @@ def test_followup_listing_after_accepted_miss(identity, monkeypatch, case):
         startup_files=paths, startup_file_unit_limit=4, startup_file_admission=listing,
         startup_file_receipt=charges.append, read_path_allowed=allowed.__contains__,
         read_admission=admit, read_remaining=None if case == "no_balance" else remaining,
+        list_after_miss=case != "listing_switch_off", reuse_complete_citations=False,
     )
     delivered = asyncio.run(server.prepare_initial_lookup(lambda _: case != "declined"))
     if case == "revoked":

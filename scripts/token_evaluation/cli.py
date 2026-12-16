@@ -191,6 +191,8 @@ def template(args):
                            for w in workloads for t in w["tasks"]))
     if ordered:
         value["output"]["ordered_results"] = True
+    if getattr(args, "result_position", None):
+        value["output"]["result_position"] = args.result_position
     excluded = getattr(args, "exclude_catalog", [])
     if excluded:
         from .protocol import catalog_fingerprints
@@ -281,6 +283,8 @@ def parser():
     commands = result.add_subparsers(dest="command", required=True)
     command = commands.add_parser("template", help="Freeze explicit pins; only local version/import/Git reads")
     catalogs = command.add_mutually_exclusive_group()
+    command.add_argument("--result-position", choices=("first", "last"),
+                         help="Position of the unique ordered result fact (default first)")
     command.add_argument("--ordered-results", action=argparse.BooleanOptionalAction,
                          help="Check RESULTS arrays (automatic for final JSON when every task declares outputs_in_question_order)")
     command.add_argument("--disable-answer-guidance", action="store_true",

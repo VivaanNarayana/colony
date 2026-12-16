@@ -29,6 +29,17 @@ RESULT_INSTRUCTION = (
 )
 
 
+def result_instruction(output):
+    if output.get("result_position", "first") == "first":
+        return RESULT_INSTRUCTION
+    return (
+        " Give the requested explanations and citations first."
+        " Start the last fact text with RESULTS= followed by one JSON array of outputs in question order. "
+        "Use one element per requested example, nesting lists of records as one output, arrays for tuples, "
+        "null for None and integer numbers for integers. Preserve exact strings."
+    )
+
+
 def validate_output(output):
     if not isinstance(output, dict) or output.get("contract") not in (OUTPUT_CONTRACT, LEGACY_CONTRACT):
         raise ValueError("Missing or unsupported frozen output contract")
@@ -40,6 +51,9 @@ def validate_output(output):
             output["ordered_results"] is True and output["format"] == "json"
             and output["contract"] == OUTPUT_CONTRACT and output["answer_policy"] == "last_agent_message"):
         raise ValueError("Ordered results require a single final structured JSON answer")
+    if "result_position" in output and not (
+            output.get("ordered_results") and output["result_position"] in ("first", "last")):
+        raise ValueError("Result position requires ordered results and first or last")
     return output
 
 
@@ -48,7 +62,7 @@ def instruction(output):
     if output["format"] != "json":
         return ""
     base = JSON_INSTRUCTION if output["contract"] == OUTPUT_CONTRACT else LEGACY_INSTRUCTION
-    return base + (RESULT_INSTRUCTION if output.get("ordered_results") else "")
+    return base + (result_instruction(output) if output.get("ordered_results") else "")
 
 
 def uses_host_schema(output):

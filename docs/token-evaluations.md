@@ -1,5 +1,32 @@
 # Memory-use token evaluations
 
+## Contract 50 and the answer-order diagnostic
+
+Use the original collector for earlier runs. New packets use review contract 3 and
+receipt version 12. A named publication ID is masked in the review answer. A
+successful save compares a single explicit 32-hex identifier privately with its
+returned identifier. Reviewers see match, mismatch or unknown on that event.
+Missing events, omitted fields and ambiguous claims cannot verify an identifier.
+The observed complete_file flag reports what the tool returned. Only verified
+current lines count as evidence. A reviewer rationale explicitly alleging a
+result-array mismatch despite an exact match triggers a blinded recheck. Retain
+the initial submission separately and resolve the flagged claim on the same
+masked subject. A match never overrides incorrect prose.
+
+Use --result-position last with --ordered-results to test explanations first.
+The default remains first. Exactly one RESULTS= declaration is allowed. The
+assigned position is enforced on the original response, independently of the
+review display. For an isolated twelve-question diagnostic use order_diagnostic.py
+to balance the four effort and position combinations, give each worker identical
+current files per question, and standardize the result position for reviewers.
+Keep the original submissions, hashes, order and effort in a separate private
+ledger. This pilot measures answer generation with fixed evidence. It cannot
+estimate retrieval savings. Compare runtime changes on fresh end-to-end tasks.
+
+The TaskMCP keyword options list_after_miss and reuse_complete_citations are
+independent switches for the two optimizations. Both default to true and leave
+the existing authorization, preparation and evidence checks in force.
+
 ## Accuracy checks in contract 49
 
 Use the same collector, prompt settings, and result format for every arm.
