@@ -797,6 +797,7 @@ class TaskMCP(FastMCP):
                     kind: Literal["behavior", "value"] = "behavior") -> dict:
             """Before final, save one new reusable finding.
             Copy supporting evidence_refs from reads. Or use exact evidence_ref values for all pages.
+            Example for a supporting batch: publish(content=rule, applicability=scope, evidence_refs=batch_result.evidence_refs).
             Do not mix selector types. Batch selectors expire on the next read.
             Use actual refs covering each claim. Original question is bound.
             Applicability + newline + content: at most 4,000 characters. Use kind="value" only
