@@ -164,7 +164,7 @@ _PUBLICATION_ID = re.compile(
 # Limit matching to explicitly attributed handles. A 24-character result,
 # source symbol or hash must survive masking unchanged.
 _NAMED_HANDLE = re.compile(
-    r"(?i)\bevidence(?:[ _-]+(?:ref(?:erence)?s?|id))?[\s:=#\x60]+([a-z0-9_-]{24})(?![\w-])"
+    r"(?i)\bevidence(?:[ _-]+(?:ref(?:erence)?s?|id))?[\s:=#\x60]+(read:[a-z0-9_-]{10}|[a-z0-9_-]{24})(?![\w-])"
 )
 
 
@@ -281,8 +281,13 @@ def _outcome(item, arguments, files, claims, references):
             out.update(result_available=True, returned_paths=[path], paths_truncated=False)
             if references and tool == "read" and not item.get("error"):
                 ref = value.get("evidence_ref")
-                if isinstance(ref, str) and ref in references:
-                    out["matched_evidence_ref"] = references.index(ref) + 1
+                matches = [ref]
+                if (isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9_-]{24}", ref)
+                        and value.get("complete_file") is True and value.get("evidence_refs") == ["read:" + ref[:10]]):
+                    matches.append("read:" + ref[:10])
+                if isinstance(ref, str) and any(token in references for token in matches):
+                    out["matched_evidence_ref"] = min(references.index(token) + 1 for token in matches
+                                                      if token in references)
                 elif len(references) == 1 and isinstance(ref, str) and ref:
                     out["evidence_ref_check"] = "different"
                 else:

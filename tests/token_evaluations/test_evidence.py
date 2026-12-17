@@ -364,3 +364,29 @@ def test_natural_direct_opportunity_distinguishes_absent_prior_from_search_failu
     events["learn"].pop()
     outcome = evaluate()["reuse"]
     assert outcome["declared_prior"] == "absent" and not outcome["hit"]
+
+@pytest.mark.parametrize('variant', ['valid', 'fabricated', 'mixed', 'duplicate', 'partial', 'edited', 'unissued'])
+def test_single_selectors_require_exact_observed_evidence(trace, variant):
+    _, manifest, events, _, read, evaluate = trace
+    manifest['workloads'][0]['tasks'][0]['question'] = 'alpha beta'
+    ref = 'a' * 24
+    alias = 'read:' + ref[:10]
+    page = {'path': 'a.py', 'start_line': 1, 'end_line': 2, 'content': read['content'],
+            'complete_file': True, 'evidence_ref': ref, 'evidence_refs': [alias]}
+    refs = [alias]
+    if variant == 'fabricated':
+        refs = ['read:bogus']
+    elif variant == 'mixed':
+        refs.append(ref)
+    elif variant == 'duplicate':
+        refs.append(alias)
+    elif variant == 'partial':
+        page['complete_file'] = False
+    elif variant == 'edited':
+        page['content'] = 'unseen'
+    elif variant == 'unissued':
+        del page['evidence_refs']
+    args = {'applicability': 'settings', 'content': 'alpha is 1', 'evidence_refs': refs}
+    events['learn'] = [call('colony', 'read', {'path': 'a.py'}, page),
+                       call('colony', 'publish', args, {'stored': True, 'id': 'memory'})]
+    assert evaluate()['learn']['publication'] == (variant == 'valid')

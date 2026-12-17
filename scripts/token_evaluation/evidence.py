@@ -252,6 +252,7 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
         research, current_partial, stale_seen = [], [], False
         references = {}
         batch_selectors = {}
+        read_selectors = {}
         handle_spans = {}
         source_calls = 0
         task_pages = {}
@@ -306,6 +307,11 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                             successes += bool(got)
                             if source and handle(page):
                                 references[handle(page)] = source
+                                if (got and tool == 'read' and 'results' not in value
+                                        and page.get('complete_file') is True):
+                                    selector = 'read:' + handle(page)[:10]
+                                    if value.get('evidence_refs') == [selector]:
+                                        read_selectors.setdefault(selector, handle(page))
                                 if findings is not None:
                                     handle_spans[handle(page)] = got
                 else:
@@ -336,6 +342,10 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                     refs = args.get('evidence_refs')
                     if isinstance(refs, list) and any(isinstance(r, str) and r.startswith('batch:') for r in refs):
                         refs = [batch_selectors.get(r) if isinstance(r, str) else None for r in refs]
+                    elif isinstance(refs, list) and any(isinstance(r, str) and r.startswith('read:') for r in refs):
+                        refs = [read_selectors.get(r) if isinstance(r, str) else None for r in refs]
+                        if len(set(refs)) != len(refs):
+                            refs = []
                     valid_refs = isinstance(refs, list) and bool(refs) and all(
                         isinstance(r, str) and r in references for r in refs)
                     content, scope = args.get('content'), args.get('applicability')

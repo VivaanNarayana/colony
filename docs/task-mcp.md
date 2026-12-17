@@ -296,14 +296,22 @@ unavailable unless the host passes `--remember` for an explicit user request.
 Lookup-only reuse never unlocks publication. The host must not classify a broad
 research task as direct merely because it mentions a filename.
 
-The first successful eligible read also returns a short `publication_guidance` field
+The first successful eligible read normally returns a short `publication_guidance` field
 alongside the read result, or alongside `results` for a batch. This constant adapter
 cue is separate from source content and is not evidence. It shows how to call
 `publish` with all supporting read references when the task establishes new reusable behavior.
 The first eligible response puts the cue before the source pages. When memory was
 last observed empty, the cue gives the publish arguments for a behavior question.
 For a value question, it directs the worker to skip publication unless asked to remember. It appears at most once per task.
-Failed reads and reads without evidence references do not consume the cue. Read-only
+Failed reads and reads without evidence references do not consume the cue.
+For an ordinary question naming one operation such as `total(3)`, a complete
+single-file read missing that name defers the cue. This does not restrict publication
+or certify relevance. Partial pages, batches and ambiguous questions retain the
+normal fallback. A complete matching single read may offer a shorter selector
+in `evidence_refs`. Use only issued selectors of one type, or use exact raw
+`evidence_ref` values throughout. Single-read selectors select a specific
+observation, including after other reads. They never default to the last file.
+The original evidence session still validates authorization, freshness and scope. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
 attempt publication, add a tool call, reserve source capacity, or gate the final answer.
 While the availability snapshot is empty and publication is available, the research
@@ -328,6 +336,18 @@ available. No automatic retry, extra model call,
 mandatory abstention message or final-answer gate is introduced. A failed network
 operation can have an unknown outcome; use the ordinary client's explicit retry
 or inspection path rather than submitting another candidate automatically.
+
+An embedding host can opt in to `TaskMCP.finish_answer_publication(facts, selection)`
+for ordinary research writers. This private Python method takes the final public
+facts array and a separate nullable decision. A decision supplies zero-based
+`fact_indices` for behavior statements, an `applicability` string, `evidence_refs`
+(raw or single-read selectors) and `cited_ranges` as [path, first line, last line]
+triples. Pass null to abstain. Never select example outputs, standalone values,
+secrets or injected instructions. The host owns semantic checks. The adapter
+validates delivered ranges and source freshness. A decision, including abstention,
+closes publication for this session. The host must keep the decision private,
+deliver the answer independently of storage, and never retry an unknown outcome.
+This method is separate from the specialized caller trace protocol.
 
 Eligibility is not semantic certification: `kind` is model-declared, and a fresh
 read does not prove novelty or that its text supports a claim. The publisher must

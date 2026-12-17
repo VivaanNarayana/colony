@@ -81,9 +81,8 @@ RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match o
 SOURCE_ROUTING = "Read changes. List gaps. Batch caller + loop. Read listed defaults. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
-    "New reusable rule established? Now publish(content=rule, applicability=scope, "
-    "evidence_refs=supporting_refs) before final. No source-read units. "
-    "Skip duplicates, unsupported claims and secrets. Skip standalone values unless asked to remember."
+    "Before final, publish a new supported rule with its scope and supporting refs. "
+    "Skip duplicates and secrets. Skip standalone values unless asked to remember."
 )
 
 
@@ -547,6 +546,10 @@ class TaskMCP(FastMCP):
         super().__init__("Colony task", instructions=self._startup_instructions())
         source_calls = 0
         self._batch_refs = {}
+        self._read_selectors = {}
+        operations = _called_operations(question) if ordinary_source and self._may_publish else set()
+        self._writer_operation = next(iter(operations)) if len(operations) == 1 else None
+        self._publication_cued = False
         self._terminal_writer = False
         self._inline_terminal_trace = False
         self.writer_remaining = None
@@ -588,9 +591,21 @@ class TaskMCP(FastMCP):
                     coverage = _GUIDED_COVERAGE if self.prepared_read_guidance else _COVERAGE_GUIDANCE
                     response = {"coverage_guidance": coverage, **response}
                 if self._may_publish:
-                    first = not self._publication_ready and not self._publication_attempted
                     self._publication_ready = True
-                    if first:
+                    if (self._writer_operation and not self._terminal_writer
+                            and not self._publication_attempted and not self._terminal_finished
+                            and "results" not in response and response.get("complete_file") is True
+                            and "[REDACTED]" not in response["content"]):
+                        # A missing name only defers a hint. It never changes access or eligibility.
+                        if self._writer_operation not in re.findall(r"\b\w+\b", response["content"]):
+                            return response
+                        ref = response["evidence_ref"]
+                        selector = "read:" + ref[:10]
+                        if selector not in self._read_selectors and len(self._read_selectors) < 256:
+                            self._read_selectors[selector] = ref
+                            response = {"evidence_refs": [selector], **response}
+                    if not self._publication_cued and not self._publication_attempted and not self._terminal_finished:
+                        self._publication_cued = True
                         # Trusted adapter guidance, outside source text and batch entries.
                         # One cue per task; no extra call, read, or publication attempt.
                         cue = PUBLICATION_CUE
@@ -781,9 +796,8 @@ class TaskMCP(FastMCP):
         def publish(content: str, applicability: str, evidence_refs: list[str],
                     kind: Literal["behavior", "value"] = "behavior") -> dict:
             """Before final, save one new reusable finding.
-            For a complete first batch, copy its supporting evidence_refs entries into this call.
-            Example: publish(content=finding, applicability=scope, evidence_refs=batch_result.evidence_refs).
-            For other reads use the supporting pages' exact evidence_ref values.
+            Copy supporting evidence_refs from reads. Or use exact evidence_ref values for all pages.
+            Do not mix selector types. Batch selectors expire on the next read.
             Use actual refs covering each claim. Original question is bound.
             Applicability + newline + content: at most 4,000 characters. Use kind="value" only
             on an explicit remember request. Never reframe a value as behavior. Exclude secrets,
@@ -812,7 +826,9 @@ class TaskMCP(FastMCP):
         # normal client's explicit queue/replay path remains authoritative.
         self._publication_attempted = True
         try:
-            if any(ref.startswith("batch:") for ref in evidence_refs):
+            if any(ref.startswith("read:") for ref in evidence_refs):
+                evidence_refs = self._resolve_read_selectors(evidence_refs)
+            elif any(ref.startswith("batch:") for ref in evidence_refs):
                 if not all(ref in self._batch_refs for ref in evidence_refs):
                     return {"stored": False, "reason": "invalid_evidence_selection", "answer_unblocked": True}
                 evidence_refs = [self._batch_refs[ref] for ref in evidence_refs]
@@ -825,6 +841,51 @@ class TaskMCP(FastMCP):
         except Exception:
             return {"stored": False, "reason": "publication_failed_or_outcome_unknown",
                     "answer_unblocked": True}
+
+    def _resolve_read_selectors(self, refs):
+        if len(set(refs)) != len(refs) or any(ref not in self._read_selectors for ref in refs):
+            raise UnknownEvidenceReference("Invalid read selector")
+        return [self._read_selectors[ref] for ref in refs]
+
+    def finish_answer_publication(self, facts, selection):
+        """Optional trusted host finalization for ordinary behavior writers.
+
+        Pass only explicitly selected public facts, by index, with their supporting
+        citations. This Python API is never registered as a model tool. An adapter
+        accepts at most one decision, including abstention or invalid selection.
+        """
+        with self._publication_lock:
+            if (self._terminal_writer or self._terminal_finished or self._publication_attempted
+                    or not self._may_publish or self.direct_path is not None):
+                return {"stored": False, "reason": "publication_not_eligible"}
+            self._terminal_finished = True
+            if selection is None:
+                return {"stored": False, "reason": "writer_skipped"}
+            invalid = {"stored": False, "reason": "invalid_decision"}
+            if not isinstance(selection, dict) or set(selection) != {
+                    "fact_indices", "applicability", "evidence_refs", "cited_ranges"}:
+                return invalid
+            indices, scope = selection["fact_indices"], selection["applicability"]
+            refs, ranges = selection["evidence_refs"], selection["cited_ranges"]
+            if not (isinstance(facts, list) and isinstance(indices, list) and indices
+                    and all(type(i) is int and 0 <= i < len(facts) for i in indices)
+                    and len(set(indices)) == len(indices)
+                    and all(isinstance(facts[i], str) and facts[i].strip()
+                            and "RESULTS=" not in facts[i] for i in indices)
+                    and isinstance(scope, str) and scope.strip()
+                    and isinstance(refs, list) and 1 <= len(refs) <= 50
+                    and all(isinstance(ref, str) and ref for ref in refs)
+                    and isinstance(ranges, list) and ranges
+                    and all(isinstance(r, list) and len(r) == 3 and isinstance(r[0], str)
+                            and type(r[1]) is int and type(r[2]) is int and 1 <= r[1] <= r[2] for r in ranges)):
+                return invalid
+            try:
+                if any(ref.startswith("read:") for ref in refs):
+                    refs = self._resolve_read_selectors(refs)
+                self.evidence.verify_cited_refs(ranges, refs)
+            except UnknownEvidenceReference:
+                return {"stored": False, "reason": "invalid_evidence_selection"}
+            return self._publish_finding_locked("\n".join(facts[i] for i in indices), scope, refs)
 
     @property
     def terminal_writer_ready(self):
@@ -1002,7 +1063,7 @@ class TaskMCP(FastMCP):
         self._advertised_limit = self._prepared_limit()
         if self._advertised_limit is not None:
             tools = list(self._budgeted_tools(tools, self._advertised_limit))
-        can_publish = (self._publication_ready and self._may_publish and not self._publication_attempted
+        can_publish = (not self._terminal_finished and self._publication_ready and self._may_publish and not self._publication_attempted
                        and not self._terminal_only_publication)
         if self._availability_state == "empty":
             # Alter only the returned catalog, never accumulate description text.
@@ -1010,7 +1071,8 @@ class TaskMCP(FastMCP):
                            else self._empty_research_description)
             tools = [t.model_copy(update={"description": description}) if t.name == "research" else t
                      for t in tools]
-        visible = can_publish or (self._startup_publish_visible and not self._publication_attempted)
+        visible = can_publish or (self._startup_publish_visible and not self._publication_attempted
+                                  and not self._terminal_finished)
         return [t for t in tools if t.name != "publish" or (visible and not self._terminal_only_publication)]
 
     def _startup_instructions(self):

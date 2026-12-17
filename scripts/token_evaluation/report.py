@@ -694,6 +694,11 @@ def reuse_diagnostics(rows):
         "referenced_read": sum(bool(o.get("task_reference_results")) for o in activity),
         "publication_attempted": sum(bool(o.get("task_publish_attempts")) for o in activity),
         "published": sum(r["mechanism_proof"]["publication"] for r in writers),
+        "published_passing_writer": sum(bool(r["mechanism_proof"]["publication"] and r["successful"])
+                                         for r in writers),
+        "passing_without_publication": sum(bool(r["successful"] and not r["mechanism_proof"]["publication"])
+                                            for r in writers),
+        "host_writer_decisions": sum(bool(o.get("host_terminal_save_decisions")) for o in activity),
         "readers": len(readers),
         "direct_opportunities": len(direct),
         "direct_prior_status": dict(Counter(r["mechanism_proof"].get("declared_prior", "undeclared") for r in direct)),

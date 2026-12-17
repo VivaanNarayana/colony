@@ -62,3 +62,15 @@ def test_lookup_delivery_binds_current_source_bytes(tmp_path, variant):
                             upstream_flag=False, delivered_flag=True, full_file=variant == "inspect")]
     else:
         assert not out
+
+def test_single_read_selector_mask_matches_only_issued_alias():
+    ref = "abcdefghij" + "z" * 14
+    alias = "read:" + ref[:10]
+    message = final()
+    message["item"]["text"] = f"evidence_ref {alias}"
+    assert receipts.mask_publication_ids(message["item"]["text"]) == "evidence_ref [evidence-ref-1]"
+    for issued in [True, False]:
+        page = dict(path="a.py", evidence_ref=ref, complete_file=True, evidence_refs=[alias] if issued else [])
+        event = call("colony.read", {"path": "a.py"}, page)
+        out = receipts.collect([event, message], {"a.py": "e" * 64})["tool_receipts"][0]["outcome"]
+        assert (out.get("matched_evidence_ref") == 1) == issued
