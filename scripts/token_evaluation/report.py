@@ -650,6 +650,7 @@ def _finding_subject(subject, finding):
     subject.update(collect_tool_receipts([], {k: v['sha256'] for k, v in files.items()}))
     subject['output'] = {**subject['output'], 'format': 'free_text'}
     subject['output'].pop('ordered_results', None)
+    subject['output'].pop('result_position', None)
     subject['output_instruction'] = instruction(subject['output'])
     subject.update(answer_sha256=hashlib.sha256(subject['answer'].encode()).hexdigest(),
                    question_sha256=hashlib.sha256(subject['question'].encode()).hexdigest(),
