@@ -142,6 +142,9 @@ colony issue --issuer ../colony-private/admin/issuer.pem --name agent-a --push t
 colony serve --repo . --data ../colony-private/server --issuer ../colony-private/admin/issuer.pub
 ```
 
+First startup may download about 160 MB of models. Wait for the server to finish
+starting, then leave this terminal running and continue in a second terminal.
+
 In another terminal with the environment activated:
 
 ```sh
