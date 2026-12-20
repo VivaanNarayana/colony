@@ -79,10 +79,14 @@ class StartupJournal:
         self.remaining = receipt['remaining_units']
 
     def initialize(self, instructions, *, reader_remaining=None, completed_paths=(), source_remaining=None,
-                   writer_probe=None, writer_remaining=None):
+                   writer_probe=None, writer_remaining=None, preview_decline=None):
         if not self.initialized:
             hint_present = instructions.startswith(HINT_PREFIXES)
             extra = {}
+            if preview_decline is not None:
+                _require(not self.charged and not hint_present and preview_decline in ('path_limit', 'character_limit'),
+                         'invalid preview decline')
+                extra['preview_decline'] = preview_decline
             if writer_probe is not None:
                 _validate_probe(writer_probe)
                 extra['writer_probe'] = writer_probe
@@ -178,6 +182,10 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
                  'invalid or unmatched charge receipt')
     if values:
         fields = {'instructions_sha256', 'hint_present'}
+        if isinstance(values[0], dict) and 'preview_decline' in values[0]:
+            _require(not receipt and values[0].get('hint_present') is False
+                     and values[0]['preview_decline'] in ('path_limit', 'character_limit'), 'invalid preview decline')
+            fields.add('preview_decline')
         if isinstance(values[0], dict) and 'writer_probe' in values[0]:
             _validate_probe(values[0]['writer_probe'])
             fields.add('writer_probe')
@@ -255,6 +263,8 @@ def inspect(root, identity, expected_hashes, files, maximum, *, configured, comp
         **({'writer_probe': initialization['writer_probe']} if initialization and 'writer_probe' in initialization else {}),
         **({'reader_remaining': initialization['reader_remaining']} if delivered and reader_budget is not None else {}),
         **({'writer_remaining': initialization['writer_remaining']} if delivered and writer_budget is not None else {}),
+        **({'preview_decline': initialization['preview_decline']}
+           if initialization and 'preview_decline' in initialization else {}),
         'status': status,
         'charged_units': int(receipt is not None),
         'transport_forwarded': delivered,

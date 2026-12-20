@@ -1,5 +1,64 @@
 # Memory-use token evaluations
 
+## Contract 54 and fairness checks
+
+Use the original pinned collector for previous runs. Contract 54 uses review
+contract 4 and receipt version 16. The four-arm launcher uses Williams sequences.
+Over all four offsets, each arm occupies each position once and immediately
+precedes every other arm once per matched task. One full block of four consecutive
+tasks also balances these orders. A single run does not remove sampling noise.
+
+The evaluator parses the declared array before checking for duplicate
+declarations. It preserves exact output strings during review masking.
+Identifier checks follow the selected answer policy, including combined
+messages. Receipt chronology still ends at the final answer. Saved findings
+are masked separately and carry no independent proof of procedural claims.
+
+For ordered answers, each correctness or grounding concern or counterexample
+needs a structured `dispute` field. Set it to "explanation" for source claims
+or "receipt" for tool claims. To dispute an array value, supply a source
+finding with `{"actual": [...], "expected": [...]}` containing the exact
+submitted and oracle arrays. A contradictory array dispute requires a fresh
+blind check. Rationale wording cannot trigger or suppress the check.
+
+Publication attempts and verified publications count writers once. The
+separate route breakdowns count individual push calls, publish calls and
+host save decisions, including retries in the attempts denominator.
+Skipped host saves are excluded. Queues and duplicates earn no new publication.
+
+## Contract 53 and the answer-order diagnostic (historical)
+
+Use the original collector for earlier runs. New packets use review contract 3 and
+receipt version 15. The collector masks explicit publication IDs and read
+references in review answers. It compares each claim privately against the
+corresponding tool events. Numbered labels follow first mention order.
+For multiple claims, `claim_checks[N-1]` reports whether label N matches
+that receipt. A read can confirm a short reference only when the tool
+issued it for a complete file. The evaluator never creates a new selector.
+Missing events, omitted fields and ambiguous claims cannot verify an identifier.
+The observed `complete_file` flag reports what the tool returned. Only verified
+current lines count as evidence. A reviewer rationale explicitly alleging a
+result-array mismatch despite an exact match triggers a blinded recheck. Retain
+the initial submission separately and resolve the flagged claim on the same
+masked subject. The report's `receipt_adjudication` field separately flags
+unresolved claims that cite a matched detail. These flags do not change grades.
+
+Use `--result-position last` with `--ordered-results` to test explanations first.
+The default remains `first`. Exactly one `RESULTS=` declaration is allowed. The
+assigned position is enforced on the original response, independently of the
+review display. For an isolated twelve-question diagnostic use order_diagnostic.py
+to balance the four effort and position combinations, give each worker identical
+current files per question, and standardize the result position for reviewers.
+Keep the original submissions, hashes, order and effort in a separate private
+ledger. This pilot measures answer generation with fixed evidence. It cannot
+estimate retrieval savings. Compare runtime changes on fresh end-to-end tasks.
+
+Saved findings are reviewed separately as free text. The evaluator removes
+both ordered-result settings from these packets and checks the finding
+against the lines selected by the writer. Startup diagnostics record
+optional information supplied by the tested runtime. A missing preview
+reason remains unknown.
+
 ## Accuracy checks in contract 49
 
 Use the same collector, prompt settings, and result format for every arm.
@@ -1152,3 +1211,29 @@ with their original pinned evaluator. Do not rewrite, remask, regrade or relabel
 historical campaigns using `/10`. Questions, actor prompts, budgets, runtime
 behavior and completion/correctness/grounding obligations are unchanged. The review
 instruction hash and receipt/protocol versions identify the new evidence projection.
+
+## Diagnosing save coverage and reuse
+
+The `main` and `colony` arm reports include `reuse_diagnostics`. Rebuild old
+sessions with the collector pinned for their original contract. Keep any offline
+projection of the new receipt fields separate from the original grades.
+
+On natural tasks the declared prior is evaluation metadata. It never supplies
+the worker's lookup query. Report whether the named writer actually stored a
+finding, whether the linked sources are current, and how many direct
+opportunities had a full source hit. Mechanism flags can overlap. A partial
+hit that helps fill a gap or a stale result followed by fresh research does
+not earn zero-research credit. The final reuse count still requires successful
+writer and reader judgments. A catalog refresh records an observed transport
+event and cannot prove what the worker saw.
+
+For host lookups the reviewer receives only spans verified against the frozen
+file and the retained worker prompt. The delivered flag and upstream flag may
+differ. Use the independently computed full-file coverage to check completeness.
+Match an opaque reference to its numbered read receipt. A different handle
+on another read is normal. Raw identifiers and the treatment map stay private.
+
+For a controlled replay, preload known scoped findings in a disposable store,
+check exact source coverage on the same natural questions, and include stale,
+partial and unrelated controls. Measure learning costs and successful answers
+in a separate live comparison. Rotate writer order as well as launch order.

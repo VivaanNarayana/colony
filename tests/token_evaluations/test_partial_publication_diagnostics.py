@@ -106,7 +106,7 @@ def test_event_order_bounds_and_truncation_fail_closed(tmp_path):
 
 def test_new_collector_does_not_reinterpret_historical_protocols(tmp_path):
     spec = manifest(tmp_path)
-    assert spec['contract'] == 'colony.token-evaluation/49'
+    assert spec['contract'] == 'colony.token-evaluation/54'
     for version in (15, 16, 19, 33):
         with pytest.raises(ValueError, match='original pinned collector'):
             validate_contract({**spec, 'contract': f'colony.token-evaluation/{version}'})
@@ -148,3 +148,29 @@ def test_host_save_is_reported_separately_from_zero_model_calls(tmp_path, outcom
     assert result['observed']['publication_attempts'] == 0
     host = host_publication({'decision': {'content': 'private'}, 'outcome': outcome, 'receipt': receipt})
     assert host == {'decision': 'save', 'outcome': outcome, 'reason': receipt.get('reason')}
+
+
+def test_initial_catalog_is_distinct_from_later_visibility(tmp_path):
+    assert observe(tmp_path, EVENTS)['initial_publish_listed'] is False
+    assert observe(tmp_path, [dict(EVENTS[0], publish_present=True)])['initial_publish_listed'] is True
+    assert observe(tmp_path, [EVENTS[2]])['initial_publish_listed'] is None
+
+
+def test_decline_metadata_cannot_grant_a_listing_or_charge(tmp_path):
+    from scripts.token_evaluation import startup
+
+    files = startup.paths(tmp_path, "case")
+    files["adapter"].parent.mkdir()
+    journal = startup.StartupJournal(files["adapter"], ["file.py"])
+    with pytest.raises(ValueError, match="invalid preview decline"):
+        journal.initialize("Task paths: []", preview_decline="character_limit")
+    journal.initialize("fallback", preview_decline="character_limit")
+    entry = startup.inspect(tmp_path, "case", startup.hashes(files), ["file.py"], 6,
+                            configured=True, completed=False)
+    assert entry["preview_decline"] == "character_limit"
+    assert entry["charged_units"] == 0
+    path = files["adapter"]
+    path.write_text(path.read_text().replace("character_limit", "unknown"))
+    with pytest.raises(ValueError, match="invalid preview decline"):
+        startup.inspect(tmp_path, "case", startup.hashes(files), ["file.py"], 6,
+                        configured=True, completed=False)

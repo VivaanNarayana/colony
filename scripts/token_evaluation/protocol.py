@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/49"
+CONTRACT = "colony.token-evaluation/54"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 FOUR_ARMS = ("no_colony", "memory_disabled", "main", "colony")
@@ -38,8 +38,10 @@ def arm_protocol(manifest, arm):
 def arm_order(manifest, workload_index, task_index):
     arms = evaluation_arms(manifest)
     offset = workload_index + task_index + manifest.get("arm_order_offset", 0)
-    if len(arms) == 2:
-        return arms if offset % 2 == 0 else tuple(reversed(arms))
+    if len(arms) == 4:
+        # Williams design. Across the four offsets each arm appears in each
+        # position once and follows every other arm once within a task.
+        return tuple(arms[(offset + step) % 4] for step in (0, 1, 3, 2))
     offset %= len(arms)
     return arms[offset:] + arms[:offset]
 

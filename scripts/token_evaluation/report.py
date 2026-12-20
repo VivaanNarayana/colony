@@ -27,7 +27,14 @@ from .protocol import (
     validate_holdout,
     verify_active_collector,
 )
-from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
+from .quality import (
+    BINDINGS,
+    REVIEW_CONTRACT,
+    assess,
+    receipt_adjudication,
+    review_policy,
+    validate_reviews,
+)
 from .quality import CONTRACT as QUALITY_CONTRACT
 from .read_contract import arguments, split_reads, trace_batch
 from .read_diagnostics import read_counts
@@ -36,6 +43,7 @@ from .research_budget import receipt as budget_receipt
 from .task_evidence import lookup_value, verified_reads
 from .tool_receipts import collect as collect_tool_receipts
 from .tool_receipts import digest as receipt_digest
+from .tool_receipts import mask_publication_ids
 from .usage import matched_task_usage, matched_totals, message_counts, native_usage
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "gross_tokens",
@@ -97,7 +105,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
     """Observe exact completed MCP calls and every JSON content block; never infer reuse."""
     counts = dict.fromkeys(("colony_calls", "memory_calls", "research_calls", "hits", "misses", "stored",
                             "claimed_current_reads", "stale", "miss_or_research_advice", "claimed_validated_hits", "safe_refusals", "claimed_evidence_hits", "cache_misses", "unapproved_calls",
-                            "task_adapter_calls", "task_read_attempts", "task_publish_attempts", "task_reference_results",
+                            "push_attempts", "task_adapter_calls", "task_read_attempts", "task_publish_attempts", "task_reference_results",
                             "research_admitted", "research_denied", "research_succeeded", "research_failed",
                             "research_receipt_calls", "research_unresolved_units", "startup_research_units",
                             "physical_mcp_calls", "research_tool_calls"), 0)
@@ -180,6 +188,7 @@ def activity(events_path, adapter='ordinary', *, startup_observation=None, maxim
             counts["colony_calls"] += colony
             counts["memory_calls"] += colony and tool in {"ask", "push", "research", "publish"}
             counts['task_adapter_calls'] += colony and tool in {'read', 'trace_read', 'research', 'publish'}
+            counts['push_attempts'] += colony and tool == 'push'
             counts['task_publish_attempts'] += colony and tool == 'publish'
         units = research_units(server, tool, item.get('arguments'), item.get('result'))
         increment = max(0, units - charged.get(identity, 0))
@@ -454,7 +463,7 @@ def _load(run_dir):
                     for event in event_values if event.get('type') == 'item.completed'
                     and (item := event.get('item', {})).get('type') == 'mcp_tool_call']
         event_values, receipt_projection = _review_receipts(
-            root, manifest, invocation, task, current, event_values)
+            root, manifest, invocation, task, current, event_values, answer["text"])
         rows.append({"tool_receipts_sha256": receipt_digest(receipt_projection), "id": str(identity), "arm": key[0], "workload": key[1], "task": key[2],
                      "state": state, "seconds": seconds, "phase": task["phase"], "agent_messages": messages,
                      "interim_messages": interim,
@@ -517,7 +526,7 @@ def _load(run_dir):
     return run, manifest, rows
 
 
-def _review_receipts(root, manifest, invocation, task, current, events):
+def _review_receipts(root, manifest, invocation, task, current, events, answer=None):
     """Reconstruct host evidence. Log events alone cannot attest to the visible prompt."""
     trace = initial_trace.invocation_record(invocation)
     verified = None
@@ -531,13 +540,26 @@ def _review_receipts(root, manifest, invocation, task, current, events):
                                     selected['research']['max_calls'])
         if trace.get('version') == 3:
             verified = trace
+    delivered = None
+    if initial_trace.lookup_record(trace) and trace.get("outcome") == "delivered":
+        from .receipt import _prompt
+        from .tool_receipts import lookup_projection
+        arm = invocation["arm"]
+        _prompt(root, invocation, arm_protocol(manifest, arm), task, arm)
+        source_root = root / "workspaces" / arm / invocation["workload"] / current["id"]
+        visible = initial_trace._lookup_payload(trace["suffix"])
+        upstream = initial_trace._lookup_payload(trace.get("verified_suffix", trace["suffix"]))
+        delivered = lookup_projection(visible, upstream, source_root, current["files"])
     events = initial_trace.events(trace) + events
-    return events, collect_tool_receipts(events, current['files'] if current else {}, verified_reader_trace=verified)
+    return events, collect_tool_receipts(events, current['files'] if current else {},
+                                         answer=answer, verified_reader_trace=verified, delivered_lookup=delivered)
 
 
 def review_subject(run_dir, run, manifest, row, case):
     """Rebuild reviewer subject from frozen bytes, not submitted grading claims."""
     binding = {key: row[key] for key in BINDINGS}
+    visible_answer = mask_publication_ids(row["text"])
+    binding["answer_sha256"] = hashlib.sha256(visible_answer.encode()).hexdigest()
     workload = next(w for w in manifest["workloads"] if w["id"] == row["workload"])
     task = next(t for t in workload["tasks"] if t["id"] == row["task"])
     current = next((s for s in workload["snapshots"] if s["id"] == task.get("snapshot")), None)
@@ -569,7 +591,7 @@ def review_subject(run_dir, run, manifest, row, case):
                 _require(all(invocation.get(k) == row[k] for k in ('id', 'arm', 'workload', 'task')),
                          "Reader trace identity changed")
         events, receipt_projection = _review_receipts(
-            Path(run_dir), manifest, invocation, task, current, events)
+            Path(run_dir), manifest, invocation, task, current, events, row["text"])
         # Only evidence delivered before the selected final answer is available.
         final = max((n for n, event in enumerate(events) if event.get("type") == "item.completed"
                      and event.get("item", {}).get("type") == "agent_message"), default=0)
@@ -605,11 +627,11 @@ def review_subject(run_dir, run, manifest, row, case):
                       if json.loads(line)["id"] == row["id"])
         path = Path(run_dir) / "logs" / record.get("result", record)["events"]
         events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-        receipt_projection = collect_tool_receipts(events, {})
+        receipt_projection = collect_tool_receipts(events, {}, answer=row["text"])
     _require(receipt_digest(receipt_projection) == row["tool_receipts_sha256"], "Tool receipt binding changed")
     evidence_limit = "Verified current excerpts before the final answer; not proof of semantic grounding or earlier-message chronology."
     evidence_limit += " Host-prepared data is credited only when present in the retained task input."
-    return {**receipt_projection, "case": case, "answer": row["text"], "current_sources": sources,
+    return {**receipt_projection, "case": case, "answer": visible_answer, "current_sources": sources,
             "observed_current_evidence": observed,
             "evidence_limit": evidence_limit,
             "question": task["question"], "oracle": task["oracle"], "rubric": task["rubric"],
@@ -622,11 +644,13 @@ def review_subject(run_dir, run, manifest, row, case):
 def _finding_subject(subject, finding):
     """Use only the submitted finding and source spans bound to its storage receipt."""
     from colony.security import scrub
-    subject['answer'] = scrub(finding['content'])
+    subject['answer'] = mask_publication_ids(scrub(finding['content']))
     subject['question'] = 'Assess the saved behavior and its applicability for this task. ' + subject['question']
     subject['rubric'] = {**subject['rubric'],
-                         'complete': ('Does the saved finding state its scope, the requested result and mechanism, '
-                                      'and cite paths and lines in its text when citations are requested?')}
+                         'complete': ('Judge the reusable finding only. Require scope, behavior, mechanism and '
+                                      'relevant exceptions. For an explicitly requested saved value require '
+                                      'the value and scope. Do not require user-answer examples or inline citations. '
+                                      'Verify claims against the selected lines.')}
     files = {f['path']: f for f in subject['current_sources']}
     subject['observed_current_evidence'] = [
         {'path': name, 'sha256': files[name]['sha256'], 'start': start, 'end': end,
@@ -636,6 +660,7 @@ def _finding_subject(subject, finding):
     subject.update(collect_tool_receipts([], {k: v['sha256'] for k, v in files.items()}))
     subject['output'] = {**subject['output'], 'format': 'free_text'}
     subject['output'].pop('ordered_results', None)
+    subject['output'].pop('result_position', None)
     subject['output_instruction'] = instruction(subject['output'])
     subject.update(answer_sha256=hashlib.sha256(subject['answer'].encode()).hexdigest(),
                    question_sha256=hashlib.sha256(subject['question'].encode()).hexdigest(),
@@ -665,6 +690,47 @@ def mask(run_dir, output_dir, *, saved_findings=False):
     (output / "answers.json").write_text(json.dumps(public, indent=2), encoding="utf-8")
     (output / "private-map.json").write_text(json.dumps(private, indent=2), encoding="utf-8")
     return {"answers": str(output / "answers.json"), "private_map": str(output / "private-map.json")}
+
+
+def reuse_diagnostics(rows):
+    """Report observed mechanisms separately from the strict release gate."""
+    writers = [r for r in rows if r["phase"] == "learn"]
+    readers = [r for r in rows if r["phase"] == "reuse"]
+    # Keep optional wire diagnostics out of authoritative report totals.
+    activity = [r["activity"] for r in writers]
+    proofs = [r["mechanism_proof"] for r in readers]
+    direct = [r for r in readers if r.get("task_scenario") == "useful_hit"]
+    return {
+        "writers": len(writers),
+        "referenced_read": sum(bool(o.get("task_reference_results")) for o in activity),
+        "publication_attempted": sum(bool(o.get("task_publish_attempts") or o.get("push_attempts")
+                                          or o.get("host_terminal_save_decisions")) for o in activity),
+        "publication_attempts_by_route": {
+            route: sum(o.get(field, 0) for o in activity)
+            for route, field in (("push", "push_attempts"), ("publish", "task_publish_attempts"),
+                                 ("host", "host_terminal_save_decisions"))
+        },
+        "published": sum(r["mechanism_proof"]["publication"] for r in writers),
+        "verified_publications_by_route": {
+            route: sum(r["mechanism_proof"].get("publication_routes", {}).get(route, 0) for r in writers)
+            for route in ("push", "publish", "host")
+        },
+        "published_passing_writer": sum(bool(r["mechanism_proof"]["publication"] and r["successful"])
+                                         for r in writers),
+        "passing_without_publication": sum(bool(r["successful"] and not r["mechanism_proof"]["publication"])
+                                            for r in writers),
+        "host_writer_decisions": sum(bool(o.get("host_terminal_save_decisions")) for o in activity),
+        "readers": len(readers),
+        "direct_opportunities": len(direct),
+        "direct_prior_status": dict(Counter(r["mechanism_proof"].get("declared_prior", "undeclared") for r in direct)),
+        "direct_hits": sum(r["mechanism_proof"]["hit"] for r in direct),
+        "mechanisms": {key: sum(bool(p.get(key)) for p in proofs)
+                       for key in ("miss", "hit", "unrelated_hit", "partial_hit", "insufficient", "stale", "useful_reuse")},
+        "hit_with_research": sum(p["hit"] and bool(p["research_attempts"]) for p in proofs),
+        "hit_with_unresolved_grade": sum(r["mechanism_proof"]["hit"] and r["quality_state"] == "unresolved"
+                                         for r in readers),
+        "verified_reuse": sum(r["useful_reuse"] for r in readers),
+    }
 
 
 def build_report(run_dir, quality_path):
@@ -717,7 +783,10 @@ def build_report(run_dir, quality_path):
         review = lookup[row["id"]]
         _require(set(review) == {"id", "case", *BINDINGS}, "Identity bindings only; bare Boolean grades are not accepted")
         for field in BINDINGS:
-            _require(review.get(field) == row[field], "Quality binding changed: " + field)
+            expected = row[field]
+            if field == "answer_sha256":
+                expected = hashlib.sha256(mask_publication_ids(row["text"]).encode()).hexdigest()
+            _require(review.get(field) == expected, "Quality binding changed: " + field)
     # A missing review cannot pass. Submitted judgments are replayed against the actual
     # frozen subject, closing the direct-report / changed-packet bypass.
     _require(isinstance(quality["reviews"], list), "Agent reviews must be a list")
@@ -725,6 +794,7 @@ def build_report(run_dir, quality_path):
     if quality["reviews"]:
         public = [review_subject(root, run, manifest, row, lookup[row["id"]]["case"]) for row in rows]
         validate_reviews(public, {"contract": REVIEW_CONTRACT, "reviews": quality["reviews"]})
+    subjects = {subject["case"]: subject for subject in public}
     for row in rows:
         case_id = lookup[row["id"]]["case"]
         cases = [next(case for case in review["cases"] if case["case"] == case_id)
@@ -732,6 +802,7 @@ def build_report(run_dir, quality_path):
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
         row.update(assess(row["text"], manifest["output"], cases, oracle=task["oracle"]))
+        row["receipt_adjudication"] = receipt_adjudication(subjects[case_id], cases) if cases else []
         row["answer_quality_successful"] &= row["state"] == "completed" and row["native_finished"]
         row["successful"] = row["answer_quality_successful"]
     proofs = evaluate_mechanisms(root, manifest, rows)
@@ -802,6 +873,8 @@ def build_report(run_dir, quality_path):
             and row["activity"]["unapproved_calls"] == 0)
     for arm, totals in arms.items():
         totals["verified_reuse_count"] = sum(r["useful_reuse"] for r in rows if r["arm"] == arm)
+        if arm in {"main", "colony"}:
+            arms[arm]["reuse_diagnostics"] = reuse_diagnostics([r for r in rows if r["arm"] == arm])
     useful_reuse = bool(arms["colony"]["verified_reuse_count"])
     answer_quality_complete = all(r["answer_quality_successful"] for r in rows)
     # Natural runs impose no controlled mechanism expectations. Do not report a
