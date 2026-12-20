@@ -64,7 +64,7 @@ class MemoryDisabledClient(Client):
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
                   direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
                   trace_answer_guidance=False, initial_source_read=False, prepared_read_guidance=False,
-                  initial_inventory_read=False, memory_disabled=False):
+                  initial_inventory_read=False, memory_disabled=False, answer_first=False, prior_definitions=()):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -180,6 +180,11 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         return research.max_calls - research.calls if research.reserve(1) == 1 else None
 
     options = {} if context_budget is None else {'context_budget': context_budget}
+    if answer_first:
+        options["answer_first"] = True
+    if prior_definitions:
+        from colony.task_definitions import Definition
+        options["prior_definitions"] = tuple(Definition(**item) for item in prior_definitions)
     if trace_answer_guidance:
         options['trace_answer_guidance'] = True
     if initial_lookup:
@@ -235,7 +240,12 @@ def main():
     parser.add_argument('--initial-reader-trace', action='store_true')
     parser.add_argument('--compact-initial-lookup', action='store_true')
     parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
+    # Controlled host only. Never sourced from a task label or model argument.
+    parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
+    parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
+    if args.definition_mode and (args.read_only or args.remember or args.direct_path or not args.prepare_initial_trace):
+        parser.error("Definition handoff requires an ordinary prepared writer")
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
         # Runtime capability check, not an implementation of adaptive behavior.
@@ -248,7 +258,8 @@ def main():
                            trace_answer_guidance=args.trace_answer_guidance,
                            prepared_read_guidance=args.prepared_read_guidance,
                            initial_inventory_read=args.prepare_inventory_read is not None,
-                           initial_source_read=bool(args.prepare_source_read))
+                           initial_source_read=bool(args.prepare_source_read),
+                           answer_first=bool(args.definition_mode), prior_definitions=args.prior_definitions)
 
     async def serve_inventory():
         from colony.task_inventory import FilePin, RepositorySnapshot
@@ -304,7 +315,13 @@ def main():
         return True
 
     try:
-        if args.prepare_initial_lookup:
+        if args.definition_mode:
+            async def serve_definition():
+                with terminal.adapter_channel(server, definition_mode=args.definition_mode) as endpoint:
+                    print(json.dumps({"trace": None, "channel": endpoint}), flush=True)
+                    await server.run_stdio_async()
+            asyncio.run(serve_definition())
+        elif args.prepare_initial_lookup:
             async def serve_lookup():
                 if args.prepare_inventory_read is not None and await serve_inventory():
                     return

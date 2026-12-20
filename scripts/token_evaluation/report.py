@@ -509,6 +509,8 @@ def _load(run_dir):
         if prompt.is_file() and prompt.resolve().is_relative_to(root):
             rows[-1]['prompt_sha256'] = _sha(prompt)
         rows[-1]['task_scenario'] = task.get('scenario')
+        if invocation.get("initial_lookup"):
+            rows[-1]["lookup_outcome"] = invocation["initial_lookup"]["outcome"]
         _require(_sha(path) == result["events_sha256"], "Events changed while reading")
     _require(seen == expected, "Missing scheduled tasks")
     for workload in manifest["workloads"]:
@@ -722,6 +724,7 @@ def reuse_diagnostics(rows):
         "host_writer_decisions": sum(bool(o.get("host_terminal_save_decisions")) for o in activity),
         "readers": len(readers),
         "direct_opportunities": len(direct),
+        "activation_coverage": activation_coverage(direct),
         "direct_prior_status": dict(Counter(r["mechanism_proof"].get("declared_prior", "undeclared") for r in direct)),
         "direct_hits": sum(r["mechanism_proof"]["hit"] for r in direct),
         "mechanisms": {key: sum(bool(p.get(key)) for p in proofs)
@@ -1005,6 +1008,21 @@ def build_report(run_dir, quality_path):
                               "Reviewer configuration and context separation are declared, not attested.",
                               "No-Colony initial empty-store proof means no memory configured."]}
     return result
+
+
+def activation_coverage(direct):
+    """Separate missing opportunities, bypassed retrieval and unsuccessful search."""
+    ready = [r for r in direct if r["mechanism_proof"].get("declared_prior") == "current"]
+    attempted = [r for r in ready if r["activity"].get("host_lookup_attempts")
+                 or r["activity"].get("memory_calls")]
+    return {
+        "current": len(ready),
+        "initial_outcomes": dict(Counter(r.get("lookup_outcome", "not_configured") for r in ready)),
+        "attempted": len(attempted),
+        "status": "no_current_prior" if not ready else "activated" if attempted else "activation_failure",
+        "hits_per_attempt": (sum(bool(r["mechanism_proof"]["hit"]) for r in attempted) / len(attempted)
+                             if attempted else None),
+    }
 
 
 def report(run_dir, quality_path, output_path):

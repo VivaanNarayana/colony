@@ -20,6 +20,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic_core import to_json
 
+from colony import task_definitions
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidenceReference
@@ -398,7 +399,7 @@ class TaskMCP(FastMCP):
                  read_admission=None, read_path_allowed=None, read_remaining=None, startup_files=None,
                  startup_file_unit_limit=None, startup_file_admission=None, startup_file_receipt=None,
                  trace_answer_guidance=False, prepared_read_guidance=False,
-                 list_after_miss=True, reuse_complete_citations=True):
+                 list_after_miss=True, reuse_complete_citations=True, answer_first=False, prior_definitions=()):
         if not isinstance(question, str) or not question.strip():
             raise ValueError("A focused task question is required")
         self.workflow = workflow
@@ -465,8 +466,16 @@ class TaskMCP(FastMCP):
         self._scalar_default = ordinary_source and bool(scalar_default) and not remember
         if self._scalar_default:
             self._may_publish = False
-        self._followup = (ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
-                          and SAME_SETUP.match(prose) is not None)
+        self._answer_first = bool(answer_first and self._may_publish and ordinary_source and not remember)
+        self._definition_pages = []
+        self.published_definition = None
+        eligible = ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
+        explicit = eligible and SAME_SETUP.match(prose) is not None
+        self._definition = (task_definitions.candidate(workflow, _called_operations(prose), prior_definitions)
+                            if eligible and context_budget is None else None)
+        self._followup = explicit or self._definition is not None
+        self.lookup_route = ("explicit" if explicit else "definition" if self._definition else "independent")
+        self._definition_fallback = False
         independent_reader = ordinary_source and workflow.read_only and not self._followup
         self._followup_source_ready = False
         self._empty_followup = False
@@ -494,13 +503,13 @@ class TaskMCP(FastMCP):
             self._base_instructions = "Wire counts require request and binding. " + RETRY_OUTCOME + "Search gaps. " + answer
         else:
             self._base_instructions = RETRY_GUIDANCE + "List unknown paths once. Search gaps. " + answer
-        if self._may_publish:
+        if self._may_publish and not self._answer_first:
             self._base_instructions += " " + PUBLICATION_POLICY
 
         count_guidance = None
         self._verified_count_guidance = None
         if outer_count:
-            scope = ("Save and answer at the caller interface only." if self._may_publish
+            scope = ("Save and answer at the caller interface only." if self._may_publish and not self._answer_first
                      else "The requested count ends at the caller's method call.")
             if prepared_read_guidance and self._followup and re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
                 detail = ("Cite wiring, loop and timeout scope. An injected dependency has no proven internal "
@@ -508,7 +517,7 @@ class TaskMCP(FastMCP):
             elif re.search(r"\b(?:timeouts?|deadlines?)\b", prose, re.I):
                 detail = ("Cite config, wiring and loop. Omit unbound adapter counts. State where the timeout applies. "
                           "Claim a total deadline only if the traced code enforces it.")
-            elif self._may_publish:
+            elif self._may_publish and not self._answer_first:
                 detail = "Cite configuration, wiring and loop. Omit injected adapter internals from the finding and answer."
             elif self._followup:
                 detail = ("Omit internal counts. A concrete class in a read file does not establish which dependency "
@@ -536,11 +545,11 @@ class TaskMCP(FastMCP):
                               "multiplies S on this path. Name the method doing each repeat. "
                               "For a caught error or a return, follow the actual branch.")
 
-        if self._may_publish and count_guidance and not outer_count:
+        if self._may_publish and not self._answer_first and count_guidance and not outer_count:
             count_guidance = "Apply to both the saved finding and final answer: " + count_guidance
 
         # Writers need a unique root to avoid saving a finding from an unrelated adapter.
-        writer_trace = self._may_publish and self._outer_count and self._startup_files and self._startup_files.caller_root
+        writer_trace = self._may_publish and not self._answer_first and self._outer_count and self._startup_files and self._startup_files.caller_root
         self._caller_read = bool((independent_reader or writer_trace) and count_guidance
                                  and self._startup_files and read_admission is not None)
         super().__init__("Colony task", instructions=self._startup_instructions())
@@ -555,7 +564,7 @@ class TaskMCP(FastMCP):
         self.writer_remaining = None
         self._prior_refs = {}
         self._terminal_finished = False
-        self._terminal_only_publication = False
+        self._terminal_only_publication = self._answer_first
 
         def begin_read():
             nonlocal source_calls
@@ -592,6 +601,10 @@ class TaskMCP(FastMCP):
                     response = {"coverage_guidance": coverage, **response}
                 if self._may_publish:
                     self._publication_ready = True
+                    if self._answer_first:
+                        # Retain at most two pages. More than one makes selection ambiguous.
+                        self._definition_pages.extend(dict(r) for r in results[:2 - len(self._definition_pages)])
+                        return response
                     if (self._writer_operation and not self._terminal_writer
                             and not self._publication_attempted and not self._terminal_finished
                             and "results" not in response and response.get("complete_file") is True
@@ -848,6 +861,28 @@ class TaskMCP(FastMCP):
             raise UnknownEvidenceReference("Invalid read selector")
         return [self._read_selectors[ref] for ref in refs]
 
+    def finish_definition(self, answer):
+        """Trusted host only. Freeze the public answer first. Never copy model prose into memory."""
+        with self._publication_lock:
+            if not self._answer_first or self._terminal_finished:
+                return {"stored": False, "reason": "publication_not_eligible"}
+            decision = task_definitions.select_definition(self._writer_operation, self._definition_pages, answer)
+            if not decision:
+                return self.finish_answer_publication([], None)
+            facts, selection = decision
+            path = self._definition_pages[0]["path"]
+            try:
+                source, = self.evidence.resolve(selection["evidence_refs"])
+                root = str(Path(self.workflow.repo).resolve())
+            except (EvidenceError, OSError, ValueError, RuntimeError):
+                self._terminal_finished = True
+                return {"stored": False, "reason": "evidence_rejected"}
+            receipt = self.finish_answer_publication(facts, selection)
+            if receipt.get("stored") is True and isinstance(receipt.get("id"), str) and receipt["id"]:
+                self.published_definition = task_definitions.Definition(
+                    self.workflow.namespace, root, self._writer_operation, path, source.content_hash, receipt["id"])
+            return receipt
+
     def finish_answer_publication(self, facts, selection):
         """Optional trusted host finalization for ordinary behavior writers.
 
@@ -1083,6 +1118,8 @@ class TaskMCP(FastMCP):
         lookup = "Use research when saved findings could help."
         if self.direct_path is not None:
             return "Call read() for the requested file first. " + self._base_instructions + " " + lookup
+        if self._definition_fallback:
+            return "Read the current definition. Check dependencies before answering. " + self._base_instructions
         if self._initial_lookup_delivered:
             if self._missing_operation:
                 return ("The cited files lack a requested operation. Check its definition and "
@@ -1120,7 +1157,7 @@ class TaskMCP(FastMCP):
                 lead = "Memory was empty. Use research() for the requested finding."
             else:
                 lead = SOURCE_ROUTING + "Previously empty. Lookup on request/change."
-                if self._may_publish:
+                if self._may_publish and not self._answer_first:
                     lead += " Publish new behavior."
             return lead + " " + self._base_instructions
         if self._availability_state == "present":
@@ -1143,6 +1180,15 @@ class TaskMCP(FastMCP):
             self._initial_lookup_started = True
         if not (self._initial_lookup_supported and self._empty_memory_routing and self._followup):
             return "ineligible"
+        try:
+            return await self._prepare_scoped_lookup(deliver, deliver_complete, max_bytes, timeout)
+        finally:
+            if self._definition and not self._initial_lookup_delivered:
+                # A declined implicit lookup must not prompt a second lookup on startup.
+                self._definition_fallback = True
+                self._followup = self._recall_first = False
+
+    async def _prepare_scoped_lookup(self, deliver, deliver_complete, max_bytes, timeout):
         question = self.question
         pins = PinnedSourcePaths(self.evidence.path_allowed or (lambda ref: True))
         deadline = time.monotonic() + timeout
@@ -1169,7 +1215,8 @@ class TaskMCP(FastMCP):
                            and result.get("status") == "validated" and bool(result.get("id"))
                            and _complete_followup(evidence, _validated_refs(result)))
                 complete_answer = (
-                    self._reuse_complete_citations and self.prepared_read_guidance and result.get("hit") is True
+                    self._reuse_complete_citations and (self.prepared_read_guidance or self._definition)
+                    and result.get("hit") is True
                     and result.get("match_kind") == "answer" and result.get("status") == "validated"
                     and isinstance(result.get("id"), str) and bool(result["id"])
                     and isinstance(result.get("content"), str) and bool(result["content"].strip())
@@ -1180,6 +1227,8 @@ class TaskMCP(FastMCP):
                 compact = compact and len(pages) == len(sources) == 3 and pages.keys() == {s["ref"] for s in sources}
                 complete_answer = (complete_answer and len(pages) == len(sources) == len(evidence)
                                    and pages.keys() == _validated_refs(result) == {s["ref"] for s in sources})
+                if self._definition and (not complete_answer or len(sources) != 1):
+                    return "declined"
                 for source in sources:
                     path = source["ref"]
                     if result.get("status") == "validated":
@@ -1188,6 +1237,9 @@ class TaskMCP(FastMCP):
                             return "changed"
                         if complete_answer:
                             complete_answer = _matches_file(pages[path], raw)
+                            if self._definition and (not complete_answer or not task_definitions.verified(
+                                    self._definition, result, raw)):
+                                return "declined"
                         if compact:
                             span = pages[path]
                             lines = raw.decode("utf-8").splitlines()
@@ -1446,7 +1498,7 @@ class TaskMCP(FastMCP):
             can_search=self._discovery_search,
             populated=populated, outer_count=self._outer_count, scalar_default=self._scalar_default,
             caller_question=self.question if self._caller_read else None,
-            may_publish=self._may_publish,
+            may_publish=self._may_publish and not self._answer_first,
         )
         self._check_first_read = discovery and (preview is not None or self._missing_operation)
         if preview is None:
