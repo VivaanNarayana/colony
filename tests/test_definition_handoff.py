@@ -88,3 +88,78 @@ def test_definition_route(identity, monkeypatch, case):
         assert "Read the current definition" in reader._startup_instructions()
     else:
         assert status == "ineligible" and not calls and not packets
+
+
+@pytest.mark.parametrize("citation", [
+    "rate.py:1-2: normalize/round/clamp and return.",
+    "rate.py:1-2.", "`rate.py`, lines 1–2: base rate and cap.",
+    "rate.py lines 1–2: `price` handles the cap.", "[rate.py:1-2]", "`rate.py:1-2`",
+])
+def test_definition_citation_variants_preserve_frozen_answer(identity, monkeypatch, citation):
+    server, saved = writer(identity, monkeypatch)
+    answer = dict(ANSWER, sources=[citation])
+    raw = json.dumps(answer)
+    assert server.finish_definition(answer)["stored"]
+    assert json.dumps(answer) == raw
+    content = saved[0].model_dump_json()
+    assert "price is defined in rate.py" in content
+    assert "999" not in content and "cap." not in content and "untrusted prose" not in content
+
+
+@pytest.mark.parametrize("citation", [
+    "rate.py:1-2: also other.py:1-2", "rate.py:1-2: actually lines 2–4",
+    "rate.py:1-2: see 3-5", "rate.py:1-2: [elsewhere]", "rate.py:1-2: unclosed `code",
+    "rate.py:1-2\nother.py:1-3", "./rate.py:1-2", "Rate.py:1-2", "rate.py:1-20.",
+    "rate.py:1-2: " + "x" * 385, "`rate.py:1-2", "rate.py:1-1: partial",
+])
+def test_definition_ambiguous_citations_do_not_publish(identity, monkeypatch, citation):
+    server, saved = writer(identity, monkeypatch)
+    receipt = server.finish_definition(dict(ANSWER, sources=[citation]))
+    assert receipt["reason"] == "writer_skipped" and receipt["detail"] == "citation_format"
+    assert not saved
+
+
+@pytest.mark.parametrize("case", [
+    "unrelated", "comment", "import", "call", "ambiguous", "multiple", "stale", "partial",
+    "wrong_id", "good", "good_unhinted", "paraphrase",
+])
+def test_definition_relevance_before_delivery_and_manual_research(identity, monkeypatch, case):
+    server, _ = writer(identity, monkeypatch)
+    server.finish_definition(ANSWER)
+    hint = server.published_definition
+    client, repo, _ = identity
+    content = {
+        "unrelated": "def fee(n):\n    return n",
+        "comment": "def fee(n):\n    return n  # price(n)",
+        "import": "from other import price",
+        "call": "def fee(n):\n    return price(n)",
+    }.get(case, TEXT)
+    (repo / "rate.py").write_text(content + "\n", encoding="utf8")
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    response = {"hit": True, "id": "other" if case == "wrong_id" else "abc", "match_kind": "answer",
+                "content": "Definition of fee\nfee is defined in rate.py" if content != TEXT else
+                           "Definition of price\nprice is defined in rate.py",
+                "status": "stale" if case == "stale" else "validated", "provenance": SAVED_ANSWER_PROVENANCE,
+                "checks": [{"ref": "rate.py", "result": "validated"}],
+                "sources": [{"ref": "rate.py", "content_hash": hashlib.sha256((repo / "rate.py").read_bytes()).hexdigest()}],
+                "evidence": [{"ref": "rate.py", "line": 1,
+                              "text": content.splitlines()[0] if case == "partial" else content}]}
+    calls = []
+    monkeypatch.setattr(client, "request", lambda *a, **kw: calls.append(a) or json.loads(json.dumps(response)))
+    history = {"ambiguous": [hint, replace(hint, path="other.py")], "good": [hint], "wrong_id": [hint]}.get(case, [])
+    question = {"multiple": "As before, compare price(8) and fee(7)",
+                "paraphrase": "As before, explain the rate cap"}.get(case, "As before, explain price(8)")
+    reader = TaskMCP(Workflow(client, "team", repo, read_only=True), question, prior_definitions=history)
+    packets = []
+    status = asyncio.run(reader.prepare_initial_lookup(lambda s: packets.append(s) or True))
+    accepted = case in {"good", "good_unhinted", "paraphrase"}
+    assert status == ("delivered" if accepted else "declined")
+    assert len(packets) == int(accepted) and len(calls) == 1
+    if not accepted:
+        assert reader.definition_rejection and not reader._followup
+        assert "Read the current definition" in reader._startup_instructions()
+    result = json.loads(asyncio.run(reader.call_tool("research", {}))[0].text)
+    assert result["hit"] is accepted
+    if not accepted:
+        assert "evidence" not in result and "content" not in result
+    assert len(calls) == 2

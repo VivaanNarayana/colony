@@ -20,12 +20,16 @@ class Definition:
     publication: str
 
 
-def candidate(workflow, operations, history):
+def matching_history(workflow, operations, history):
     if len(operations) != 1 or not history or len(history) > 256 or workflow.repository_id is not None:
-        return None
+        return []
     root = str(Path(workflow.repo).resolve())
-    matches = [h for h in history if isinstance(h, Definition) and h.operation in operations
-               and h.namespace == workflow.namespace and h.root == root and h.publication]
+    return [h for h in history if isinstance(h, Definition) and h.operation in operations
+            and h.namespace == workflow.namespace and h.root == root and h.publication]
+
+
+def candidate(workflow, operations, history):
+    matches = matching_history(workflow, operations, history)
     if len({h.path for h in matches}) != 1:
         return None
     return matches[-1]
@@ -55,24 +59,67 @@ def standalone(text, operation):
     return True
 
 
+def locator(result):
+    """Recognize the generated structural finding. Its text cannot establish relevance."""
+    content = result.get("content")
+    return isinstance(content, str) and bool(re.match(
+        r"(?:Definition of \w+(?:\n|$)|\w+ is defined in )", content
+    ))
+
+
+def matches_operation(operations, evidence):
+    return (len(operations) == len(evidence) == 1
+            and evidence[0].get("ref", "").endswith(".py")
+            and standalone(evidence[0].get("text", ""), next(iter(operations))))
+
+
+def _full_citation(citation, path, end):
+    """Parse one exact citation. Never use the optional annotation as evidence."""
+    if not isinstance(citation, str) or len(citation) > 1024 or len(citation.splitlines()) != 1:
+        return False
+    name = re.escape(path)
+    location = rf"(?:{name}|`{name}`)(?:\s*:\s*|,?\s+(?i:lines?)\s+)1\s*[-–:]\s*{end}"
+    match = re.fullmatch(
+        rf"(?:{location}|\[{location}\]|`{location}`)(?:\.|:\s+(?P<note>.{{1,384}}))?",
+        citation.strip(),
+    )
+    if not match:
+        return False
+    note = match["note"]
+    if not note:
+        return True
+    # Reject additional source references, ranges and malformed markup.
+    return (note.count("`") % 2 == 0 and not re.search(
+        r"[\[\]\\]|\w+\.\w+|\b(?:lines?|L)\s*\d|\d\s*[-–:]\s*\d|:\s*\d", note, re.I
+    ))
+
+
+def selection_reason(operation, pages, answer):
+    if not operation:
+        return "ambiguous_operation"
+    if len(pages) != 1:
+        return "multiple_pages" if pages else "no_page"
+    if (not isinstance(answer, dict) or not isinstance(answer.get("sources"), list)
+            or not isinstance(answer.get("facts"), list) or not answer["facts"]
+            or not all(isinstance(f, str) and f.strip() for f in answer["facts"])):
+        return "invalid_answer"
+    if len(answer["sources"]) != 1:
+        return "citation_count"
+    page = pages[0]
+    if (not re.fullmatch(r"[\w./-]+\.py", page["path"]) or not page.get("complete_file")
+            or page["start_line"] != 1 or not standalone(page["content"], operation)):
+        return "unsupported_evidence"
+    if not _full_citation(answer["sources"][0], page["path"], page["end_line"]):
+        return "citation_format"
+    return None
+
+
 def select_definition(operation, pages, answer):
     """Accept one full-file citation from a frozen, public structured answer."""
-    if (not operation or len(pages) != 1 or not isinstance(answer, dict)
-            or not isinstance(answer.get("facts"), list) or not answer["facts"]
-            or not all(isinstance(f, str) and f.strip() for f in answer["facts"])
-            or not isinstance(answer.get("sources"), list) or len(answer["sources"]) != 1):
+    if selection_reason(operation, pages, answer):
         return None
     page = pages[0]
-    path = page["path"]
-    citation = answer["sources"][0]
-    if (not isinstance(citation, str) or not re.fullmatch(r"[\w./-]+\.py", path)
-            or not page.get("complete_file") or page["start_line"] != 1
-            or not standalone(page["content"], operation)):
-        return None
-    end = page["end_line"]
-    pattern = re.escape(path) + r"(?:\s*:\s*|,?\s+lines?\s+)1\s*[-\u2013:]\s*" + str(end)
-    if not re.fullmatch(pattern, citation.translate(str.maketrans("", "", "[]\x60")).strip(), re.I):
-        return None
+    path, end = page["path"], page["end_line"]
     fact = f"{operation} is defined in {path} (lines 1-{end})."
     selection = {"fact_indices": [0], "applicability": f"Definition of {operation}",
                  "evidence_refs": [page["evidence_ref"]], "cited_ranges": [[path, 1, end]]}

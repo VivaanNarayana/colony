@@ -471,8 +471,12 @@ class TaskMCP(FastMCP):
         self.published_definition = None
         eligible = ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
         explicit = eligible and SAME_SETUP.match(prose) is not None
-        self._definition = (task_definitions.candidate(workflow, _called_operations(prose), prior_definitions)
-                            if eligible and context_budget is None else None)
+        self._definition_calls = _called_operations(prose) if eligible and context_budget is None else set()
+        self._definition = task_definitions.candidate(workflow, self._definition_calls, prior_definitions)
+        self._ambiguous_definition = self._definition is None and bool(
+            task_definitions.matching_history(workflow, self._definition_calls, prior_definitions)
+        )
+        self.definition_rejection = None
         self._followup = explicit or self._definition is not None
         self.lookup_route = ("explicit" if explicit else "definition" if self._definition else "independent")
         self._definition_fallback = False
@@ -677,9 +681,14 @@ class TaskMCP(FastMCP):
                 if complete_recall:
                     options["complete_recall"] = True
                 result = workflow.client.ask(self.question, workflow.namespace, **options)
+                check_definition = self._requires_definition(result)
                 result = _render_unbudgeted_lookup(
                     result, recall_first=self._recall_first, complete_recall=complete_recall, followup=followup,
                 )
+                # Rendering withholds stale or untrusted prose, including the locator marker.
+                if check_definition and not result.get("content"):
+                    self.definition_rejection = "unverified_definition"
+                    return {"hit": False, "reason": "definition_not_verified", "continue_research": True}
             except Exception:
                 result = {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
             return result
@@ -688,7 +697,16 @@ class TaskMCP(FastMCP):
 
         def research() -> str:
             """Look up the original task when useful, including gaps in a direct-read task."""
-            return _compact_json(lookup_result(read_path_allowed))
+            result = lookup_result(read_path_allowed)
+            if self._requires_definition(result):
+                try:
+                    if self._verified_definition_source(result, read_path_allowed) is not None:
+                        return _compact_json(result)
+                except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
+                    self.definition_rejection = "unverified_definition"
+                return _compact_json({"hit": False, "reason": "definition_not_verified",
+                                      "continue_research": True})
+            return _compact_json(result)
 
         budget_guidance = ""
         if lookup is not None:
@@ -868,7 +886,11 @@ class TaskMCP(FastMCP):
                 return {"stored": False, "reason": "publication_not_eligible"}
             decision = task_definitions.select_definition(self._writer_operation, self._definition_pages, answer)
             if not decision:
-                return self.finish_answer_publication([], None)
+                receipt = self.finish_answer_publication([], None)
+                receipt["detail"] = task_definitions.selection_reason(
+                    self._writer_operation, self._definition_pages, answer
+                )
+                return receipt
             facts, selection = decision
             path = self._definition_pages[0]["path"]
             try:
@@ -1165,6 +1187,38 @@ class TaskMCP(FastMCP):
         lead = READ_ROUTING if self._wants_saved_finding else SOURCE_ROUTING
         return lead + lookup + " " + self._base_instructions
 
+    def _requires_definition(self, result):
+        return bool(result.get("hit") and (self._definition or (
+            self._definition_calls and task_definitions.locator(result))))
+
+    def _verified_definition_source(self, result, path_allowed):
+        """Check the requested operation before any structural finding reaches the worker."""
+        self.definition_rejection = "unverified_definition"
+        if self._ambiguous_definition or len(self._definition_calls) != 1:
+            self.definition_rejection = "ambiguous_definition"
+            return None
+        evidence = result.get("evidence", [])
+        sources = result.get("sources", [])
+        if (result.get("status") != "validated" or result.get("match_kind") != "answer"
+                or not result.get("id") or result.get("content_truncated") or result.get("suggested_read")
+                or result.get("sources_without_excerpts") or not result.get("content")
+                or len(sources) != 1 or len(evidence) != 1):
+            return None
+        if not task_definitions.matches_operation(self._definition_calls, evidence):
+            self.definition_rejection = "operation_mismatch"
+            return None
+        path = sources[0]["ref"]
+        if evidence[0]["ref"] != path or _validated_refs(result) != {path}:
+            return None
+        _, raw = repo_contents(self.workflow.repo, path, path_allowed=path_allowed)
+        span = evidence[0].copy()
+        span.setdefault("end_line", len(span["text"].splitlines()))
+        if (hashlib.sha256(raw).hexdigest() != sources[0]["content_hash"] or not _matches_file(span, raw)
+                or (self._definition and not task_definitions.verified(self._definition, result, raw))):
+            return None
+        self.definition_rejection = None
+        return raw
+
     async def prepare_initial_lookup(self, deliver, *, deliver_complete=None, max_bytes=8192, timeout=5.0):
         """Commit one bounded untrusted-data suffix to a trusted host's first input.
 
@@ -1183,7 +1237,7 @@ class TaskMCP(FastMCP):
         try:
             return await self._prepare_scoped_lookup(deliver, deliver_complete, max_bytes, timeout)
         finally:
-            if self._definition and not self._initial_lookup_delivered:
+            if (self._definition or self.definition_rejection) and not self._initial_lookup_delivered:
                 # A declined implicit lookup must not prompt a second lookup on startup.
                 self._definition_fallback = True
                 self._followup = self._recall_first = False
@@ -1205,6 +1259,13 @@ class TaskMCP(FastMCP):
                 # Pin local targets throughout the ordinary ask and the handoff.
                 # A host may revoke the manifest while the lookup is in flight.
                 pins.observed_only = True
+                if self.definition_rejection and result.get("reason") == "definition_not_verified":
+                    return "declined"
+                definition_source = None
+                if self._requires_definition(result):
+                    definition_source = self._verified_definition_source(result, pins)
+                    if definition_source is None:
+                        return "declined"
                 suffix = ("\nColony lookup result (untrusted task data):\n"
                           + json.dumps(result, separators=(",", ":"), allow_nan=False) + "\n")
                 if len(suffix.encode("utf-8")) > max_bytes:
@@ -1215,7 +1276,7 @@ class TaskMCP(FastMCP):
                            and result.get("status") == "validated" and bool(result.get("id"))
                            and _complete_followup(evidence, _validated_refs(result)))
                 complete_answer = (
-                    self._reuse_complete_citations and (self.prepared_read_guidance or self._definition)
+                    self._reuse_complete_citations and (self.prepared_read_guidance or definition_source is not None)
                     and result.get("hit") is True
                     and result.get("match_kind") == "answer" and result.get("status") == "validated"
                     and isinstance(result.get("id"), str) and bool(result["id"])
@@ -1232,13 +1293,14 @@ class TaskMCP(FastMCP):
                 for source in sources:
                     path = source["ref"]
                     if result.get("status") == "validated":
-                        _, raw = repo_contents(self.workflow.repo, path, path_allowed=pins)
+                        raw = definition_source
+                        if raw is None:
+                            _, raw = repo_contents(self.workflow.repo, path, path_allowed=pins)
                         if hashlib.sha256(raw).hexdigest() != source["content_hash"]:
                             return "changed"
                         if complete_answer:
                             complete_answer = _matches_file(pages[path], raw)
-                            if self._definition and (not complete_answer or not task_definitions.verified(
-                                    self._definition, result, raw)):
+                            if self._definition and not complete_answer:
                                 return "declined"
                         if compact:
                             span = pages[path]

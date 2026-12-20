@@ -439,7 +439,7 @@ def effective_guidance(protocol, task, guidance, record, *, terminal_writer=Fals
     # A stated config change is already captured. Honor requests for a new read or interim updates.
     if _requests_interaction(task['question']):
         return guidance
-    if (task['phase'] == 'reuse' and initial_trace.verified_answer(record)
+    if (task['phase'] == 'reuse' and initial_trace.lookup_guidance(record, task['question'])[1]
             and not _later_change(task['question'])):
         return FINAL_READER
     if (task['phase'] == 'reuse' and initial_trace.reader_record(record)
@@ -470,9 +470,9 @@ def response_policy(protocol, task, configured, record, *, terminal_writer=False
 
 def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None,
                   cited_schedule=False):
+    verified, answer = initial_trace.lookup_guidance(record, task['question'])
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
-                   verified_reader=initial_trace.verified_reader(record),
-                   verified_answer=initial_trace.verified_answer(record),
+                   verified_reader=verified, verified_answer=answer,
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, terminal_writer))
     suffix = initial_trace.prompt_suffix(record, protocol['target'], task['question'], terminal_writer, cited_pages,

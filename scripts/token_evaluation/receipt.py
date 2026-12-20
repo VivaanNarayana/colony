@@ -86,8 +86,9 @@ def _prompt(root, invocation, protocol, task, arm):
         _require(initial_trace.enabled(protocol, task, arm), "unexpected initial caller trace")
     empty_hash = hashlib.sha256(b"").hexdigest()
     guidance_hash = invocation.get("guidance_sha256")
-    options = dict(terminal_writer=active, cited_pages=pages, verified_reader=verified,
-                   verified_answer=initial_trace.verified_answer(record),
+    reader_lead, answer_lead = initial_trace.lookup_guidance(record, task['question'])
+    options = dict(terminal_writer=active, cited_pages=pages, verified_reader=reader_lead,
+                   verified_answer=answer_lead,
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, active))
     from .protocol import four_arm

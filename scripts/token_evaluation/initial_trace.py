@@ -271,6 +271,23 @@ def verified_answer(record):
     return verified_reader(record) and _lookup_payload(record['suffix']).get('match_kind') == 'answer'
 
 
+def lookup_guidance(record, question):
+    """Separate source integrity from eligibility for direct-answer instructions."""
+    if not verified_answer(record):
+        return verified_reader(record), False
+    from colony.task_definitions import locator, matches_operation
+    from colony.task_mcp import _called_operations, _question_prose
+
+    payload = _lookup_payload(record['suffix'])
+    calls = _called_operations(_question_prose(question))
+    pages = payload['evidence']
+    if (calls and (locator(payload) or any(p['ref'].endswith('.py') for p in pages))
+            and not matches_operation(calls, pages)):
+        # Neither the generic complete-reader lead nor the answer lead is safe.
+        return False, False
+    return True, True
+
+
 def _answer_view(full, files):
     """Only promote exact, complete UTF-8 files. Never treat saved prose as source."""
     sources, checks, evidence = (full.get(k) for k in ('sources', 'checks', 'evidence'))
