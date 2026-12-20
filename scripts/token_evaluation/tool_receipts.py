@@ -46,7 +46,7 @@ PUBLIC_TOOLS = {
     "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/15",
+    "contract": "colony.review-tool-receipts/16",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -160,8 +160,9 @@ def _disabled_save(tool, value):
 
 # Project only an explicitly named identifier, never source hashes or arbitrary numbers.
 _PUBLICATION_ID = re.compile(
-    r"(?i)(?:(?:\b(?:publication|trail|finding)\s+|\bstored successfully,\s*|\(\s*)"
-    r"(?:id|identifier)\b[\s:=#\x60]*"
+    r"(?i)(?:(?:\b(?:publication|trail|finding)\s+"
+    r"|\b(?:stored|published|saved)(?:\s+successfully)?(?:\s+(?:a\s+)?(?:finding|trail))?"
+    r"[,\s]+(?:with\s+)?)(?:\(\s*)?(?:id|identifier)\b[\s:=#\x60\x22']*"
     r"|\b(?:published|saved)\s+(?:a\s+)?(?:reusable\s+)?(?:behavior\s+)?(?:finding|trail)\s*:\s*\x60?)"
     r"([a-f0-9]{32})\b"
 )
@@ -174,24 +175,62 @@ _NAMED_HANDLE = re.compile(
 )
 
 
-def _references(text):
-    return list(dict.fromkeys(_NAMED_HANDLE.findall(text)))
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+
+
+def _prose(text, transform):
+    # Protect exact returned values, including strings that look like receipts.
+    if text.lstrip().startswith("RESULTS="):
+        start = len(text) - len(text.lstrip().removeprefix("RESULTS=").lstrip())
+        with suppress(ValueError, RecursionError):
+            value, end = json.JSONDecoder().raw_decode(text, start)
+            if isinstance(value, list):
+                return text[:end] + transform(text[end:])
+    return transform(text)
+
+
+def _map_claims(text, transform):
+    if text.lstrip().startswith("{"):
+        try:
+            obj = json.loads(text)
+        except (ValueError, RecursionError):
+            obj = None
+        if isinstance(obj, dict) and isinstance(obj.get("facts"), list):
+            def field(match):
+                original = json.loads(match[0])
+                changed = _prose(original, transform)
+                return match[0] if changed == original else json.dumps(changed)
+            return _STRING.sub(field, text)
+    return _prose(text, transform)
+
+
+def _claims(text):
+    publications, references = {}, {}
+
+    def record(prose):
+        for match in _PUBLICATION_ID.finditer(prose):
+            publications.setdefault(match[1], len(publications) + 1)
+        for match in _NAMED_HANDLE.finditer(prose):
+            references.setdefault(match[1], len(references) + 1)
+        return prose
+
+    _map_claims(text, record)
+    return publications, references
 
 
 def mask_publication_ids(text):
-    publications = {token: n for n, token in enumerate(dict.fromkeys(_PUBLICATION_ID.findall(text)), 1)}
+    publications, references = _claims(text)
 
     def mask(match):
         label = "publication-id"
         if len(publications) > 1:
             label += "-" + str(publications[match[1]])
         return match[0][:-len(match[1])] + f"[{label}]"
-    text = _PUBLICATION_ID.sub(mask, text)
-    indices = {token: n for n, token in enumerate(_references(text), 1)}
 
     def mask_ref(match):
-        return match[0][:-len(match[1])] + f"[evidence-ref-{indices[match[1]]}]"
-    return _NAMED_HANDLE.sub(mask_ref, text)
+        return match[0][:-len(match[1])] + f"[evidence-ref-{references[match[1]]}]"
+
+    return _map_claims(text, lambda prose: _NAMED_HANDLE.sub(mask_ref, _PUBLICATION_ID.sub(mask, prose)))
 
 
 def lookup_projection(visible, upstream, root, files):
@@ -413,13 +452,13 @@ def _call_budget(item):
     return None
 
 
-def collect(events, files, *, verified_reader_trace=None, delivered_lookup=None):
+def collect(events, files, *, answer=None, verified_reader_trace=None, delivered_lookup=None):
     """Select only completed MCP events preceding the selected final message."""
     final = max((i for i, e in enumerate(events) if e.get("type") == "item.completed"
                  and e.get("item", {}).get("type") == "agent_message"), default=0)
-    answer = events[final]["item"].get("text") if final else None
-    claims = list(dict.fromkeys(_PUBLICATION_ID.findall(answer))) if isinstance(answer, str) else []
-    references = _references(answer) if isinstance(answer, str) else []
+    if answer is None:
+        answer = events[final]["item"].get("text") if final else None
+    claims, references = (list(tokens) for tokens in _claims(answer if isinstance(answer, str) else ""))
     receipts, omitted = [], 0
     for index, event in enumerate(events[:final]):
         item = event.get("item", {})

@@ -1,5 +1,6 @@
 """Prospective, arm-independent checks and descriptive paired quality diagnostics."""
 import json
+import re
 from collections import Counter
 
 from .output import _invalid_constant, _unique
@@ -18,29 +19,41 @@ def expected_results(oracle):
     return expected
 
 
+_DECLARATION = re.compile(r"\bRESULTS=\s*\[")
+
+
+def declared_result(answer, output):
+    """Decode the single declaration before checking for duplicates outside its payload."""
+    try:
+        decoder = json.JSONDecoder(object_pairs_hook=_unique, parse_constant=_invalid_constant)
+        facts = decoder.decode(answer)["facts"]
+        if not isinstance(facts, list) or not facts or not all(isinstance(x, str) for x in facts):
+            return None
+        prefix = "RESULTS="
+        position = output.get("result_position", "first")
+        if position not in ("first", "last"):
+            return None
+        text = facts[0 if position == "first" else -1].lstrip()
+        if not text.startswith(prefix) or any(
+                _DECLARATION.search(f) for f in (facts[1:] if position == "first" else facts[:-1])):
+            return None
+        raw = text[len(prefix):].lstrip()
+        actual, end = decoder.raw_decode(raw)
+        if (not isinstance(actual, list) or not _supported(actual)
+                or (raw[end:] and not raw[end].isspace()) or _DECLARATION.search(raw[end:])):
+            return None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return actual
+
+
 def ordered_result(answer, output, oracle):
     """Read one declared result array. Never infer an answer by mining the prose."""
     if not output.get("ordered_results"):
         return "not_requested"
     expected = expected_results(oracle)
-    try:
-        decoder = json.JSONDecoder(object_pairs_hook=_unique, parse_constant=_invalid_constant)
-        facts = decoder.decode(answer)["facts"]
-        if not isinstance(facts, list) or not facts or not all(isinstance(x, str) for x in facts):
-            return "invalid"
-        prefix = "RESULTS="
-        position = output.get("result_position", "first")
-        if position not in ("first", "last"):
-            return "invalid"
-        text = facts[0 if position == "first" else -1].lstrip()
-        if not text.startswith(prefix) or sum(f.count(prefix) for f in facts) != 1:
-            return "invalid"
-        raw = text[len(prefix):].lstrip()
-        actual, end = decoder.raw_decode(raw)
-        if (not isinstance(actual, list) or not _supported(actual)
-                or (raw[end:] and not raw[end].isspace()) or prefix in raw[end:]):
-            return "invalid"
-    except (ValueError, KeyError, TypeError, RecursionError):
+    actual = declared_result(answer, output)
+    if actual is None:
         return "invalid"
     # JSON distinguishes true from 1, including inside a list.
     return "matched" if json.dumps(actual) == json.dumps(expected) else "mismatch"

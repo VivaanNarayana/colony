@@ -2005,6 +2005,12 @@ def test_first_source_batch_returns_all_listed_wiring(bench_team, tmp_path, adap
     params, _ = observed_source_server(bench_team, tmp_path, workload, task, populated=True)
     params.args[params.args.index('--max-calls') + 1] = str(1 + len(paths))
     if adaptive:
+        tokenizer = (params.env.get('COLONY_TEST_CONTEXT_TOKENIZER')
+                     or params.env.get('COLONY_CONTEXT_TOKENIZER'))
+        if not tokenizer:
+            pytest.skip('Pinned tokenizer required for o200k_base adapter checks')
+        pytest.importorskip('tiktoken')
+        params.env['COLONY_CONTEXT_TOKENIZER'] = tokenizer
         params.args.extend(['--context-budget', '8192', '--context-encoding', 'o200k_base'])
 
     async def exercise():
