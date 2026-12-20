@@ -195,8 +195,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                        read_path_allowed=read_path_allowed, read_admission=admit_read)
         if prepared_read_guidance:
             options['prepared_read_guidance'] = True
-        if initial_source_read or prepared_read_guidance:
-            options['read_remaining'] = lambda: research.max_calls - research.calls
+        options['read_remaining'] = lambda: research.max_calls - research.calls
     client = MemoryDisabledClient(home) if memory_disabled else Client(home)
     server = BoundedTaskMCP(Workflow(client, 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)

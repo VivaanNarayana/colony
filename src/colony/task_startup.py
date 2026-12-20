@@ -243,7 +243,7 @@ class StartupFiles:
         return "Find the default definition. Read its matching path if needed."
 
     def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False,
-                     caller_question=None, scalar_default=False, miss_balance=None, can_search=False):
+                     caller_question=None, scalar_default=False, miss_balance=None, can_search=False, named=False):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -260,6 +260,8 @@ class StartupFiles:
                 guidance = ("Lookup missed. Known path? Read it. Unsure? Use fixture_search for the "
                             "operation name, then read its definition. Cite lines." if can_search else
                             "Lookup missed. Read likely definitions. If missing, try another path. Cite lines.")
+            elif named and can_search:
+                guidance = "Path unclear? fixture_search the name. Read its definition."
             elif caller_question is not None:
                 guidance = self._caller_guidance(caller_question, outer_count)
                 if may_publish:
