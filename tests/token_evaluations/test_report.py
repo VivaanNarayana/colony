@@ -715,7 +715,8 @@ def test_structural_failure_and_unresolved_semantics_block_either_arm_without_dr
     "The caller retries forever.",
     "For this setup, the second step follows the first (f.py:1-2).",
 ])
-def test_saved_finding_packet_binds_only_selected_lines(run, finding):
+@pytest.mark.parametrize("position", [None, "first", "last"])
+def test_saved_finding_packet_binds_only_selected_lines(run, finding, position):
     from scripts.token_evaluation.quality import validate_packet
     from scripts.token_evaluation.report import _finding_subject
 
@@ -725,13 +726,16 @@ def test_saved_finding_packet_binds_only_selected_lines(run, finding):
     files = {"f.py": hashlib.sha256(source.encode()).hexdigest()}
     subject["current_sources"] = [{"path": "f.py", "sha256": files["f.py"], "content": source}]
     subject["source_sha256"] = digest({"snapshot": subject["snapshot"], "files": files})
+    if position:
+        subject["output"].update(ordered_results=True, result_position=position)
     _finding_subject(subject, {"content": finding,
                               "spans": [{"path": "f.py", "start": 1, "end": 2}]})
     validate_packet([subject])
     assert subject["observed_current_evidence"][0]["content"] == "first\nsecond"
     assert subject["answer"] == finding
+    assert "ordered_results" not in subject["output"] and "result_position" not in subject["output"]
     assert "mechanism" in subject["rubric"]["complete"]
-    assert "cite paths and lines" in subject["rubric"]["complete"]
+    assert "Do not require user-answer examples" in subject["rubric"]["complete"]
     assert not subject["tool_receipts"]
 
 

@@ -100,8 +100,9 @@ async def _check(team, protocol, repo, env, *, startup_root=None):
             if not initialized.capabilities.tools or not initialized.capabilities.tools.listChanged:
                 raise ValueError('Task adapter must advertise tool-list changes')
             names = {t.name for t in (await session.list_tools()).tools}
-            startup_writer = bool(paths and phase == 'learn' and not direct
-                                  and initialized.instructions.startswith(startup.HINT_PREFIXES))
+            # Listing is optional. A writer can advertise publish even if its
+            # path preview was withheld, but must still refuse a premature write.
+            startup_writer = bool(paths and phase == 'learn' and not direct)
             advertised = startup_writer and 'publish' in names
             expected = {'read', 'research', 'fixture_files', 'fixture_search'}
             if advertised:

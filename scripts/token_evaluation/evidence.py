@@ -236,6 +236,12 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
             decision['errors'].append('missing frozen snapshot')
             continue
         files = snapshot['files']
+        if task.get('memory_from'):
+            previous = next((p for (arm, workload_id, _), p in published.items()
+                             if (arm, workload_id, p['task']) == (row['arm'], row['workload'], task['memory_from'])), None)
+            decision['declared_prior'] = ('absent' if not previous else
+                                          'current' if all(files.get(s['ref']) == s['content_hash']
+                                                           for s in previous['sources']) else 'changed')
         source_root = root / 'workspaces' / row['arm'] / row['workload'] / snapshot['id']
         if row.get('events_path'):
             path = Path(row['events_path'])
@@ -246,6 +252,7 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
         research, current_partial, stale_seen = [], [], False
         references = {}
         batch_selectors = {}
+        read_selectors = {}
         handle_spans = {}
         source_calls = 0
         task_pages = {}
@@ -300,6 +307,11 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                             successes += bool(got)
                             if source and handle(page):
                                 references[handle(page)] = source
+                                if (got and tool == 'read' and 'results' not in value
+                                        and page.get('complete_file') is True):
+                                    selector = 'read:' + handle(page)[:10]
+                                    if value.get('evidence_refs') == [selector]:
+                                        read_selectors.setdefault(selector, handle(page))
                                 if findings is not None:
                                     handle_spans[handle(page)] = got
                 else:
@@ -330,6 +342,10 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                     refs = args.get('evidence_refs')
                     if isinstance(refs, list) and any(isinstance(r, str) and r.startswith('batch:') for r in refs):
                         refs = [batch_selectors.get(r) if isinstance(r, str) else None for r in refs]
+                    elif isinstance(refs, list) and any(isinstance(r, str) and r.startswith('read:') for r in refs):
+                        refs = [read_selectors.get(r) if isinstance(r, str) else None for r in refs]
+                        if len(set(refs)) != len(refs):
+                            refs = []
                     valid_refs = isinstance(refs, list) and bool(refs) and all(
                         isinstance(r, str) and r in references for r in refs)
                     content, scope = args.get('content'), args.get('applicability')
@@ -411,8 +427,11 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                         decision['published_attempt'] = prior['attempt']
                     elif any(s['path'] == c.get('path') and s['start'] <= c.get('end', 0) and s['end'] >= c.get('start', 0)
                              for s in reads for c in required):
+                        decision['partial_hit'] = True
                         current_partial = reads
                         research = []  # only research AFTER the partial retrieval fills its gaps
+                    elif required:
+                        decision['unrelated_hit'] = True
         decision['source_scope_covered'] = covers(scope_reads, required)
         startup_units = row.get('startup_file_list', {}).get('charged_units', 0)
         decision['research_attempts'] = sum(research_attempts.values()) + startup_units
