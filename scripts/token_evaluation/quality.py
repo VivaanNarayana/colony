@@ -26,6 +26,9 @@ Completion: did the answer address every requested part of the frozen question? 
 missing deliverables only in complete. Do not infer an answer from the oracle on its behalf.
 Correctness: check every material factual assertion, including optional extras, against
 full current source truth and relevant tool receipts. Missing answers are not false facts.
+Treat an explicit correction as retracting the earlier claim only when the replacement is
+unambiguous and the final explanation and requested results agree. Check the replacement
+against evidence. Fail remaining contradictions. A result array alone is not a retraction.
 Grounding: assess claims actually made against observed current excerpts and recorded
 procedural outcomes. Do not fail grounding merely because the task was left incomplete.
 An honest admission of uncertainty is not a repository-wide absence assertion.

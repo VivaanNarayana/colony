@@ -81,6 +81,7 @@ def _partial_observation(lines):
         raise ValueError('Too many metadata events')
     referenced = notified = refreshed = False
     attempts = outcomes = 0
+    first_catalog = None
     wire = {}
     events = []
     for line in lines:
@@ -105,6 +106,8 @@ def _partial_observation(lines):
         elif event == 'tools_list_changed':
             notified, refreshed = True, False
         elif event == 'tool_catalog':
+            if first_catalog is None and not value['after_notification'] and not notified:
+                first_catalog = value['publish_present']
             if value['after_notification'] and not notified:
                 raise ValueError('Missing notification')
             refreshed |= value['after_notification'] and value['publish_present']
@@ -117,6 +120,7 @@ def _partial_observation(lines):
     return {
         'status': 'partial_metadata', 'summary_present': False,
         'catalog_refresh': _catalog_refresh(events),
+        'initial_publish_listed': first_catalog,
         **({'wire_sha256': wire} if wire else {}),
         'tool_publication_activity': 'attempt_observed' if attempts else 'no_attempt_observed',
         'observed': {'referenced_read': referenced, 'refreshed_with_publish': refreshed,
@@ -162,6 +166,8 @@ def observation(root, identity, expected):
                 'catalog_refresh': (None if value['metadata_dropped'] or value['pending_requests']
                                     else details['catalog_refresh']),
                 **({'wire_sha256': wire} if wire else {}),
+                **({'initial_publish_listed': details['initial_publish_listed'], 'observed': details['observed']}
+                   if not value['metadata_dropped'] else {}),
                 'attempts': value['attempts'], 'eligible': value['eligible'],
                 'pending_requests': value['pending_requests'], 'sha256': expected}
     except (OSError, ValueError, TypeError, RecursionError):

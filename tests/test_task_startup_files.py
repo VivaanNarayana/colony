@@ -532,6 +532,48 @@ def test_publish_catalog_survives_prior_learning_without_granting_early_write(id
     assert not server._publication_attempted
 
 
+@pytest.mark.parametrize("state", ["empty", "present"])
+@pytest.mark.parametrize("scope", ["boundary", "overflow", "eight", "nine", "unicode"])
+def test_writer_discovery_independent_of_file_preview(identity, monkeypatch, state, scope):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: state)
+    guidance = ("Cite reads. Gaps unknown. Publish new rules before final (0 read units). "
+                "Count requested/bound sends. Escapes stop retries. Tries=1+retries.")
+    room = STARTUP_PREVIEW_CHARS - len('Task paths: [".py"] End files. 5 left. ' + guidance)
+    paths = ["a" * (room + int(scope == "overflow")) + ".py"]
+    if scope in ("eight", "nine"):
+        paths = [f"implementation{i}.py" for i in range(8 + int(scope == "nine"))]
+    if scope == "unicode":
+        paths = ["café.py"]
+    for path in paths:
+        (repo / path).write_text("def code(): return 1")
+    admissions = []
+    server = TaskMCP(Workflow(client, "team", repo), "Explain code()",
+                     startup_files=paths, startup_file_unit_limit=6,
+                     startup_file_admission=lambda: admissions.append(True) or 5,
+                     read_path_allowed=paths.__contains__)
+    instructions, fallback = check_startup(server)
+    assert (instructions != fallback) == (scope == "boundary")
+    assert len(admissions) == int(scope == "boundary")
+    assert server._startup_files.preview_decline == {
+        "eight": "character_limit", "nine": "path_limit", "overflow": "character_limit",
+    }.get(scope)
+    assert "publish" in {t.name for t in asyncio.run(server.list_tools())}
+    early = asyncio.run(server.call_tool("publish", dict(content="guess", applicability="code",
+                                                        evidence_refs=["unobserved"])))
+    assert json.loads(early[0].text)["reason"] == "publication_not_eligible"
+    assert not server._publication_attempted
+    result = json.loads(asyncio.run(server.call_tool("read", {"path": paths[0]}))[0].text)
+    assert "publish(content=" in result["publication_guidance"]
+    assert "0 read units" in result["publication_guidance"]
+    assert "publish" in {t.name for t in asyncio.run(server.list_tools())}
+    reader = TaskMCP(Workflow(client, "team", repo, read_only=True), "Explain code()",
+                     startup_files=paths, startup_file_unit_limit=6, startup_file_admission=lambda: 5,
+                     read_path_allowed=paths.__contains__)
+    check_startup(reader)
+    assert "publish" not in {t.name for t in asyncio.run(reader.list_tools())}
+
+
 def test_cited_operation_guard_keeps_paraphrases_and_flags_unrelated_complete_sources():
     from colony.task_mcp import _missing_operation
 

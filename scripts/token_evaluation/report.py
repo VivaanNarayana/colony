@@ -639,8 +639,10 @@ def _finding_subject(subject, finding):
     subject['answer'] = scrub(finding['content'])
     subject['question'] = 'Assess the saved behavior and its applicability for this task. ' + subject['question']
     subject['rubric'] = {**subject['rubric'],
-                         'complete': ('Does the saved finding state its scope, the requested result and mechanism, '
-                                      'and cite paths and lines in its text when citations are requested?')}
+                         'complete': ('Judge the reusable finding only. Require scope, behavior, mechanism and '
+                                      'relevant exceptions. For an explicitly requested saved value require '
+                                      'the value and scope. Do not require user-answer examples or inline citations. '
+                                      'Verify claims against the selected lines.')}
     files = {f['path']: f for f in subject['current_sources']}
     subject['observed_current_evidence'] = [
         {'path': name, 'sha256': files[name]['sha256'], 'start': start, 'end': end,

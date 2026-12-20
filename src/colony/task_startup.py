@@ -104,6 +104,8 @@ class StartupFiles:
         self.unit_limit = unit_limit
         self.admit = admit
         self.observe = observe
+        self.preview_decline = ("path_limit" if type(files) in (tuple, list) and len(files) > STARTUP_MAX_PATHS
+                                else None)
         self.decided = False
         self.receipt = None
 
@@ -287,6 +289,7 @@ class StartupFiles:
 
             try:
                 if len(preview(self.unit_limit - 1)) > STARTUP_PREVIEW_CHARS:
+                    self.preview_decline = "character_limit"
                     return None
                 targets = self._targets(evidence)
             except (EvidenceError, OSError, ValueError):

@@ -81,7 +81,8 @@ RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match o
 SOURCE_ROUTING = "Read changes. List gaps. Batch caller + loop. Read listed defaults. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
-    "Before final, publish a new supported rule with its scope and supporting refs. "
+    "New rule? Before final call publish(content=rule, applicability=scope, evidence_refs=supporting_refs) "
+    "(0 read units). "
     "Skip duplicates and secrets. Skip standalone values unless asked to remember."
 )
 
@@ -1434,6 +1435,11 @@ class TaskMCP(FastMCP):
         eligible = not self._recall_first and (
             self._availability_state == "empty" or (populated and not self._followup)
         )
+        # A client can cache its first catalog. Discovery must survive a withheld
+        # path list. _publish_finding_locked still requires observed evidence.
+        self._startup_publish_visible = (
+            self._startup_source_route and self._may_publish and not self._terminal_only_publication
+        )
         preview = startup.instructions(
             self.evidence,
             eligible=self._startup_source_route and (eligible or after_miss),
@@ -1451,9 +1457,6 @@ class TaskMCP(FastMCP):
             return fallback
         if self._followup and self._availability_state == "empty":
             self._followup_source_ready = True
-        # A client may cache its startup catalog. A successful read is still
-        # required by _publish_finding_locked before any write is allowed.
-        self._startup_publish_visible = self._may_publish
         return (preview + " The names cover the host's task scope. Use current reads as evidence. "
                 "Each requested file spends one unit. " + self._base_instructions)
 

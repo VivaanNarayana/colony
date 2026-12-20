@@ -735,7 +735,7 @@ def test_saved_finding_packet_binds_only_selected_lines(run, finding, position):
     assert subject["answer"] == finding
     assert "ordered_results" not in subject["output"] and "result_position" not in subject["output"]
     assert "mechanism" in subject["rubric"]["complete"]
-    assert "cite paths and lines" in subject["rubric"]["complete"]
+    assert "Do not require user-answer examples" in subject["rubric"]["complete"]
     assert not subject["tool_receipts"]
 
 
