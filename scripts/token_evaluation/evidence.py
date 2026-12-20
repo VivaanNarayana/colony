@@ -266,8 +266,9 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
         turn = 0
         lines = path.read_text(encoding='utf-8').splitlines()
         from .terminal import publication_events
+        terminal = publication_events(row)
         events = [*initial_trace.events(initial_trace.invocation_record(row), attest_sources=True), *map(json.loads, lines),
-                  *publication_events(row)]
+                  *terminal]
         for line_number, event in enumerate(events):
             item = event.get('item', {})
             event_type = event.get('type')
@@ -357,6 +358,7 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                     sources = args.get('sources')
                     valid = (task.get('phase', 'learn') == 'learn'
                         and value.get('stored') is True and isinstance(value.get('id'), str)
+                        and value.get('duplicate', False) is False and value.get('queued', False) is False
                         and bool(value['id']) and isinstance(args.get('question'), str) and bool(args['question'])
                         and isinstance(args.get('content'), str) and bool(args['content'])
                         and isinstance(sources, list) and bool(sources) and bool(research))
@@ -375,6 +377,9 @@ def evaluate_mechanisms(root, manifest, rows, *, findings=None):
                         published[identity] = {'sources': sources, 'question': args['question'],
                             'content': args['content'], 'snapshot': snapshot['id'], 'attempt': row['id'], 'task': row['task']}
                         decision['publication'] = True
+                        route = 'host' if line_number >= len(events) - len(terminal) else tool
+                        routes = decision.setdefault('publication_routes', {})
+                        routes[route] = routes.get(route, 0) + 1
                         if findings is not None and tool == 'publish' and not value.get('duplicate') and not value.get('queued'):
                             findings[row['id']] = {'content': args['content'],
                                 'spans': [span for ref in refs for span in handle_spans[ref]]}

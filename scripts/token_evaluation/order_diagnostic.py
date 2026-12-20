@@ -57,7 +57,7 @@ def _display(answer):
 
 
 def subject(case, protocol_sha256, task, sources, answer):
-    visible = _display(answer)
+    visible = tool_receipts.mask_publication_ids(_display(answer))
     files = {s["path"]: s["sha256"] for s in sources}
     observed = [dict(path=s["path"], sha256=s["sha256"], start=1,
                      end=len(s["content"].splitlines()), content="\n".join(s["content"].splitlines()))
@@ -85,7 +85,8 @@ def score(public, advice, originals):
     for row in public:
         key = row["case"]
         answer, position, fingerprint = originals[key]
-        require(_sha(answer) == fingerprint and row["answer"] == _display(answer), "Raw answer changed")
+        require(_sha(answer) == fingerprint and row["answer"] == tool_receipts.mask_publication_ids(_display(answer)),
+                "Raw answer changed")
         pair = [next(c for c in review["cases"] if c["case"] == key) for review in reviews]
         grades[key] = quality.assess(answer, policy(position), pair, oracle=row["oracle"])
         grades[key]["display_result"] = accuracy.ordered_result(row["answer"], row["output"], row["oracle"])

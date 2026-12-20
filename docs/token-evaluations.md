@@ -1,6 +1,32 @@
 # Memory-use token evaluations
 
-## Contract 53 and the answer-order diagnostic
+## Contract 54 and fairness checks
+
+Use the original pinned collector for previous runs. Contract 54 uses review
+contract 4 and receipt version 16. The four-arm launcher uses Williams sequences.
+Over all four offsets, each arm occupies each position once and immediately
+precedes every other arm once per matched task. One full block of four consecutive
+tasks also balances these orders. A single run does not remove sampling noise.
+
+The evaluator parses the declared array before checking for duplicate
+declarations. It preserves exact output strings during review masking.
+Identifier checks follow the selected answer policy, including combined
+messages. Receipt chronology still ends at the final answer. Saved findings
+are masked separately and carry no independent proof of procedural claims.
+
+For ordered answers, each correctness or grounding concern or counterexample
+needs a structured `dispute` field. Set it to "explanation" for source claims
+or "receipt" for tool claims. To dispute an array value, supply a source
+finding with `{"actual": [...], "expected": [...]}` containing the exact
+submitted and oracle arrays. A contradictory array dispute requires a fresh
+blind check. Rationale wording cannot trigger or suppress the check.
+
+Publication attempts and verified publications count writers once. The
+separate route breakdowns count individual push calls, publish calls and
+host save decisions, including retries in the attempts denominator.
+Skipped host saves are excluded. Queues and duplicates earn no new publication.
+
+## Contract 53 and the answer-order diagnostic (historical)
 
 Use the original collector for earlier runs. New packets use review contract 3 and
 receipt version 15. The collector masks explicit publication IDs and read

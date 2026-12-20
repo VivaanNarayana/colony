@@ -75,10 +75,14 @@ def test_blocked_matching_array_requires_review_only_for_a_contradictory_claim()
     pair = [review["cases"][0] for review in advice["reviews"]]
     for c in pair:
         set_verdict(c, "correct", "failed")
-        c["judgments"]["correct"]["rationale"] = "The explanation gets the stopping condition wrong."
+        c["findings"][c["judgments"]["correct"]["evidence"][0]]["dispute"] = "explanation"
+        c["judgments"]["correct"]["rationale"] = "The RESULTS array disagrees with the explanation, which is wrong."
     quality.validate_reviews(public, advice)
     assert quality.assess(public[0]["answer"], public[0]["output"], pair, oracle=ORACLE)["quality_state"] == "failed"
     pair[0]["judgments"]["correct"]["rationale"] = "Required RESULTS array disagrees with current evaluation: expected [0, 2]."
+    quality.validate_reviews(public, advice)  # Prose alone does not classify the dispute.
+    concern = pair[0]["findings"][pair[0]["judgments"]["correct"]["evidence"][0]]
+    concern["dispute"] = {"actual": [0, 2], "expected": [5, 5]}
     with pytest.raises(ValueError, match="Blinded adjudication required"):
         quality.validate_reviews(public, advice)
 
