@@ -160,7 +160,10 @@ def _question_prose(question: str) -> str:
 def _outer_count_request(prose):
     # Output ordering ("each call in order") does not identify a counted object.
     prose = re.sub(r"\b(?:each|every|these|following|listed|given|example)\s+calls?\b(?=\s+in order\b)", "", prose, flags=re.I)
-    if _called_operations(prose) and not re.search(
+    # A function named send() is not a request to count physical sends.
+    named = bool(_called_operations(prose))
+    prose = re.sub(r"\b\w+(?=\()", "operation", prose)
+    if named and not re.search(
         r"\b(?:how many|maximum|at most|number of|count of|limit on|bound on)"
         r"(?:\s+[\w-]+){0,3}\s+(?:requests?|submissions?|calls?)\b"
         r"|\b(?:request|submission|call)s?\s+(?:count|limit|bound|maximum)\b", prose, re.I
