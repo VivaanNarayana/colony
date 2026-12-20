@@ -109,6 +109,20 @@ def test_disputed_save_and_short_read_match_only_their_events():
     assert not quality.receipt_adjudication(subject, [case])
 
 
+def test_explicit_save_with_unlabelled_identifier_compares_only_to_this_save():
+    saved = "b" * 32
+    message = final()
+    message["item"]["text"] = f"Published reusable behavior finding: {saved}"
+    assert receipts.mask_publication_ids(message["item"]["text"]).endswith(": [publication-id]")
+    for identifier, expected in [(saved, "match"), ("a" * 32, "mismatch")]:
+        event = call("colony.publish", {"content": "rule"}, dict(stored=True, id=identifier))
+        packet = receipts.collect([event, message], {})
+        receipts.validate(packet["tool_receipts"], packet["tool_receipt_limits"], {})
+        assert packet["tool_receipts"][0]["outcome"]["publication_id_check"] == expected
+    for text in (f"finding: {saved}", f"Published source hash: {saved}", f"Saved trail: {saved}0"):
+        assert receipts.mask_publication_ids(text) == text
+
+
 def test_numbered_claims_compare_individually_without_issuing_new_handles():
     one, two = "a" * 32, "b" * 32
     ref = "x" * 24

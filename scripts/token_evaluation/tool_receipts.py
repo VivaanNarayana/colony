@@ -46,7 +46,7 @@ PUBLIC_TOOLS = {
     "colony.ask": "memory.lookup", "colony.publish": "memory.save", "colony.push": "memory.submit",
 }
 LIMITS = {
-    "contract": "colony.review-tool-receipts/14",
+    "contract": "colony.review-tool-receipts/15",
     "max_receipts": MAX_RECEIPTS,
     "max_text_chars": MAX_TEXT,
     "max_saved_answer_chars": MAX_SAVED_ANSWER,
@@ -160,8 +160,10 @@ def _disabled_save(tool, value):
 
 # Project only an explicitly named identifier, never source hashes or arbitrary numbers.
 _PUBLICATION_ID = re.compile(
-    r"(?i)(?:\b(?:publication|trail|finding)\s+|\bstored successfully,\s*|\(\s*)"
-    r"(?:id|identifier)\b[\s:=#\x60]*([a-f0-9]{32})\b"
+    r"(?i)(?:(?:\b(?:publication|trail|finding)\s+|\bstored successfully,\s*|\(\s*)"
+    r"(?:id|identifier)\b[\s:=#\x60]*"
+    r"|\b(?:published|saved)\s+(?:a\s+)?(?:reusable\s+)?(?:behavior\s+)?(?:finding|trail)\s*:\s*\x60?)"
+    r"([a-f0-9]{32})\b"
 )
 # Limit matching to explicitly attributed handles. A 24-character result,
 # source symbol or hash must survive masking unchanged.
