@@ -564,8 +564,12 @@ def test_writer_discovery_independent_of_file_preview(identity, monkeypatch, sta
     assert json.loads(early[0].text)["reason"] == "publication_not_eligible"
     assert not server._publication_attempted
     result = json.loads(asyncio.run(server.call_tool("read", {"path": paths[0]}))[0].text)
-    assert "publish(content=" in result["publication_guidance"]
-    assert "0 read units" in result["publication_guidance"]
+    assert result["publication_guidance"] == (
+        "Before final, publish a new supported rule with its scope and supporting refs. "
+        "Skip duplicates and secrets. Skip standalone values unless asked to remember."
+    )
+    if scope == "boundary":
+        assert "Publish new rules before final (0 read units)." in instructions
     assert "publish" in {t.name for t in asyncio.run(server.list_tools())}
     reader = TaskMCP(Workflow(client, "team", repo, read_only=True), "Explain code()",
                      startup_files=paths, startup_file_unit_limit=6, startup_file_admission=lambda: 5,
