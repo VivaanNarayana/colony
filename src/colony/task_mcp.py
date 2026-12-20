@@ -81,8 +81,7 @@ RECALL_GUIDANCE = "No query. Use excerpts, read gaps by path. Recheck no match o
 SOURCE_ROUTING = "Read changes. List gaps. Batch caller + loop. Read listed defaults. "
 READ_ROUTING = "Read defaults at definition. Batch wiring before search. "
 PUBLICATION_CUE = (
-    "New rule? Before final call publish(content=rule, applicability=scope, evidence_refs=supporting_refs) "
-    "(0 read units). "
+    "Before final, publish a new supported rule with its scope and supporting refs. "
     "Skip duplicates and secrets. Skip standalone values unless asked to remember."
 )
 
