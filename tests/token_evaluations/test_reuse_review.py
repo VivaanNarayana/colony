@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from scripts.token_evaluation import output, quality
 from scripts.token_evaluation import tool_receipts as receipts
 from tests.token_evaluations.test_review_receipts import call, final
 
@@ -74,3 +75,67 @@ def test_single_read_selector_mask_matches_only_issued_alias():
         event = call("colony.read", {"path": "a.py"}, page)
         out = receipts.collect([event, message], {"a.py": "e" * 64})["tool_receipts"][0]["outcome"]
         assert (out.get("matched_evidence_ref") == 1) == issued
+
+
+def test_disputed_save_and_short_read_match_only_their_events():
+    saved = "f" * 32
+    ref = "x" * 24
+    short = "read:" + ref[:10]
+    message = final()
+    text = f"File lines 1–5 ({short}). Published rule; stored successfully, ID {saved}"
+    message["item"]["text"] = text
+    files = {"a.py": "a" * 64}
+    page = dict(path="a.py", evidence_ref=ref, complete_file=True, evidence_refs=[short])
+    read = call("colony.read", {"path": "a.py"}, page)
+    write = call("colony.publish", {"content": "rule", "applicability": "scope"}, dict(stored=True, id=saved))
+    packet = receipts.collect([read, write, message], files)
+    tools = packet["tool_receipts"]
+    receipts.validate(tools, packet["tool_receipt_limits"], files)
+    assert tools[0]["outcome"]["matched_evidence_ref"] == 1
+    assert tools[1]["outcome"]["publication_id_check"] == "match"
+    masked = receipts.mask_publication_ids(text)
+    assert "([evidence-ref-1])" in masked and "ID [publication-id]" in masked
+    for token in (short, saved, ref):
+        assert token not in masked + json.dumps(packet)
+    assert receipts.collect([message], files)["tool_receipts"] == []
+    assert receipts.mask_publication_ids(f"hash {saved} symbol {ref} ({ref})") == f"hash {saved} symbol {ref} ({ref})"
+    subject = dict(answer=masked, tool_receipts=tools)
+    case = dict(findings=[dict(kind="concern", anchor=dict(text="ID [publication-id]"))],
+                judgments=dict(correct=dict(verdict="unresolved", evidence=[0]), grounded=dict(verdict="passed")))
+    assert quality.receipt_adjudication(subject, [case]) == [
+        dict(reviewer=0, obligation="correct", label="[publication-id]", receipts=["tool-2"])]
+    assert case["judgments"]["correct"]["verdict"] == "unresolved"
+    case["findings"][0]["anchor"]["text"] = "File lines"
+    assert not quality.receipt_adjudication(subject, [case])
+
+
+def test_numbered_claims_compare_individually_without_issuing_new_handles():
+    one, two = "a" * 32, "b" * 32
+    ref = "x" * 24
+    message = final()
+    message["item"]["text"] = (f"publication id {one}, finding id {two}, trail id {one}. "
+                               f"Evidence ref {ref}, (read:{ref[:10]})")
+    write = call("colony.publish", {"content": "rule", "applicability": "scope"}, dict(stored=True, id=two))
+    read = call("colony.read", {"path": "a.py"}, dict(path="a.py", evidence_ref=ref, complete_file=True))
+    files = {"a.py": "e" * 64}
+    packet = receipts.collect([write, read, message], files)
+    tools = packet["tool_receipts"]
+    receipts.validate(tools, packet["tool_receipt_limits"], files)
+    assert tools[0]["outcome"]["claim_checks"] == ["mismatch", "match"]
+    assert tools[1]["outcome"]["claim_checks"] == ["match", "mismatch"]
+    assert receipts.mask_publication_ids(message["item"]["text"]).count("[publication-id-1]") == 2
+    tools[0]["outcome"]["claim_checks"][0] = "match"
+    with pytest.raises(ValueError):
+        receipts.validate(tools, packet["tool_receipt_limits"], files)
+
+
+@pytest.mark.parametrize("bad", ["read:abcdefgh", "read:abcdefghijk", "read:abcdefghij-extra"])
+def test_partial_selector_is_not_a_claim(bad):
+    assert receipts.mask_publication_ids(f"({bad})") == f"({bad})"
+
+
+def test_json_guidance_only_changes_result_last_instructions():
+    assert output.result_instruction({}) == output.RESULT_INSTRUCTION
+    guidance = output.result_instruction(dict(result_position="last"))
+    assert "double-quoted strings" in guidance and "no extra outer list" in guidance
+    assert guidance.count("RESULTS=") == 1

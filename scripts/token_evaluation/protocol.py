@@ -9,7 +9,7 @@ from pathlib import Path
 from .output import uses_host_schema, validate_output
 from .rubrics import DIMENSIONS
 
-CONTRACT = "colony.token-evaluation/51"
+CONTRACT = "colony.token-evaluation/52"
 ARMS = ("no_colony", "colony")
 THREE_ARMS = ("no_colony", "main", "colony")
 FOUR_ARMS = ("no_colony", "memory_disabled", "main", "colony")

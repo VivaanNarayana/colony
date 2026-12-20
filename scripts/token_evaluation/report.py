@@ -27,7 +27,14 @@ from .protocol import (
     validate_holdout,
     verify_active_collector,
 )
-from .quality import BINDINGS, REVIEW_CONTRACT, assess, review_policy, validate_reviews
+from .quality import (
+    BINDINGS,
+    REVIEW_CONTRACT,
+    assess,
+    receipt_adjudication,
+    review_policy,
+    validate_reviews,
+)
 from .quality import CONTRACT as QUALITY_CONTRACT
 from .read_contract import arguments, split_reads, trace_batch
 from .read_diagnostics import read_counts
@@ -776,6 +783,7 @@ def build_report(run_dir, quality_path):
     if quality["reviews"]:
         public = [review_subject(root, run, manifest, row, lookup[row["id"]]["case"]) for row in rows]
         validate_reviews(public, {"contract": REVIEW_CONTRACT, "reviews": quality["reviews"]})
+    subjects = {subject["case"]: subject for subject in public}
     for row in rows:
         case_id = lookup[row["id"]]["case"]
         cases = [next(case for case in review["cases"] if case["case"] == case_id)
@@ -783,6 +791,7 @@ def build_report(run_dir, quality_path):
         task = next(t for w in manifest["workloads"] if w["id"] == row["workload"]
                     for t in w["tasks"] if t["id"] == row["task"])
         row.update(assess(row["text"], manifest["output"], cases, oracle=task["oracle"]))
+        row["receipt_adjudication"] = receipt_adjudication(subjects[case_id], cases) if cases else []
         row["answer_quality_successful"] &= row["state"] == "completed" and row["native_finished"]
         row["successful"] = row["answer_quality_successful"]
     proofs = evaluate_mechanisms(root, manifest, rows)

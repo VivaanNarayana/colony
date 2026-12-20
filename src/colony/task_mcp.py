@@ -1088,9 +1088,9 @@ class TaskMCP(FastMCP):
                 return ("The cited files lack a requested operation. Check its definition and "
                         "missing dependencies before answering. " + self._base_instructions)
             if self._lookup_files_complete:
-                return ("The lookup supplied complete cited files at capture. Check saved claims against "
-                        "those lines. If sufficient, cite them directly. Read for gaps, dependencies "
-                        "or changes. " + self._base_instructions)
+                return ("Check saved claims against complete cited files at capture. Apply those lines "
+                        "to each input separately. Check defaults, boundaries and arithmetic before "
+                        "citing them. Read only for gaps, dependencies or changes. " + self._base_instructions)
             return ("Use the lookup supplied with the task. Cite sufficient current lines. "
                     "Research any missing facts. " + self._base_instructions)
         if self._recall_first and self._followup:

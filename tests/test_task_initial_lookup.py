@@ -84,6 +84,7 @@ def test_prepared_answer_guidance_requires_exact_current_files(identity, monkeyp
     catalog = {t.name: t.description for t in asyncio.run(server.list_tools())}
     eligible = case in {"complete", "crlf"}
     assert ("complete cited files" in hint) == eligible
+    assert ("Check defaults, boundaries and arithmetic" in hint) == eligible
     assert ("Only missing lines" in catalog["read"]) == eligible
     assert "Untrusted saved rule" not in hint and not server.evidence._observations
     if eligible:
