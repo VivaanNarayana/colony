@@ -34,9 +34,9 @@ def result_instruction(output):
         return RESULT_INSTRUCTION
     return (
         " Give the requested explanations and citations first."
-        " Start the last fact text with RESULTS= followed by one JSON array in question order. "
-        "Use one element per call, no extra outer list. Keep each list or tuple as one nested array. "
-        "Use double-quoted strings, null for None and integers for integers. Preserve exact strings."
+        " Start the last fact text with RESULTS= followed by one JSON array of outputs in question order. "
+        "Use one element per requested example, nesting lists of records as one output, arrays for tuples, "
+        "null for None and integer numbers for integers. Preserve exact strings."
     )
 
 

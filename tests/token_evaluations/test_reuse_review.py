@@ -134,8 +134,9 @@ def test_partial_selector_is_not_a_claim(bad):
     assert receipts.mask_publication_ids(f"({bad})") == f"({bad})"
 
 
-def test_json_guidance_only_changes_result_last_instructions():
+def test_result_last_keeps_the_same_output_mapping_as_result_first():
     assert output.result_instruction({}) == output.RESULT_INSTRUCTION
     guidance = output.result_instruction(dict(result_position="last"))
-    assert "double-quoted strings" in guidance and "no extra outer list" in guidance
+    mapping = output.RESULT_INSTRUCTION.split("question order. ")[1].split(" Then give")[0]
+    assert guidance.endswith(mapping)
     assert guidance.count("RESULTS=") == 1
