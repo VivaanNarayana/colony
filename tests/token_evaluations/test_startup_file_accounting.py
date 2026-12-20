@@ -124,6 +124,24 @@ def test_four_arm_startup_options_must_match(tmp_path):
         validate_manifest(spec)
 
 
+def test_preflight_allows_writer_catalog_without_charging_oversized_list(bench_team, tmp_path):
+    homes, repo = bench_team
+    names = [f"implementation{i}.py" for i in range(8)]
+    for name in names:
+        (repo / name).write_text("VALUE = 1\n", encoding="utf-8")
+    spec = manifest(tmp_path)
+    spec["research"]["max_calls"] = 6
+    spec["target"].update(adapter="task", python=sys.executable, startup_file_list=True)
+    spec["workloads"][0].update(id=repo.name, snapshots=[{"files": dict.fromkeys(names)}])
+    team = {"homes": {role: str(home) for role, home in homes.items()}}
+    result = asyncio.run(task_preflight.check(team, spec, repo, dict(os.environ)))
+    assert result["ok"]
+    roles = result["roles"]
+    assert all(r["startup_charged_units"] == 0 for r in roles.values())
+    assert "publish" in roles["learn_research"]["tools_after_read"]
+    assert "publish" not in roles["reuse_research"]["tools_after_read"]
+
+
 @pytest.mark.parametrize('main_enabled', [False, True])
 def test_real_launch_recipe_charges_selected_arms(bench_team, tmp_path, main_enabled):
     homes, repo = bench_team
