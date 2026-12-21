@@ -4014,3 +4014,39 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
     (root / 'workspaces' / arm / 'example/current/policy.py').write_text('stale')
     with pytest.raises(ValueError):
         replay(row)
+
+
+def test_combined_definition_read_budget_and_binding(bench_team, tmp_path):
+    from scripts.token_evaluation.read_contract import read_units
+
+    homes, repo = bench_team
+    source = b"def tally(x):\n    return x + 2\n"
+    (repo / "a.py").write_bytes(source)
+    (repo / "b.py").write_bytes(b"pass\n")
+    files = {k: hashlib.sha256((repo / k).read_bytes()).hexdigest() for k in ("a.py", "b.py")}
+    server = create_server(homes["b"], repo, "Explain tally(3)", list(files), 6, read_only=True,
+                           startup_journal=tmp_path / "startup.journal")
+    args = {"path": "def:tally"}
+    assert read_units(args) == 2
+
+    async def exercise():
+        await server._select_startup_route()
+        assert "def:tally" in await server._initialization_instructions("")
+        result = await server.call_tool("read", args)
+        value = json.loads(result[0].text)
+        assert value["path"] == "a.py" and value["complete_file"]
+        assert json.loads(result[-1].text)["research_budget"] == dict(
+            admitted=2, denied=0, succeeded=2, remaining=3)
+        assert verified_page({"arguments": args}, value, repo, files, {})[0]
+        assert not verified_page({"arguments": args}, dict(value, path="b.py"), repo, files, {})[0]
+        (repo / "b.py").write_bytes(source)
+        assert not verified_page({"arguments": args}, value, repo, files, {})[0]
+        with pytest.raises((ToolError, ValueError)):
+            await server.call_tool("read", args)
+        with pytest.raises(ValueError, match="Research call limit"):
+            await server.call_tool("read", args)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        server.evidence.close()

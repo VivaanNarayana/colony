@@ -404,6 +404,22 @@ class TaskMCP(FastMCP):
 
     read_error_hint = 'Task tool failed. Check path and range. Use read(path="...") or read(batch=[{"path":"..."}]).'
 
+    # Hosts may supply an allowlisted, charged literal search. No implicit disk scan.
+    definition_search = None
+    _named_source = False
+
+    def _resolve_definition(self, name):
+        if (not self._named_source or not self.definition_search or not name.isidentifier()
+                or _called_operations(self.question) != {name}):
+            raise ToolError("Use a file path")
+        matches = self.definition_search(name)
+        if len(matches) == 1:
+            path, lines = matches[0]
+            if (path.endswith(".py") and len(lines) == 1
+                    and re.match(r"^\d+: (?:async\s+)?def\s+" + re.escape(name) + r"\s*\(", lines[0])):
+                return path
+        raise ToolError("No unique definition. Search by name and read by path.")
+
     def __init__(self, workflow, question: str, *, direct_path: str | None = None,
                  remember: bool = False, context_budget: ContextBudget | None = None,
                  empty_memory_routing: bool = True, trace_reads: bool = False,
@@ -672,6 +688,8 @@ class TaskMCP(FastMCP):
             selected = path if path is not None else self.direct_path
             if selected is None:
                 raise ToolError("A repository-relative path is required")
+            if self.definition_search and selected.startswith("def:"):
+                selected = self._resolve_definition(selected[4:])
             try:
                 result = self.evidence.read(selected, start, end, offset=offset)
                 return _compact_json(observe([result], result))
@@ -1126,6 +1144,11 @@ class TaskMCP(FastMCP):
             }
             tools = [t.model_copy(update={"description": descriptions[t.name]})
                      if t.name in descriptions else t for t in tools]
+        elif self._named_source:
+            description = ('Read path or batch=[{"path":"..."}], one unit per file. '
+                           'Continue at next_offset with unchanged range. Check dependencies.')
+            tools = [t.model_copy(update={"description": description}) if t.name == "read" else t
+                     for t in tools]
         elif self._recall_first and self._recall_read_description is not None:
             tools = [t.model_copy(update={"description": self._recall_read_description})
                      if t.name == "read" else t for t in tools]
@@ -1558,6 +1581,8 @@ class TaskMCP(FastMCP):
                  and not self._outer_count and not self.direct_path and not self._scalar_default
                  and (self.workflow.read_only or self._answer_first)
                  and len(_called_operations(self.question)) == 1 and callable(self._read_remaining))
+        self._named_source = named
+        symbol = next(iter(_called_operations(self.question))) if named and self.definition_search else None
         if discovery or named:
             self._discovery_search = any(t.name == "fixture_search" for t in await super().list_tools())
         eligible = not self._recall_first and (
@@ -1573,6 +1598,7 @@ class TaskMCP(FastMCP):
             eligible=self._startup_source_route and (eligible or after_miss),
             miss_balance=self._read_remaining if after_miss else None,
             can_search=self._discovery_search, named=named,
+            symbol=symbol if symbol and len(symbol) <= 32 else None,
             populated=populated, outer_count=self._outer_count, scalar_default=self._scalar_default,
             caller_question=self.question if self._caller_read else None,
             may_publish=self._may_publish and not self._answer_first,

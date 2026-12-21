@@ -66,6 +66,8 @@ def read_units(value):
         batch = value.get('batch') if isinstance(value, dict) else None
         if isinstance(batch, str):
             batch = json.loads(batch)
+        if isinstance(value, dict) and str(value.get('path', '')).startswith('def:'):
+            return max(2, len(batch)) if isinstance(batch, list) else 2
     except (ValueError, RecursionError):
         return 1
     return max(1, len(batch)) if isinstance(batch, list) else 1

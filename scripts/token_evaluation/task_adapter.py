@@ -145,8 +145,8 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                 denied = units - admitted
                 parsed = read_arguments({'arguments': arguments}) if name == 'read' else None
                 batch = parsed.batch if parsed is not None else None
-                if not admitted and batch is None:
-                    research.failure(0, denied, limited=True)
+                if denied and batch is None:
+                    research.failure(admitted, denied, limited=True)
                 selected = ({'batch': [entry.model_dump() for entry in batch[:admitted]]}
                             if batch is not None and denied else arguments)
                 token = research.external_charge.set(True)
@@ -199,6 +199,11 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
     client = MemoryDisabledClient(home) if memory_disabled else Client(home)
     server = BoundedTaskMCP(Workflow(client, 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
+    if startup and hasattr(server, 'definition_search'):
+        def search(name):
+            blocks = [json.loads(b.text) for b in research.search(name)]
+            return [(b['path'], b['matches']) for b in blocks]
+        server.definition_search = search
     original_read = server.evidence.read
 
     def read(path, start=1, end=None, *, offset=0, **private_options):
