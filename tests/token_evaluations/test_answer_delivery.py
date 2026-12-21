@@ -117,3 +117,19 @@ def test_refresh_and_progress_remain_available(tmp_path, instruction):
     guidance, _ = native.response_policy(spec, task, runtime.TASK_GUIDANCE, record)
     assert guidance == runtime.TASK_GUIDANCE
     assert b"without a confirmation read" not in native._first_prompt(spec, task, guidance, record)
+
+
+def test_pinned_delivery_and_whole_read_coverage():
+    from scripts.token_evaluation.tool_receipts import _whole_read
+    hit, files = saved()
+    question = "For the same counter, give next_id(5)."
+    raw = packet(hit, question)
+    view = initial_trace.bound_lookup(raw, "reader", question, files)
+    assert view["verified_suffix"] == raw["suffix"]
+    assert initial_trace.lookup_guidance(view, question) == (True, True)
+    with pytest.raises(ValueError):
+        initial_trace.bound_lookup(view, "reader", question, {"count.py": "0" * 64})
+    page = dict(start=1, end=2, content=hit["evidence"][0]["text"])
+    assert _whole_read(page, files["count.py"])
+    assert not _whole_read(dict(page, start=2), files["count.py"])
+    assert not _whole_read(page, "0" * 64)

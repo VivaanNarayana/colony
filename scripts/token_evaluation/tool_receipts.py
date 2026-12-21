@@ -267,6 +267,18 @@ def lookup_projection(visible, upstream, root, files):
     return result
 
 
+def _whole_read(value, digest):
+    text = value.get("content")
+    if (not isinstance(text, str) or not text or value.get("start") != 1
+            or type(value["start"]) is not int or type(value.get("end")) is not int
+            or value["end"] != len(text.splitlines()) or value.get("truncated") or value.get("redacted")
+            or text.splitlines() != text.split("\n")):
+        return False
+    return any(hashlib.sha256(candidate.encode("utf8", "surrogatepass")).hexdigest() == digest
+               for sep in ("\n", "\r\n") for body in [text.replace("\n", sep)]
+               for candidate in (body, body + sep))
+
+
 def _outcome(item, arguments, files, claims, references):
     raw = item.get("result")
     raw = raw if isinstance(raw, dict) else {}
@@ -329,6 +341,8 @@ def _outcome(item, arguments, files, claims, references):
         path = _path(value.get("path"), files)
         if path is not None:
             out.update(result_available=True, returned_paths=[path], paths_truncated=False)
+            if not out["is_error"] and not item.get("error") and _whole_read(value, files[path]):
+                out["verified_full_read"] = True
             if references and tool == "read" and not item.get("error"):
                 ref = value.get("evidence_ref")
                 matches = [ref]
@@ -543,6 +557,11 @@ def validate(receipts, limits, files):
         if receipt["tool"].startswith("source.") and receipt.get("batch_index", 0) == 0:
             extra.add("research_budget")
         if tool == "read":
+            extra.add("verified_full_read")
+            if "verified_full_read" in outcome:
+                require(outcome["verified_full_read"] is True and receipt["status"] == "completed"
+                        and not outcome["is_error"] and outcome["result_available"]
+                        and outcome.get("reported_start") == 1 and outcome.get("reported_end", 0) >= 1)
             extra |= {"evidence_reference_available", "complete_file", "matched_evidence_ref", "evidence_ref_check",
                       "claim_checks"}
             if "complete_file" in outcome:

@@ -97,7 +97,7 @@ def _full_citation(citation, path, end, start=1):
     name = re.escape(path)
     location = rf"(?:{name}|`{name}`)(?:\s*:\s*|,?\s+(?i:lines?)\s+){start}\s*[-–:]\s*{end}"
     match = re.fullmatch(
-        rf"(?:{location}|\[{location}\]|`{location}`)(?:\.|:\s+(?P<note>.{{1,384}})|\s+\((?P<annotation>[^()]+)\)\.?)?",
+        rf"(?:{location}|\[{location}\]|`{location}`)(?:\.|(?:[.:]|\s+—)\s+(?P<note>.{{1,384}})|\s+\((?P<annotation>[^()]+)\)\.?)?",
         citation.strip(),
     )
     if not match:
@@ -107,6 +107,8 @@ def _full_citation(citation, path, end, start=1):
         return False
     if not note:
         return True
+    # Allow a literal list of identifiers in inline code, never paths or ranges.
+    note = re.sub(r"`\[[A-Za-z_]\w*(?:, +[A-Za-z_]\w*)+\]`", "list", note)
     # Reject additional source references, ranges and malformed markup.
     return (note.count("`") % 2 == 0 and not re.search(
         r"[\[\]\\]|\w+\.\w+|\b(?:lines?|L)\s*\d|\d\s*[-–:]\s*\d|:\s*\d", note, re.I

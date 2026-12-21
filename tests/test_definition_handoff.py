@@ -93,6 +93,7 @@ def test_definition_route(identity, monkeypatch, case):
 
 @pytest.mark.parametrize("citation", [
     "rate.py:1-2: normalize/round/clamp and return.",
+    "rate.py:1-2. Current source", "rate.py:1-2 — price", "rate.py:1-2: returns `[full, loose]`",
     "rate.py:1-2.", "`rate.py`, lines 1–2: base rate and cap.",
     "rate.py lines 1–2: `price` handles the cap.", "[rate.py:1-2]", "`rate.py:1-2`",
 ])
@@ -108,6 +109,7 @@ def test_definition_citation_variants_preserve_frozen_answer(identity, monkeypat
 
 
 @pytest.mark.parametrize("citation", [
+    "rate.py:1-2. other.py:3-4", "rate.py:1-2 — [other.py]",
     "rate.py:1-2: also other.py:1-2", "rate.py:1-2: actually lines 2–4",
     "rate.py:1-2: see 3-5", "rate.py:1-2: [elsewhere]", "rate.py:1-2: unclosed `code",
     "rate.py:1-2\nother.py:1-3", "./rate.py:1-2", "Rate.py:1-2", "rate.py:1-20.",

@@ -333,6 +333,16 @@ def compact_answer(record, files):
     return {**record, 'suffix': visible, 'verified_suffix': record['suffix']}
 
 
+def bound_lookup(record, identity, question, files):
+    """Use this same verified record for the lead, visible suffix and receipt replay."""
+    verify_lookup(record, identity, question)
+    bound = compact_answer(record, files)
+    verify_lookup(bound, identity, question)
+    if verified_answer(bound) and _answer_view(_lookup_payload(bound["verified_suffix"]), files) != _lookup_payload(bound["suffix"]):
+        raise ValueError("Answer does not match pinned source")
+    return bound
+
+
 def events(record, *, attest_sources=False):
     if record is None:
         return []
@@ -532,7 +542,7 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
                         if compact_lookup and prepared_read_guidance and not disable_answer_guidance and not verified_reader(record):
                             pins = source_task[2] if source_task else reader_files
-                            record = compact_answer(record, pins)
+                            record = bound_lookup(record, lookup_task_id, child[child.index("--question") + 1], pins)
                     else:
                         events(record)  # Validate before including adapter data in the task.
                     _verify_guidance(record, prepared_read_guidance, direct='--direct-path' in child)
