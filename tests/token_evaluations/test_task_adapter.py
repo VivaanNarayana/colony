@@ -4050,3 +4050,48 @@ def test_combined_definition_read_budget_and_binding(bench_team, tmp_path):
         asyncio.run(exercise())
     finally:
         server.evidence.close()
+
+
+@pytest.mark.parametrize("count,limit", [(7, 6), (8, 6), (9, 6), (16, 6), (100, 6),
+                                         (8, 2), (9, 1), (9, 2)])
+def test_definition_hint_independent_of_inventory(bench_team, tmp_path, count, limit):
+    homes, repo = bench_team
+    files = [f"f{i}.py" for i in range(count)]
+    for name in files:
+        (repo / name).write_text("pass")
+    (repo / files[-1]).write_text("def tally(x): return x + 2")
+    server = create_server(homes["b"], repo, "Explain tally(3)", files, limit, read_only=True,
+                           startup_journal=tmp_path / "startup.journal")
+
+    async def exercise():
+        await server._select_startup_route()
+        hint = await server._initialization_instructions("")
+        left = limit - int(count <= 8)
+        assert ("def:tally" in hint) == (left >= 2)
+        assert ("Task paths:" in hint) == (count <= 8)
+        if left >= 2:
+            result = await server.call_tool("read", {"path": "def:tally"})
+            assert json.loads(result[0].text)["path"] == files[-1]
+            assert json.loads(result[-1].text)["research_budget"]["remaining"] == left - 2
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        server.evidence.close()
+
+
+def test_bad_listing_charged_on_both_adapters(bench_team):
+    from scripts.token_evaluation import research
+
+    homes, repo = bench_team
+    (repo / "a.py").write_text("pass")
+    task = create_server(homes["b"], repo, "Explain tally(3)", ["a.py"], 2, read_only=True)
+    try:
+        for server, reader in [(task, "read"), (research.create_server(repo, 2, ["a.py"]), "fixture_read")]:
+            with pytest.raises(ToolError) as exc:
+                asyncio.run(server.call_tool("fixture_files", {"path": "secret"}))
+            receipt = json.loads(str(exc.value))
+            assert reader + "(path=" in receipt["error"] and "secret" not in str(exc.value)
+            assert receipt["research_budget"] == dict(admitted=1, denied=0, succeeded=0, remaining=1)
+    finally:
+        task.evidence.close()

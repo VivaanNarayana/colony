@@ -102,6 +102,12 @@ class Research:
             payload["prior_evidence_refs"] = prior_refs
         raise error(json.dumps(payload, separators=(',', ':'))) from None
 
+    def validate_listing(self, name, arguments, reader):
+        # Validate after reservation so both adapters charge malformed calls.
+        if name == "fixture_files" and arguments:
+            self.failure(1, 0, tool_error=True,
+                         hint=f"fixture_files takes no arguments. Use {reader}(path=...) for a file.")
+
     def annotate(self, result, admitted, denied):
         # One small block on the existing response, never an additional tool call.
         blocks = result.content if isinstance(result, CallToolResult) else result
@@ -194,6 +200,7 @@ def create_server(root: Path, max_calls: int = 6, files=None) -> FastMCP:
                 admitted = research.reserve(1)
                 if not admitted:
                     research.failure(0, 1, limited=True)
+                research.validate_listing(name, arguments, "fixture_read")
                 token = research.external_charge.set(True)
                 try:
                     result = await super().call_tool(name, arguments)

@@ -149,6 +149,7 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                     research.failure(admitted, denied, limited=True)
                 selected = ({'batch': [entry.model_dump() for entry in batch[:admitted]]}
                             if batch is not None and denied else arguments)
+                research.validate_listing(name, arguments, "read")
                 token = research.external_charge.set(True)
                 try:
                     if batch is not None and not admitted:

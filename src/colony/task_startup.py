@@ -289,6 +289,8 @@ class StartupFiles:
                     if len(prefix + hint) > STARTUP_PREVIEW_CHARS:
                         hint = "Read the default at its definition."
                     return prefix + hint
+                if symbol and remaining < 2:
+                    return prefix + "Read a known path." if remaining else prefix
                 return prefix + guidance
 
             try:
