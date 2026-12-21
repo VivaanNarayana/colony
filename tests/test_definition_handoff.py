@@ -46,7 +46,8 @@ def test_definition_abstains(identity, monkeypatch, case):
     if case == "change":
         (identity[1] / "rate.py").write_text("new")
     if case == "multiple":
-        asyncio.run(server.call_tool("read", {"path": "rate.py"}))
+        (identity[1] / "other.py").write_text(TEXT)
+        asyncio.run(server.call_tool("read", {"path": "other.py"}))
     answer = dict(ANSWER)
     if case in {"wrong", "partial", "empty"}:
         answer["sources"] = {"wrong": ["other.py:1-2"], "partial": ["rate.py:1-1"], "empty": []}[case]
@@ -163,3 +164,23 @@ def test_definition_relevance_before_delivery_and_manual_research(identity, monk
     if not accepted:
         assert "evidence" not in result and "content" not in result
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize("prefix", ["", "def unrelated(x): return x\n"])
+def test_sibling_and_repeated_reads(identity, monkeypatch, prefix):
+    server, saved = writer(identity, monkeypatch, prefix + TEXT + "\ndef tax(n): return n")
+    (identity[1] / "other.py").write_text("def misc(n): return n")
+    for path in ("other.py", "rate.py"):
+        asyncio.run(server.call_tool("read", {"path": path}))
+    span = "2-3" if prefix else "1-2"
+    answer = dict(ANSWER, sources=[f"rate.py:{span} (current source)"])
+    assert server.finish_definition(answer)["stored"]
+    assert len(saved) == 1 and server.published_definition.path == "rate.py"
+
+
+@pytest.mark.parametrize("suffix", [TEXT, "def min(x): return x", "def fee(x): return price(x)",
+                                    "def fee(x=run()): return x", "price = None"])
+def test_reject_unsafe_siblings(identity, monkeypatch, suffix):
+    server, saved = writer(identity, monkeypatch, TEXT + "\n" + suffix)
+    assert not server.finish_definition(ANSWER)["stored"]
+    assert not saved

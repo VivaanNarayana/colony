@@ -36,25 +36,42 @@ def candidate(workflow, operations, history):
 
 
 def standalone(text, operation):
+    return definition_span(text, operation) is not None
+
+
+def definition_span(text, operation):
     """Narrow by design. Never execute source, include literals or infer behavior."""
     if not operation or len(text) > 16000 or "[REDACTED]" in text:
-        return False
+        return None
     try:
         tree = ast.parse(text)
     except (ValueError, SyntaxError, RecursionError):
-        return False
-    if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
-        return False
-    fn = tree.body[0]
-    if fn.name != operation or fn.decorator_list or fn.lineno != 1:
-        return False
+        return None
+    names = set()
+    allowed = {"min", "max", "len", "divmod", "str", "int"}
+    target = None
+    for fn in tree.body:
+        if (not isinstance(fn, ast.FunctionDef) or fn.name in names | allowed
+                or fn.decorator_list or fn.returns or getattr(fn, "type_params", ())
+                or any(isinstance(n, ast.arg) and n.annotation for n in ast.walk(fn))
+                or any(v is not None and not isinstance(v, ast.Constant)
+                       for v in fn.args.defaults + fn.args.kw_defaults)
+                or not _independent(fn, allowed)):
+            return None
+        names.add(fn.name)
+        if fn.name == operation:
+            target = fn.lineno, fn.end_lineno
+    return target
+
+
+def _independent(fn, allowed):
     local = {n.arg for n in ast.walk(fn) if isinstance(n, ast.arg)}
     local.update(n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
     for node in ast.walk(fn):
         if isinstance(node, (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef,
                              ast.AsyncFunctionDef)) or (isinstance(node, ast.FunctionDef) and node is not fn):
             return False
-        if isinstance(node, ast.Name) and node.id not in local | {"min", "max", "len", "divmod", "str", "int"}:
+        if isinstance(node, ast.Name) and node.id not in local | allowed:
             return False
     return True
 
@@ -73,25 +90,52 @@ def matches_operation(operations, evidence):
             and standalone(evidence[0].get("text", ""), next(iter(operations))))
 
 
-def _full_citation(citation, path, end):
+def _full_citation(citation, path, end, start=1):
     """Parse one exact citation. Never use the optional annotation as evidence."""
     if not isinstance(citation, str) or len(citation) > 1024 or len(citation.splitlines()) != 1:
         return False
     name = re.escape(path)
-    location = rf"(?:{name}|`{name}`)(?:\s*:\s*|,?\s+(?i:lines?)\s+)1\s*[-–:]\s*{end}"
+    location = rf"(?:{name}|`{name}`)(?:\s*:\s*|,?\s+(?i:lines?)\s+){start}\s*[-–:]\s*{end}"
     match = re.fullmatch(
-        rf"(?:{location}|\[{location}\]|`{location}`)(?:\.|:\s+(?P<note>.{{1,384}}))?",
+        rf"(?:{location}|\[{location}\]|`{location}`)(?:\.|:\s+(?P<note>.{{1,384}})|\s+\((?P<annotation>[^()]+)\)\.?)?",
         citation.strip(),
     )
     if not match:
         return False
-    note = match["note"]
+    note = match["note"] or match["annotation"]
+    if note and len(note) > 384:
+        return False
     if not note:
         return True
     # Reject additional source references, ranges and malformed markup.
     return (note.count("`") % 2 == 0 and not re.search(
         r"[\[\]\\]|\w+\.\w+|\b(?:lines?|L)\s*\d|\d\s*[-–:]\s*\d|:\s*\d", note, re.I
     ))
+
+
+def unique_pages(operation, pages):
+    """Ignore unrelated reads, never competing definitions or conflicting versions."""
+    if not operation or len(pages) <= 1:
+        return pages
+    candidates = {}
+    for page in pages:
+        if not page.get("complete_file") or page.get("start_line") != 1:
+            return pages
+        if not page["path"].endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(page["content"])
+        except (SyntaxError, ValueError, RecursionError):
+            return pages
+        if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+               and n.name == operation for n in ast.walk(tree)):
+            candidates[page["path"], page["content"]] = page
+    if len(candidates) != 1:
+        return pages
+    chosen, = candidates.values()
+    if any(p["path"] == chosen["path"] and p["content"] != chosen["content"] for p in pages):
+        return pages
+    return [chosen]
 
 
 def selection_reason(operation, pages, answer):
@@ -109,7 +153,8 @@ def selection_reason(operation, pages, answer):
     if (not re.fullmatch(r"[\w./-]+\.py", page["path"]) or not page.get("complete_file")
             or page["start_line"] != 1 or not standalone(page["content"], operation)):
         return "unsupported_evidence"
-    if not _full_citation(answer["sources"][0], page["path"], page["end_line"]):
+    start, end = definition_span(page["content"], operation)
+    if not _full_citation(answer["sources"][0], page["path"], end, start):
         return "citation_format"
     return None
 
@@ -119,10 +164,11 @@ def select_definition(operation, pages, answer):
     if selection_reason(operation, pages, answer):
         return None
     page = pages[0]
-    path, end = page["path"], page["end_line"]
-    fact = f"{operation} is defined in {path} (lines 1-{end})."
+    path = page["path"]
+    start, end = definition_span(page["content"], operation)
+    fact = f"{operation} is defined in {path} (lines {start}-{end})."
     selection = {"fact_indices": [0], "applicability": f"Definition of {operation}",
-                 "evidence_refs": [page["evidence_ref"]], "cited_ranges": [[path, 1, end]]}
+                 "evidence_refs": [page["evidence_ref"]], "cited_ranges": [[path, start, end]]}
     return [fact], selection
 
 
