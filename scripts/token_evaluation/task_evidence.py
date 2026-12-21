@@ -22,13 +22,22 @@ def verified_page(item, value, root, files, task, *, pages=None, bounded_page=Fa
             return [], None
         try:
             matches = Research(Path(root), files=files).search(name)
-            if len(matches) != 1:
+            blocks = [json.loads(block.text) for block in matches]
+            if sum(len(block['matches']) for block in blocks) >= 120:
                 return [], None
-            match = json.loads(matches[0].text)
-            path = match['path']
-            if (not path.endswith('.py') or len(match['matches']) != 1
-                    or not re.match(r'^\d+: (?:async\s+)?def\s+' + re.escape(name) + r'\s*\(', match['matches'][0])):
+            definitions = []
+            for block in blocks:
+                if not block['path'].endswith('.py'):
+                    continue
+                for line in block['matches']:
+                    text = line.partition(': ')[2]
+                    if re.match(r'(?:async\s+)?def\s+' + re.escape(name) + r'\b', text.lstrip()):
+                        if text != text.lstrip():
+                            return [], None
+                        definitions.append(block['path'])
+            if len(definitions) != 1:
                 return [], None
+            path = definitions[0]
         except (OSError, ValueError, UnicodeError):
             return [], None
     start, end, offset = args.start, args.end, args.offset

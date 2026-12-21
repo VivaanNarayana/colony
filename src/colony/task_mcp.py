@@ -413,11 +413,14 @@ class TaskMCP(FastMCP):
                 or _called_operations(self.question) != {name}):
             raise ToolError("Use a file path")
         matches = self.definition_search(name)
-        if len(matches) == 1:
-            path, lines = matches[0]
-            if (path.endswith(".py") and len(lines) == 1
-                    and re.match(r"^\d+: (?:async\s+)?def\s+" + re.escape(name) + r"\s*\(", lines[0])):
-                return path
+        # A literal search also returns imports and uses. Never infer uniqueness
+        # from a truncated search, nested definitions or competing declarations.
+        if sum(len(lines) for _, lines in matches) < 120:
+            pattern = re.compile(r"^\d+: (\s*)(?:async\s+)?def\s+" + re.escape(name) + r"\b")
+            definitions = [(path, m[1]) for path, lines in matches if path.endswith(".py")
+                           for line in lines if (m := pattern.match(line))]
+            if len(definitions) == 1 and not definitions[0][1]:
+                return definitions[0][0]
         raise ToolError("No unique definition. Search by name and read by path.")
 
     def __init__(self, workflow, question: str, *, direct_path: str | None = None,
