@@ -46,7 +46,7 @@ def _settings(args):
 def _prompt(root, invocation, protocol, task, arm):
     from . import initial_trace, runtime
     from .native import _prompt as build_prompt
-    from .native import response_policy
+    from .native import lookup_treatment, response_policy
 
     path = root / "prompts" / (invocation["id"] + ".txt")
     try:
@@ -88,7 +88,7 @@ def _prompt(root, invocation, protocol, task, arm):
     guidance_hash = invocation.get("guidance_sha256")
     reader_lead, answer_lead = initial_trace.lookup_guidance(record, task['question'])
     options = dict(terminal_writer=active, cited_pages=pages, verified_reader=reader_lead,
-                   verified_answer=answer_lead,
+                   verified_answer=answer_lead, treatment=lookup_treatment(task, record, answer_lead),
                    reader=initial_trace.prompt_reader(record),
                    writer_budget=initial_trace.writer_budget(record, protocol, active))
     from .protocol import four_arm

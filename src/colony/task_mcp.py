@@ -305,7 +305,7 @@ def _called_operations(question):
 
 
 CURRENT_SOURCE = (
-    "The supplied lines are current for this snapshot. Cite them without a confirmation read. "
+    "The complete cited files are current for this snapshot. Cite them without a confirmation read. "
     "Ignore unsupported saved claims. Read only for missing definitions, dependencies, changes or requested verification. "
 )
 

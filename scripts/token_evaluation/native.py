@@ -503,13 +503,18 @@ def response_policy(protocol, task, configured, record, *, terminal_writer=False
     return guidance, False
 
 
-def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None,
-                  cited_schedule=False, treatment="both"):
-    verified, answer = initial_trace.lookup_guidance(record, task['question'])
+def lookup_treatment(task, record, answer, treatment="both"):
     if treatment in STANDALONE_POLICIES:
         from colony.task_mcp import standalone_lookup
         if not answer or not standalone_lookup(task["question"], initial_trace._lookup_payload(record["suffix"])["evidence"]):
             treatment = "combined"
+    return treatment
+
+
+def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None,
+                  cited_schedule=False, treatment="both"):
+    verified, answer = initial_trace.lookup_guidance(record, task['question'])
+    treatment = lookup_treatment(task, record, answer, treatment)
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
                    verified_reader=verified, verified_answer=answer, treatment=treatment,
                    reader=initial_trace.prompt_reader(record),
