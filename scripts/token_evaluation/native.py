@@ -319,6 +319,23 @@ def _lookup_lead(target, question):
     return _lookup_route(target, question)[0]
 
 
+STANDALONE_POLICIES = ("current", "source", "strings", "both")
+
+
+def standalone_lead(treatment):
+    from colony.task_mcp import CURRENT_SOURCE
+    if treatment not in STANDALONE_POLICIES:
+        raise ValueError("Unknown standalone treatment")
+    lead = verified_lead("combined")
+    if treatment in ("source", "both"):
+        lead = (CURRENT_SOURCE + "Derive each result in order. Check arguments, intermediate steps "
+                "and exact strings. Explain each decision. Give one final response. ")
+    if treatment in ("strings", "both"):
+        lead += ("For strings apply operations to the latest value. Check slice indices and length, "
+                 "retained punctuation, separators and empty fallback. Match explanations to final characters. ")
+    return lead
+
+
 def verified_lead(treatment="combined"):
     """Two independent cues. Hold evidence, fallback and citation policy fixed."""
     if treatment not in {"baseline", "derive", "skip", "combined"}:
@@ -375,7 +392,8 @@ def _prompt(protocol, task, guidance, *, terminal_writer=False, cited_pages=None
         if writer_budget is not None:
             lead = 'Cite supplied reads. Do not reread to confirm. '
         elif verified_answer and not _requests_interaction(task['question']) and not _later_change(task['question']):
-            lead = verified_lead(treatment)
+            lead = (standalone_lead(treatment) if treatment in STANDALONE_POLICIES
+                    else verified_lead(treatment))
         elif verified_reader and not verified_answer:
             lead, compact_schedule = _lookup_route(
                 protocol['target'], task['question'],
@@ -486,8 +504,12 @@ def response_policy(protocol, task, configured, record, *, terminal_writer=False
 
 
 def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None,
-                  cited_schedule=False, treatment="combined"):
+                  cited_schedule=False, treatment="both"):
     verified, answer = initial_trace.lookup_guidance(record, task['question'])
+    if treatment in STANDALONE_POLICIES:
+        from colony.task_mcp import standalone_lookup
+        if not answer or not standalone_lookup(task["question"], initial_trace._lookup_payload(record["suffix"])["evidence"]):
+            treatment = "combined"
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
                    verified_reader=verified, verified_answer=answer, treatment=treatment,
                    reader=initial_trace.prompt_reader(record),

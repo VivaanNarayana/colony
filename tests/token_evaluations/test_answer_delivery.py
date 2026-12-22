@@ -148,3 +148,29 @@ def test_verified_cues_and_balanced_order():
         rows = [native.lookup_rotation(r, question) for r in range(4)]
         assert all(set(column) == set(names) for column in zip(*rows))
         assert Counter(pair for row in rows for pair in pairwise(row)) == Counter(permutations(names, 2))
+
+
+@pytest.mark.parametrize("question,expr,eligible", [
+    ("Explain slug('a')", "x.upper()[-3:]", True),
+    ("Explain slug('a')", "x.strip()[1:9] or 'empty'", True),
+    ("Explain slug('a')", "'.'.join(x.split())", True),
+    ("Explain slug('a')", "helper(x)", False),
+    ("Verify slug('a')", "x", False),
+    ("Reread slug('a')", "x", False),
+    ("Explain other('a')", "x", False),
+])
+def test_standalone_source_scope(question, expr, eligible):
+    from colony.task_mcp import standalone_lookup
+    page = {"ref": "a.py", "text": "def slug(x): return " + expr}
+    assert standalone_lookup(question, [page]) is eligible
+    assert not standalone_lookup(question, [page, page])
+
+
+def test_independent_standalone_cues():
+    from colony.task_mcp import CURRENT_SOURCE
+    for name in native.STANDALONE_POLICIES:
+        text = native.standalone_lead(name)
+        assert (CURRENT_SOURCE in text) == (name in ("source", "both"))
+        assert ("slice indices" in text) == (name in ("strings", "both"))
+        assert "Derive each" in text
+    assert native.standalone_lead("current") == native.verified_lead("combined")

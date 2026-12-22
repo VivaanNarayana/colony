@@ -246,6 +246,7 @@ def main():
     parser.add_argument('--compact-initial-lookup', action='store_true')
     parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
     # Controlled host only. Never sourced from a task label or model argument.
+    parser.add_argument('--legacy-lookup-guidance', action='store_true')
     parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
     parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
@@ -265,6 +266,8 @@ def main():
                            initial_inventory_read=args.prepare_inventory_read is not None,
                            initial_source_read=bool(args.prepare_source_read),
                            answer_first=bool(args.definition_mode), prior_definitions=args.prior_definitions)
+
+    server.legacy_lookup_guidance = args.legacy_lookup_guidance
 
     async def serve_inventory():
         from colony.task_inventory import FilePin, RepositorySnapshot
