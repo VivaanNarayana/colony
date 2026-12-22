@@ -186,3 +186,22 @@ def test_reject_unsafe_siblings(identity, monkeypatch, suffix):
     server, saved = writer(identity, monkeypatch, TEXT + "\n" + suffix)
     assert not server.finish_definition(ANSWER)["stored"]
     assert not saved
+
+
+def test_host_history_across_sessions(identity, monkeypatch):
+    from colony.task_definitions import DefinitionHistory
+    client, repo, _ = identity
+    history = DefinitionHistory()
+    (repo / "rate.py").write_text(TEXT)
+    monkeypatch.setattr(client, "push", lambda *a, **kw: {"stored": True, "id": "saved"})
+    server = TaskMCP(Workflow(client, "team", repo), "Explain price(7)", answer_first=True,
+                     prior_definitions=history)
+    asyncio.run(server.call_tool("read", {"path": "rate.py"}))
+    assert not len(history)
+    assert server.finish_definition(ANSWER)["stored"]
+    reader = TaskMCP(Workflow(client, "team", repo, read_only=True), "Explain price(2)",
+                     prior_definitions=history)
+    assert reader._definition == server.published_definition
+    other = TaskMCP(Workflow(client, "team", repo, read_only=True), "Explain price(2)",
+                    prior_definitions=DefinitionHistory())
+    assert other._definition is None

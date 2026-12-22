@@ -20,6 +20,26 @@ class Definition:
     publication: str
 
 
+class DefinitionHistory:
+    """Trusted host state. Allocate one per authorized workspace and comparison arm."""
+
+    def __init__(self):
+        self._entries = ()
+
+    def __iter__(self):
+        return iter(self._entries)
+
+    def __len__(self):
+        return len(self._entries)
+
+    def record(self, hint):
+        if not isinstance(hint, Definition) or not hint.publication:
+            raise ValueError("Expected a stored definition")
+        if len(self._entries) > 256:  # Preserve overflow so matching continues to fail closed.
+            return
+        self._entries = tuple(h for h in self._entries if h != hint) + (hint,)
+
+
 def matching_history(workflow, operations, history):
     if len(operations) != 1 or not history or len(history) > 256 or workflow.repository_id is not None:
         return []

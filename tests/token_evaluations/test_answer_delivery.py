@@ -133,3 +133,18 @@ def test_pinned_delivery_and_whole_read_coverage():
     assert _whole_read(page, files["count.py"])
     assert not _whole_read(dict(page, start=2), files["count.py"])
     assert not _whole_read(page, "0" * 64)
+
+
+def test_verified_cues_and_balanced_order():
+    from itertools import pairwise, permutations
+    from collections import Counter
+    names = ("baseline", "derive", "skip", "combined")
+    for i, name in enumerate(names):
+        text = native.verified_lead(name)
+        assert ("Derive each" in text) == bool(i & 1)
+        assert ("without a confirmation" in text) == bool(i & 2)
+        assert "missing definitions" in text and "answer now" not in text
+    for question in range(12):
+        rows = [native.lookup_rotation(r, question) for r in range(4)]
+        assert all(set(column) == set(names) for column in zip(*rows))
+        assert Counter(pair for row in rows for pair in pairwise(row)) == Counter(permutations(names, 2))

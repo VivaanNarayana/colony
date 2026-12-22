@@ -503,6 +503,7 @@ class TaskMCP(FastMCP):
         eligible = ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
         explicit = eligible and SAME_SETUP.match(prose) is not None
         self._definition_calls = _called_operations(prose) if eligible and context_budget is None else set()
+        self._history = prior_definitions if isinstance(prior_definitions, task_definitions.DefinitionHistory) else None
         self._definition = task_definitions.candidate(workflow, self._definition_calls, prior_definitions)
         self._ambiguous_definition = self._definition is None and bool(
             task_definitions.matching_history(workflow, self._definition_calls, prior_definitions)
@@ -940,6 +941,8 @@ class TaskMCP(FastMCP):
             if receipt.get("stored") is True and isinstance(receipt.get("id"), str) and receipt["id"]:
                 self.published_definition = task_definitions.Definition(
                     self.workflow.namespace, root, self._writer_operation, path, source.content_hash, receipt["id"])
+                if self._history is not None:
+                    self._history.record(self.published_definition)
             return receipt
 
     def finish_answer_publication(self, facts, selection):
