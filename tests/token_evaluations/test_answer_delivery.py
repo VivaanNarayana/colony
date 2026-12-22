@@ -51,6 +51,8 @@ def test_answer_projection_and_replay(tmp_path, newline):
     guidance, schedule = native.response_policy(spec, task, runtime.TASK_GUIDANCE, record)
     assert guidance == native.FINAL_READER and not schedule
     body = native._first_prompt(spec, task, guidance, record)
+    assert b"slice indices" not in body
+    assert body == native._first_prompt(spec, task, guidance, record, treatment="current")
     assert b"without a confirmation read" in body and b"missing definitions" in body
     assert b"max caller submissions" not in body
     path = tmp_path / "prompts/reader.txt"
@@ -174,3 +176,16 @@ def test_independent_standalone_cues():
         assert ("slice indices" in text) == (name in ("strings", "both"))
         assert "Derive each" in text
     assert native.standalone_lead("current") == native.verified_lead("combined")
+
+
+@pytest.mark.parametrize("source,ok", [
+    ("a.py:1-2", True), ("a.py:2-1", False), ("a.py:1-2 (saved)", False),
+    ("a.py:0-2", False), ("folder/a b.py:3-3", True),
+])
+def test_diagnostic_ranges_and_wrong_examples(source, ok):
+    from scripts.token_evaluation import accuracy
+    answer = json.dumps(dict(facts=['RESULTS=["! ","B--A",true]'], sources=[source]))
+    oracle = dict(facts=dict(outputs_in_question_order=["! ", "B---A", 1, "SS"]))
+    output = {"ordered_results": True, "citation_policy": "bare-source-v1"}
+    assert accuracy.bare_ranges(answer) is ok
+    assert accuracy.example_errors(answer, output, oracle) == [2, 3, 4]

@@ -476,7 +476,7 @@ class TaskMCP(FastMCP):
         self._initial_miss_question = None
         self._lookup_files_complete = False
         self._standalone_lookup = False
-        self.legacy_lookup_guidance = False
+        self.legacy_lookup_guidance = True
         self._missing_operation = False
         self._stdio_started = False
         self._availability_enabled = False

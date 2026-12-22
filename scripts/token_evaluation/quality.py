@@ -390,6 +390,8 @@ def assess(answer, output, cases=(), *, oracle=None):
             verdict, reason = "unresolved", "reviewer_uncertainty" if "unresolved" in verdicts else "disagreement"
         obligations[key], agreement[key] = verdict, reason
     obligations["format"] = "passed" if valid else "failed"
+    if output.get("citation_policy") == "bare-source-v1":
+        obligations["bare_citations"] = "passed" if accuracy.bare_ranges(answer) else "failed"
     result = accuracy.ordered_result(answer, output, oracle)
     if result != "not_requested":
         obligations["ordered_result"] = "passed" if result == "matched" else "failed"

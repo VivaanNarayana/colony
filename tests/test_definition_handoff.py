@@ -84,6 +84,9 @@ def test_definition_route(identity, monkeypatch, case):
     if case in {"ok", "explicit"}:
         assert status == "delivered" and len(packets) == len(calls) == 1
         assert "complete cited files" in reader._startup_instructions()
+        assert "Check saved claims" in reader._startup_instructions()
+        reader.legacy_lookup_guidance = False
+        assert "without a confirmation read" in reader._startup_instructions()
     elif case in {"wrong_id", "partial", "stale", "miss"}:
         assert status == "declined" and len(calls) == 1 and not packets
         assert "Read the current definition" in reader._startup_instructions()
