@@ -25,3 +25,14 @@ def telemetry(args, schema, messages):
     return dict(effort=effort, schema_hash=hashlib.sha256(schema.read_bytes()).hexdigest(),
                 reported_cached=cached, reasoning_output=usage.get("reasoning_output_tokens"),
                 input_uncovered=inputs-cached if inputs is not None and cached is not None else None)
+
+def replay_supplement(prompt, digest, question, record, aid, snapshot, source):
+    """Bind diagnostic context to the actual source and captured user prompt."""
+    from .initial_trace import _lookup_payload
+    pages = _lookup_payload(record["suffix"])["evidence"]
+    hint = reader_profile(question, record, aid=aid)[1]
+    if (hashlib.sha256(prompt).hexdigest() != digest or len(pages) != 1
+            or pages[0]["text"].splitlines() != source.splitlines()
+            or not snapshot or (question + "\n" + hint + record["suffix"]).encode() not in prompt):
+        raise ValueError("Reader evidence mismatch")
+    return dict(version=1, snapshot=snapshot, prompt_sha256=digest, supplemental_data=hint)

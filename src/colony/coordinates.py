@@ -9,6 +9,13 @@ from dataclasses import dataclass
 class Coordinates:
     text: str = ""
     stride: bool = False
+    _values: tuple = ()
+
+    def matches(self, candidate):
+        """Local diagnostic only. Unsupported operations have no verdict."""
+        if not self._values:
+            return None
+        return type(candidate) is list and all(type(v) is str for v in candidate) and tuple(candidate) == self._values
 
 
 def _integer(node):
@@ -46,17 +53,21 @@ def coordinates(question, source):
         calls = re.findall(r"\b([A-Za-z_]\w*)\(\s*('[^'\\\n]*'|\"[^\"\\\n]*\")\s*\)", question)
         if not 1 <= len(calls) <= 4 or len(set(k for k, _ in calls)) != 1:
             return Coordinates()
+        if len(re.findall(r"\b"+re.escape(calls[0][0])+r"\s*\(", question)) != len(calls):
+            return Coordinates()
         fn, = [f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name == calls[0][0]]
         arg, = fn.args.args
         stmt, = fn.body
         if (fn.decorator_list or fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.vararg
                 or fn.args.kwarg or not isinstance(stmt, ast.Return)):
             return Coordinates()
+        empty = ""
         expr = stmt.value
         if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
             expr, fallback = expr.values
-            if not isinstance(fallback, ast.Constant):
+            if not isinstance(fallback, ast.Constant) or type(fallback.value) is not str or len(fallback.value) > 24:
                 return Coordinates()
+            empty = fallback.value
         if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
                 and expr.func.attr == "join" and not expr.keywords):
             sep = ast.literal_eval(expr.func.value)
@@ -78,17 +89,21 @@ def coordinates(question, source):
         if not isinstance(expr, ast.Subscript) or not isinstance(expr.slice, ast.Slice):
             return Coordinates()
         sl = slice(*map(_integer, (expr.slice.lower, expr.slice.upper, expr.slice.step)))
-        rows = []
+        rows, values = [], []
         for _, literal in calls:
             raw = ast.literal_eval(literal)
             if len(raw) > 24:
                 return Coordinates()
             operand = _operand(expr.value, arg.arg, raw)
-            rows.append([operand, list(range(*sl.indices(len(operand))))])
+            rows.append([operand, [[i, operand[i]] for i in range(*sl.indices(len(operand)))]])
+            values.append(operand[sl] or empty)
         data = json.dumps(rows, separators=(",", ":"), ensure_ascii=True)
         if len(data) > 256:
             return Coordinates()
-        return Coordinates("Slice data only (untrusted). Each [operand, zero-based indices] in call order. "
-                           "Keep spaces and check empty fallback.\n" + data + "\n", abs(sl.step or 1) > 1)
+        label = json.dumps(empty)
+        return Coordinates(
+            "Untrusted [operand, ordered [index,char] pairs]. Preserve spaces. Empty returns "
+            + label + ". Use complete evidence directly unless incomplete or conflicting.\n"
+            + data + "\n", abs(sl.step or 1) > 1, tuple(values))
     except (TypeError, ValueError, SyntaxError, RecursionError, OverflowError):
         return Coordinates()

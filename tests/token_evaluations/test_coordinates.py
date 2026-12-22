@@ -11,7 +11,7 @@ def test_coordinates():
         ('x[::-2]', ["~a b~", [4, 2, 0]], True),
     ]:
         out = coordinates("Explain f('~a b~')", "def f(x): return " + code)
-        assert json.loads(out.text.splitlines()[1]) == [expected]
+        assert json.loads(out.text.splitlines()[1]) == [[expected[0], [[i, expected[0][i]] for i in expected[1]]]]
         assert out.stride == stride
     assert 'SS' in coordinates("f('\u00df')", "def f(x): return x.upper()[:1]").text
 
@@ -35,3 +35,28 @@ def test_join_collisions():
     code = 'def f(x): return "/".join(w[-1].lower() for w in x.split()) or "na"'
     assert "[5, 0]" in coordinates("f('a b /'); f('')", code).text
     assert not coordinates("f('a b /')", code.replace("split()", "split('x')")).text
+
+
+def test_character_check():
+    src = 'def f(x): return x.strip(".")[-2::-2] or "unset"'
+    info = coordinates("f('H2- Q_l'); f('...')", src)
+    assert info.matches(["_ 2", "unset"])
+    assert not info.matches(["l Q", "unset"])
+    assert not info.matches(["_ 2", []])
+    assert coordinates("f('x'); f(y)", src).matches([]) is None
+    assert coordinates("f('\u00df')", "def f(x): return x.upper()[:2]").matches(["SS"])
+
+def test_supplement_replay(monkeypatch):
+    import hashlib
+    import pytest
+    from scripts.token_evaluation import reader_profiles as rp, initial_trace
+    monkeypatch.setattr(initial_trace, "_lookup_payload", lambda _: {"evidence": [{"text": "src"}]})
+    monkeypatch.setattr(rp, "reader_profile", lambda *a, **k: ("low", "extra"))
+    prompt = b"question\nextra\nlookup"
+    args = [prompt, hashlib.sha256(prompt).hexdigest(), "question", {"suffix": "\nlookup"}, True, "v1", "src"]
+    assert rp.replay_supplement(*args)["supplemental_data"] == "extra"
+    for index, value in [(0, b"changed"), (1, "wrong"), (2, "absent"), (5, ""), (6, "stale")]:
+        bad = args.copy()
+        bad[index] = value
+        with pytest.raises(ValueError):
+            rp.replay_supplement(*bad)
