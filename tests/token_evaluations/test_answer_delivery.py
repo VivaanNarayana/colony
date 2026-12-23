@@ -138,8 +138,8 @@ def test_pinned_delivery_and_whole_read_coverage():
 
 
 def test_verified_cues_and_balanced_order():
-    from itertools import pairwise, permutations
     from collections import Counter
+    from itertools import pairwise, permutations
     names = ("baseline", "derive", "skip", "combined")
     for i, name in enumerate(names):
         text = native.verified_lead(name)
@@ -148,7 +148,7 @@ def test_verified_cues_and_balanced_order():
         assert "missing definitions" in text and "answer now" not in text
     for question in range(12):
         rows = [native.lookup_rotation(r, question) for r in range(4)]
-        assert all(set(column) == set(names) for column in zip(*rows))
+        assert all(set(column) == set(names) for column in zip(*rows, strict=True))
         assert Counter(pair for row in rows for pair in pairwise(row)) == Counter(permutations(names, 2))
 
 
@@ -189,3 +189,33 @@ def test_diagnostic_ranges_and_wrong_examples(source, ok):
     output = {"ordered_results": True, "citation_policy": "bare-source-v1"}
     assert accuracy.bare_ranges(answer) is ok
     assert accuracy.example_errors(answer, output, oracle) == [2, 3, 4]
+
+
+def test_focused_reader_replays_exact_supplement(tmp_path):
+    question = "Explain weave('abcde')."
+    hit, files = saved("def weave(label):\n    return label[::-2]")
+    record = initial_trace.compact_answer(packet(hit, question), files)
+    spec = configuration(tmp_path)
+    spec["target"].update(initial_lookup=True, compact_initial_lookup=True,
+                          prepared_read_guidance=True, runtime_hashes={"colony/coordinates.py": "a" * 64})
+    workload = spec["workloads"][0]
+    snapshot = workload["snapshots"][0]
+    snapshot["files"] = files
+    task = dict(phase="reuse", snapshot=snapshot["id"], question=question)
+    guidance, _ = native.response_policy(spec, task, runtime.TASK_GUIDANCE, record)
+    assert guidance == native.FINAL_READER
+    body = native._first_prompt(spec, task, guidance, record)
+    assert body.count(b'[[4,"e"],[2,"c"],[0,"a"]]') == 1
+    path = tmp_path / "prompts/reader.txt"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(body)
+    inv = dict(id="reader", workload=workload["id"], initial_lookup=record,
+               configuration=dict(guidance=runtime.TASK_GUIDANCE),
+               guidance_sha256=hashlib.sha256(guidance.encode()).hexdigest(),
+               prompt_sha256=hashlib.sha256(body).hexdigest())
+    assert receipt._prompt(tmp_path, inv, spec, task, "colony") == len(body)
+    altered = body.replace(b'[4,"e"]', b'[4,"x"]')
+    path.write_bytes(altered)
+    inv["prompt_sha256"] = hashlib.sha256(altered).hexdigest()
+    with pytest.raises(ValueError, match="delivery changed"):
+        receipt._prompt(tmp_path, inv, spec, task, "colony")
