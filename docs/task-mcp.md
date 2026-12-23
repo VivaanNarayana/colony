@@ -647,3 +647,16 @@ is a list of host events in order. Retain all events and the receipt
 for replay. An unsuccessful batch spends its units but contributes no
 helper evidence. The reader may still need to inspect dependencies
 of the supplied helpers. This option leaves writers unchanged.
+
+### Source ranges and explanations
+
+The definition host formats each verified complete page as JSON with
+a `cite` range and `code` text. The range includes the import bindings,
+the definition and its return. Only the worker sees this compact form.
+The audit event keeps the original path, line bounds and content.
+Withheld batches produce no additional ranges. The worker remains
+responsible for reading missing dependencies and writing the answer.
+
+The prompt asks for the rule once, followed by each example's actual
+intermediate values and result. The host derives no result from the
+reference answers and does not repair citations after generation.

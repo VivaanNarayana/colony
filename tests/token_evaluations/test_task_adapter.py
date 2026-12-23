@@ -4298,6 +4298,10 @@ def test_prepare_imports_read_only_batch(bench_team, tmp_path):
     text, hint, events = replay(record)
     assert len(events) == 2 and "Trace calls" in hint and b"return n // 10" in text
     assert b"evidence_ref" not in text and b"2 research units left" in text
+    assert b"actual intermediate values" in text and b"Copy every supplied cite range" in text
+    frames = [json.loads(line) for line in text.splitlines() if line.startswith(b'{"cite":')]
+    assert frames == [{"cite": f"{path}:1-{len(body.splitlines())}", "code": body.rstrip()}
+                      for path, body in code.items()]
     item = events[1]["item"]
     value = json.loads(item["result"]["content"][0]["text"])
     assert [s["ref"] for _, s, _ in verified_reads(item, value, repo, files, task)] == ["fees.py", "totals.py"]
@@ -4314,6 +4318,7 @@ def test_prepare_imports_read_only_batch(bench_team, tmp_path):
     withheld = prepare("unresolved")
     assert withheld["imports"]["pages"] == [] and withheld["spent"] == 4
     text, hint, events = replay(withheld)
+    assert b'fees.py:1-' not in text and b'totals.py:1-' not in text
     assert b"missing(n)" not in text and "Partial evidence" in hint and events[1]["item"]["status"] == "failed"
 
 
@@ -4355,6 +4360,8 @@ def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
     assert record["spent"] == 4
     text, _, events = replay(record)
     assert b"from other import inc" in text and b"def inc(n)" not in text
+    assert [json.loads(line)["cite"] for line in text.splitlines() if line.startswith(b'{"cite":')] == [
+        "entry.py:1-4", "mid.py:1-4", "leaf.py:1-4"]
     assert len(events) == 3 and events[-1]["item"]["arguments"] == {"batch": [{"path": "leaf.py"}]}
     tampered = deepcopy(record)
     tampered["next_import"]["arguments"]["batch"][0]["path"] = "other.py"

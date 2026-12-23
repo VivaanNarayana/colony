@@ -1450,7 +1450,7 @@ class TaskMCP(FastMCP):
             record.update(remaining=remaining, spent=record["spent"] + count)
             if not pages:
                 return
-            self._source_guidance = "Cite supplied files. Read only unresolved dependencies or changes."
+            self._source_guidance = "Cite imports through returns in each file. Show helper values. Read only gaps or changes."
             if key == "imports":
                 expected = task_definitions.next_import(root, pages, expected, scope)
 
@@ -1513,7 +1513,7 @@ class TaskMCP(FastMCP):
         if page is None or partial:
             self._definition_pages.clear()
         if partial:
-            self._source_guidance = "Read required imports before answering. Cite each supporting file."
+            self._source_guidance = "Read missing helpers. Cite imports through returns and show each helper result."
         elif page:
             self._source_guidance = "Cite supplied lines. Read only gaps or changes."
         else:
