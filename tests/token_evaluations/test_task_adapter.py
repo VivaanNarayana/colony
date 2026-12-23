@@ -4375,3 +4375,70 @@ def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
     (repo / "mid.py").write_bytes(b"from entry import run\n\ndef calc(n):\n    return run(n)\n")
     cycle = prepare("cycle", 6)
     assert cycle["spent"] == 3 and "next_import" not in cycle
+
+
+def test_module_spans_revalidate_location_and_citation(bench_team, tmp_path):
+    from dataclasses import asdict
+    from scripts.token_evaluation.definition_read import prompt_events
+
+    homes, repo = bench_team
+    task = {"question": "Explain list(ribbon(3.2))", "phase": "learn"}
+    path = "labels.py"
+    code = b"from math import floor as down\n" + b"\n" * 150 + b"def ribbon(x):\n    yield down(x)\n"
+    (repo / path).write_bytes(code)
+    files = {path: hashlib.sha256(code).hexdigest()}
+    answer = {"facts": ["user text"], "sources": ["labels.py:152-153", "labels.py:1-1"]}
+
+    def session(i, **options):
+        return create_server(homes["a"], repo, task["question"], list(files), 6,
+                             startup_journal=tmp_path / str(i), **options)
+
+    server = session(0, answer_first=True)
+    try:
+        record = server.prepare_module_spans()
+        assert record["spent"] == 3 and not record["publication"]
+        assert server.prepare_module_spans() is None
+        assert [p["start_line"] for p in record["module_spans"]] == [152, 1]
+        from scripts.token_evaluation import native
+        from unittest.mock import patch
+        protocol = {"research": {"max_calls": 6}, "output": {}}
+        with patch.object(native, "instruction", return_value="JSON"):
+            body, _, events = prompt_events(protocol, task, record, repo, files)
+            assert len(events) == 2 and b"labels.py:152-153" in body and b"labels.py:1-1" in body
+            assert record["module_spans"][0]["evidence_ref"].encode() not in body
+            with pytest.raises(ValueError):
+                prompt_events(protocol, task, dict(record, module_spans=record["module_spans"][:1]), repo, files)
+        assert server.finish_definition(answer)["stored"]
+        hint = asdict(server.published_definition)
+        assert "user text" not in server.workflow.client.memory_inspect(hint["publication"], "bench")["content"]
+    finally:
+        server.evidence.close()
+    for i in (1, 2):
+        reader = session(i, read_only=True, initial_lookup=True, prior_definitions=[hint])
+        try:
+            if i == 2:
+                (repo / path).write_bytes(code.replace(b"down(x)", b"down(x+1)"))
+            result = reader.prepare_module_spans()
+            assert result["publication"] == (hint["publication"] if i == 1 else None)
+            assert result["spent"] == (2 if i == 1 else 4)
+            assert ("x+1" in result["module_spans"][0]["content"]) == (i == 2)
+        finally:
+            reader.evidence.close()
+    server = session(3, answer_first=True)
+    try:
+        forged = server.prepare_module_spans()
+        forged["module_spans"][0]["end_line"] = 152
+        assert not server.finish_definition(dict(answer, sources=["labels.py:152-152"]))["stored"]
+    finally:
+        server.evidence.close()
+
+
+def test_module_spans_decline_ambiguous_targets():
+    from colony.module_spans import discover, operation, plan
+
+    assert operation("sorted(score(x).items())") == "score"
+    assert operation("compare score(x) and rank(x)") is None
+    assert discover(lambda _: [(p, ["1: def f(x):"]) for p in ("a.py", "b.py")], "f") is None
+    assert not plan(b"def f(): pass\ndef f(): pass", "f", 4)
+    assert not plan(b"def f(:", "f", 4)
+    assert plan(b"@overload\ndef f(x: int): ...\ndef f(x): return x", "f", 4) == [(3, 3)]

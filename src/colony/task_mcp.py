@@ -20,7 +20,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic_core import to_json
 
-from colony import task_definitions
+from colony import module_spans, task_definitions
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidenceReference
@@ -522,6 +522,10 @@ class TaskMCP(FastMCP):
         self._definition_pages = []
         self._definition_overflow = False
         self.published_definition = None
+        self._module_anchor = None
+        self._module_hint = (task_definitions.candidate(
+            workflow, {module_spans.operation(question)}, prior_definitions
+        ) if workflow.read_only and prior_definitions else None)
         eligible = ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
         explicit = eligible and SAME_SETUP.match(prose) is not None
         self._definition_calls = _called_operations(prose) if eligible and context_budget is None else set()
@@ -944,7 +948,13 @@ class TaskMCP(FastMCP):
                 return {"stored": False, "reason": "publication_not_eligible"}
             pages = [] if self._definition_overflow else task_definitions.unique_pages(
                 self._writer_operation, self._definition_pages)
-            decision = task_definitions.select_definition(self._writer_operation, pages, answer)
+            if self._module_anchor:
+                pages = [self._module_anchor]
+                decision = module_spans.selection(self._writer_operation, self._module_anchor, answer)
+                if not decision:
+                    return dict(self.finish_answer_publication([], None), detail="missing_definition_citation")
+            else:
+                decision = task_definitions.select_definition(self._writer_operation, pages, answer)
             if not decision:
                 receipt = self.finish_answer_publication([], None)
                 receipt["detail"] = task_definitions.selection_reason(
@@ -1453,6 +1463,69 @@ class TaskMCP(FastMCP):
             self._source_guidance = "Cite imports through returns in each file. Show helper values. Read only gaps or changes."
             if key == "imports":
                 expected = task_definitions.next_import(root, pages, expected, scope)
+
+    def prepare_module_spans(self):
+        """Trusted opt-in before stdio. Charge discovery and each fresh range independently."""
+        reader = self.workflow.read_only
+        prose = _question_prose(self.question)
+        name = module_spans.operation(prose)
+        if (not name or not self._initial_lookup_supported or not self._startup_source_route
+                or not self._startup_files.admit or not self._read_remaining or not self.definition_search
+                or not (reader or self._answer_first) or self._caller_read or self._outer_count
+                or self._scalar_default or self._startup_files.decided or self._definition_pages
+                or _FILE_FIRST.search(prose) or _requests_new_evidence(prose)
+                or re.search(r"\b(?:tools?|invoke)\b", prose, re.I)):
+            return None
+        with self._publication_lock:
+            if (self._initial_source_started or self._stdio_started or self._initial_lookup_started
+                    or self._terminal_finished or self._read_remaining() < 3):
+                return None
+            self.evidence._authorize()
+            self._initial_source_started = self._named_source = True
+            self._initial_lookup_started = reader
+            before = self._read_remaining()
+            pages, publication = [], None
+            try:
+                hint = self._module_hint
+                if (hint and hint.operation == name and module_spans.active(self.workflow.client, hint)):
+                    if self._startup_files.admit() is None:
+                        raise ValueError()
+                    path = hint.path
+                    _, raw = repo_contents(self.workflow.repo, path, path_allowed=self.evidence.path_allowed)
+                    if module_spans.digest(raw) == hint.digest:
+                        publication = hint.publication
+                if not publication:
+                    path = module_spans.discover(self.definition_search, name)
+                    if not path or self._read_remaining() < 2 or self._startup_files.admit() is None:
+                        raise ValueError()
+                    _, raw = repo_contents(self.workflow.repo, path, path_allowed=self.evidence.path_allowed)
+                for start, end in module_spans.plan(raw, name, min(4, self._read_remaining())):
+                    if pages and self._startup_files.admit() is None:
+                        raise ValueError()
+                    page = self.evidence.read(path, start, end)
+                    if ("[REDACTED]" in page["content"] or page.get("next_offset")
+                            or page["content"] != "\n".join(raw.decode().splitlines()[start-1:end])):
+                        raise ValueError()
+                    pages.append(page)
+                if not pages:
+                    raise ValueError()
+
+                def unchanged(handle, observation, current):
+                    if current != raw:
+                        raise ValueError()
+
+                self.evidence.validate_reader_trace([p["evidence_ref"] for p in pages], _check=unchanged)
+                if not reader:
+                    self._writer_operation = name
+                    self._module_anchor = pages[0].copy()
+                    self._publication_ready = True
+            except (ToolError, EvidenceError, OSError, ValueError, RuntimeError):
+                pages, publication = [], None
+            self._source_guidance = ("Cite supplied lines. Read only gaps or changes." if pages else
+                                     "Search or read within the remaining budget.")
+            remaining = self._read_remaining()
+            return {"module_spans": pages, "publication": publication,
+                    "spent": before - remaining, "remaining": remaining}
 
     async def prepare_definition_read(self):
         """Trusted answer-first host only. Use the ordinary charged def: tool once.
