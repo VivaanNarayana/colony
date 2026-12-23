@@ -6,6 +6,7 @@ import json
 def reader_profile(question, record, *, aid=False, selective=False, effort="low"):
     from colony.coordinates import coordinates
     from colony.task_mcp import standalone_lookup
+
     from . import initial_trace
     if not aid or not initial_trace.lookup_guidance(record, question)[1]:
         return effort, ""
@@ -13,7 +14,7 @@ def reader_profile(question, record, *, aid=False, selective=False, effort="low"
     if not standalone_lookup(question, pages):
         return effort, ""
     info = coordinates(question, pages[0]["text"])
-    return ("medium" if selective and info.stride else effort), info.text
+    return ("medium" if selective and info.stride else effort), info.focused_text
 
 
 def telemetry(args, schema, messages):

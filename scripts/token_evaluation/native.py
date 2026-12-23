@@ -469,6 +469,12 @@ FINAL_WRITER = ('Follow task server policy. If sufficient, give final JSON only.
 def effective_guidance(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None):
     """Select the task header after trace verification and any terminal reservation."""
     target = protocol['target']
+    if (guidance == runtime.TASK_GUIDANCE and task['phase'] == 'reuse' and not terminal_writer
+            and "colony/coordinates.py" in target.get("runtime_hashes", {})
+            and initial_trace.lookup_guidance(record, task["question"])[1]
+            and lookup_treatment(task, record, True) == "current"
+            and not _requests_interaction(task["question"]) and not _later_change(task["question"])):
+        return FINAL_READER
     if guidance != runtime.TASK_GUIDANCE or not (
             target.get('single_final_response') or target.get('verified_reader_response')):
         return guidance
@@ -512,8 +518,20 @@ def lookup_treatment(task, record, answer, treatment="current"):
     return treatment
 
 
+def verified_supplement(protocol, task, record, treatment, terminal_writer, enabled=None):
+    """Derive the same bounded supplement on launch and receipt replay."""
+    if enabled is None:
+        enabled = "colony/coordinates.py" in protocol["target"].get("runtime_hashes", {})
+    if (not enabled or terminal_writer or task["phase"] != "reuse"
+            or treatment not in STANDALONE_POLICIES or _requests_interaction(task["question"])
+            or _later_change(task["question"])):
+        return ""
+    from .reader_profiles import reader_profile
+    return reader_profile(task["question"], record, aid=True)[1]
+
+
 def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, cited_pages=None,
-                  cited_schedule=False, treatment="current", lean_reader=False, coordinate_aid=False):
+                  cited_schedule=False, treatment="current", lean_reader=False, coordinate_aid=None):
     verified, answer = initial_trace.lookup_guidance(record, task['question'])
     treatment = lookup_treatment(task, record, answer, treatment)
     body = _prompt(protocol, task, guidance, terminal_writer=terminal_writer, cited_pages=cited_pages,
@@ -522,9 +540,7 @@ def _first_prompt(protocol, task, guidance, record, *, terminal_writer=False, ci
                    writer_budget=initial_trace.writer_budget(record, protocol, terminal_writer))
     suffix = initial_trace.prompt_suffix(record, protocol['target'], task['question'], terminal_writer, cited_pages,
                                         cited_schedule=cited_schedule)
-    if coordinate_aid and treatment in STANDALONE_POLICIES and not terminal_writer:
-        from .reader_profiles import reader_profile
-        body += reader_profile(task["question"], record, aid=True)[1]
+    body += verified_supplement(protocol, task, record, treatment, terminal_writer, coordinate_aid)
     return (body + suffix).encode("utf-8")
 
 

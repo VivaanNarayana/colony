@@ -48,8 +48,11 @@ def test_character_check():
 
 def test_supplement_replay(monkeypatch):
     import hashlib
+
     import pytest
-    from scripts.token_evaluation import reader_profiles as rp, initial_trace
+
+    from scripts.token_evaluation import initial_trace
+    from scripts.token_evaluation import reader_profiles as rp
     monkeypatch.setattr(initial_trace, "_lookup_payload", lambda _: {"evidence": [{"text": "src"}]})
     monkeypatch.setattr(rp, "reader_profile", lambda *a, **k: ("low", "extra"))
     prompt = b"question\nextra\nlookup"
@@ -60,3 +63,27 @@ def test_supplement_replay(monkeypatch):
         bad[index] = value
         with pytest.raises(ValueError):
             rp.replay_supplement(*bad)
+
+def test_focused_coordinates():
+    for expr, eligible in [
+        ('x[::3]', True), ('x[::-2]', True), ('x[-4:]', True), ('x[-2::1]', True),
+        ('x.upper()[1:4]', False), ('x[-3:-1]', False), ('x[::-1]', False),
+        ('"/".join(w[0].upper() for w in x.split())', False), ('g(x)[::2]', False),
+    ]:
+        info = coordinates("f('abc')", "def f(x): return " + expr)
+        assert bool(info.focused_text) is eligible
+    assert coordinates("f('abc')", "def f(x): return x[1:3]").matches(["bc"])
+
+
+def test_supplement_guards(monkeypatch):
+    from scripts.token_evaluation import native, reader_profiles
+    monkeypatch.setattr(reader_profiles, "reader_profile", lambda *a, **kw: ("low", "hint"))
+    protocol = {"target": {"runtime_hashes": {"colony/coordinates.py": "hash"}}}
+    task = {"question": "Explain f('abc')", "phase": "reuse"}
+    supplement = native.verified_supplement
+    assert supplement(protocol, task, {}, "current", False) == "hint"
+    assert not supplement({"target": {}}, task, {}, "current", False)
+    assert not supplement(protocol, task, {}, "combined", False)
+    assert not supplement(protocol, task, {}, "current", True)
+    assert not supplement(protocol, dict(task, phase="learn"), {}, "current", False)
+    assert not supplement(protocol, dict(task, question="Refresh the file"), {}, "current", False)

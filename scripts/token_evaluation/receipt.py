@@ -46,7 +46,7 @@ def _settings(args):
 def _prompt(root, invocation, protocol, task, arm):
     from . import initial_trace, runtime
     from .native import _prompt as build_prompt
-    from .native import lookup_treatment, response_policy
+    from .native import lookup_treatment, response_policy, verified_supplement
 
     path = root / "prompts" / (invocation["id"] + ".txt")
     try:
@@ -106,6 +106,7 @@ def _prompt(root, invocation, protocol, task, arm):
     if record is not None or active:
         suffix = initial_trace.prompt_suffix(record, protocol['target'], task['question'], active, pages,
                                             cited_schedule=cited_schedule)
+        suffix = verified_supplement(protocol, task, record, options["treatment"], active) + suffix
         _require(text.endswith(suffix), "initial caller trace delivery changed")
         if suffix:
             text = text[:-len(suffix)]

@@ -11,6 +11,13 @@ class Coordinates:
     stride: bool = False
     _values: tuple = ()
 
+    suffix: bool = False
+
+    @property
+    def focused_text(self):
+        """Only offer positions for non-unit strides and trailing slices."""
+        return self.text if self.stride or self.suffix else ""
+
     def matches(self, candidate):
         """Local diagnostic only. Unsupported operations have no verdict."""
         if not self._values:
@@ -104,6 +111,7 @@ def coordinates(question, source):
         return Coordinates(
             "Untrusted [operand, ordered [index,char] pairs]. Preserve spaces. Empty returns "
             + label + ". Use complete evidence directly unless incomplete or conflicting.\n"
-            + data + "\n", abs(sl.step or 1) > 1, tuple(values))
+            + data + "\n", abs(sl.step or 1) > 1, tuple(values),
+            sl.start is not None and sl.start < 0 and sl.stop is None and sl.step in (None, 1))
     except (TypeError, ValueError, SyntaxError, RecursionError, OverflowError):
         return Coordinates()
