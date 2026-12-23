@@ -459,7 +459,8 @@ def _bridge(listener, secret, process):
 
 @contextmanager
 def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False, disable_answer_guidance=False,
-            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False, inventory_sizes=None):
+            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False, inventory_sizes=None,
+            definition_reader=None):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -472,6 +473,11 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             args = list(child)
+            if definition_reader is not None:
+                if (not lookup_task_id or writer is not None or reader_files is not None
+                        or source_task is not None or not isinstance(definition_reader, dict) or definition_reader):
+                    raise ValueError("Expected an empty definition reader receipt and a dedicated lookup")
+                args.append('--definition-reader')
             inventory = False
             if inventory_sizes and lookup_task_id and source_task and prepared_read_guidance:
                 from .inventory_read import eligible
@@ -508,6 +514,11 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                     if len(raw) > MAX_RECORD or not raw.endswith(b'\n'):
                         raise ValueError('Incomplete or oversized initial trace record')
                     record = json.loads(raw)
+                    if definition_reader is not None:
+                        page = record["definition_read"]
+                        record = record["lookup"]
+                        if page is not None and record.get("outcome") not in {"ineligible", "declined"}:
+                            raise ValueError("Unexpected read after lookup")
                     if writer is not None:
                         if getattr(writer, 'prepare_definition', False):
                             writer.definition_read = record["definition_read"]
@@ -550,6 +561,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                     else:
                         events(record)  # Validate before including adapter data in the task.
                     _verify_guidance(record, prepared_read_guidance, direct='--direct-path' in child)
+                    if definition_reader is not None:
+                        definition_reader["definition_read"] = page
                     Thread(target=_bridge, args=(listener, secret.encode(), process),
                            daemon=True).start()
                     yield record

@@ -251,8 +251,13 @@ def main():
     guidance.add_argument('--standalone-source-guidance', action='store_true')
     parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
     parser.add_argument('--prepare-definition', action='store_true')
+    parser.add_argument('--definition-reader', action='store_true')
     parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
+    if args.definition_reader and (not args.read_only or not args.prepare_initial_lookup
+                                   or args.initial_reader_trace or args.prepare_source_read
+                                   or args.prepare_inventory_read or args.prepare_initial_trace):
+        parser.error("Definition reader requires a dedicated read-only lookup")
     if args.definition_mode and (args.read_only or args.remember or args.direct_path or not args.prepare_initial_trace):
         parser.error("Definition handoff requires an ordinary prepared writer")
     budget = None
@@ -353,6 +358,11 @@ def main():
                     return deliver(visible)
 
                 options = {'deliver_complete': deliver_complete} if args.compact_initial_lookup else {}
+                if args.definition_reader:
+                    packet['outcome'], page = await server.prepare_definition_lookup(deliver, **options)
+                    print(json.dumps({"lookup": packet, "definition_read": page}), flush=True)
+                    await server.run_stdio_async()
+                    return
                 packet['outcome'] = await server.prepare_initial_lookup(deliver, **options)
                 if args.initial_reader_trace and packet['outcome'] == 'ineligible':
                     trace = await server.prepare_initial_reader_trace()

@@ -1405,22 +1405,42 @@ class TaskMCP(FastMCP):
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
 
+    async def prepare_definition_lookup(self, deliver, *, deliver_complete=None):
+        """Opt-in read-only host. Preserve the lookup and charge any fallback independently."""
+        if not self.workflow.read_only:
+            raise ValueError("Definition lookup requires a read-only workflow")
+        outcome = await self.prepare_initial_lookup(deliver, deliver_complete=deliver_complete)
+        if outcome not in {"ineligible", "declined"} or self._initial_lookup_delivered:
+            return outcome, None
+        return outcome, await self._prepare_definition_page(reader=True)
+
     async def prepare_definition_read(self):
         """Trusted answer-first host only. Use the ordinary charged def: tool once.
 
         Keep the successful reference in this adapter for finish_definition.
         A withheld page must never be eligible for later publication.
         """
-        op = self._writer_operation
+        return await self._prepare_definition_page(reader=False)
+
+    async def _prepare_definition_page(self, *, reader):
+        if reader:
+            if (not self.workflow.read_only or len(self._definition_calls) != 1
+                    or self._ambiguous_definition or self._recall_first):
+                return None
+            op, = self._definition_calls
+        else:
+            if not self._answer_first:
+                return None
+            op = self._writer_operation
         prose = _question_prose(self.question)
-        if (not self._answer_first or not self._initial_lookup_supported or not self._startup_source_route
+        if (not self._initial_lookup_supported or not self._startup_source_route
                 or not op or len(op) > 32 or not self.definition_search or not self._read_remaining
                 or self._caller_read or self._outer_count or self._followup or self._scalar_default
                 or self._startup_files.decided or self._definition_pages or _FILE_FIRST.search(prose)
                 or _requests_new_evidence(prose) or re.search(r"\b(?:tools?|invoke)\b", prose, re.I)):
             return None
         with self._publication_lock:
-            if (self._initial_source_started or self._stdio_started or self._initial_lookup_started
+            if (self._initial_source_started or self._stdio_started or self._initial_lookup_started != reader
                     or self._terminal_finished or self._read_remaining() < 3):
                 return None
             try:
@@ -1437,17 +1457,27 @@ class TaskMCP(FastMCP):
             candidate = json.loads(blocks[0].text)
             if (candidate.get("complete_file") is True and candidate.get("evidence_ref")
                     and len(blocks[0].text.encode()) <= MAX_SOURCE_FRAME
-                    and standalone_lookup(self.question, [{"ref": candidate["path"], "text": candidate["content"]}])
+                    and (standalone_lookup(self.question, [{"ref": candidate["path"], "text": candidate["content"]}])
+                         or (candidate["path"].endswith(".py")
+                             and task_definitions.imported_root(candidate["content"], op)))
                     and not self._stdio_started):
                 self.evidence._authorize()
-                self.evidence.resolve([candidate["evidence_ref"]])
+                if reader:
+                    self.evidence.validate_reader_trace([candidate["evidence_ref"]])
+                else:
+                    self.evidence.resolve([candidate["evidence_ref"]])
                 page = candidate
         except (ToolError, EvidenceError, OSError, ValueError, RuntimeError):
             pass
-        if page is None:
+        partial = page and task_definitions.imported_root(page["content"], op)
+        if page is None or partial:
             self._definition_pages.clear()
-        self._source_guidance = ("Cite supplied lines. Read only gaps or changes." if page else
-                                 "No source supplied. Search or read within the remaining budget.")
+        if partial:
+            self._source_guidance = "Read required imports before answering. Cite each supporting file."
+        elif page:
+            self._source_guidance = "Cite supplied lines. Read only gaps or changes."
+        else:
+            self._source_guidance = "No source supplied. Search or read within the remaining budget."
         remaining = self._read_remaining()
         return {"arguments": arguments, "page": page, "remaining": remaining, "spent": before - remaining}
 

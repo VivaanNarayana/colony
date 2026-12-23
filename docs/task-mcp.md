@@ -600,3 +600,30 @@ worker's native tool calls. The two units cover a search and one file. Keep
 the same adapter open for ordinary fallback reads and call `writer.finish`
 once after the final answer. Only a cited structural definition can be stored.
 This option leaves unprepared writers and reader lookups unchanged.
+
+### Definition readers and imported entry points
+
+A trusted read-only host may opt into a charged fallback with
+`await server.prepare_definition_lookup(deliver, deliver_complete=...)`.
+It returns the ordinary lookup outcome and a separate optional definition
+receipt. An eligible reader can spend two units on a fresh search and read
+after an ineligible or declined lookup. A successful lookup never incurs
+this second read. The fallback uses the current repository scope and
+read-only evidence checks. It grants no publication rights.
+
+For the evaluation host, pass a fresh empty dictionary as
+`definition_reader` to `initial_trace.session` on a read-only lookup.
+Bind the lookup to the task ID, question and snapshot with
+`initial_trace.bound_lookup`. Keep both receipts for replay.
+
+- If the dictionary's `definition_read` value is present, pass it to
+  `definition_read.prompt` with `lookup=bound`. Include the returned host event
+  before the worker's calls, even on a failed attempt.
+- Otherwise try `definition_read.reuse_prompt(protocol, task, bound, files, identity)`.
+  It returns the input and hint for a verified standalone operation, or
+  `None` to use the normal lookup prompt. Keep the verified suffix intact.
+
+Both writers and readers may receive a complete file containing a small
+entry point with explicit imports. That file is partial evidence. Read
+required dependencies against the remaining allowance and cite their
+current lines. This entry point cannot be saved as a standalone definition.

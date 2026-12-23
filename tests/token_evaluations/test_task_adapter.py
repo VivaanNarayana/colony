@@ -4182,3 +4182,55 @@ def test_prepared_definition_stale_and_withheld_pages(bench_team, tmp_path):
             assert not server.finish_definition(answer)["stored"]
         finally:
             server.evidence.close()
+
+
+def test_reader_fallback_definition(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    code = b"def ribbon(xs):\n    return sorted(xs)\n"
+    (repo / "labels.py").write_bytes(code)
+    files = {"labels.py": hashlib.sha256(code).hexdigest()}
+    task = {"question": "Explain ribbon([2,1])", "phase": "reuse"}
+    server = create_server(homes["b"], repo, task["question"], list(files), 6, read_only=True,
+                           initial_lookup=True, startup_journal=tmp_path / "startup")
+    try:
+        outcome, record = asyncio.run(server.prepare_definition_lookup(lambda _: pytest.fail("unexpected lookup")))
+        assert outcome == "ineligible" and record["remaining"] == 4
+        assert record["page"]["content"].strip() == code.decode().strip()
+        assert not server._definition_pages
+        lookup = dict(kind="lookup", task_id="id", outcome=outcome, suffix="",
+                      question_sha256=hashlib.sha256(task["question"].encode()).hexdigest())
+        for status in ("ineligible", "declined"):
+            frame, hint, event = project(record, task, repo, files, 6, lookup=dict(lookup, outcome=status))
+            assert "sorted(xs)" in frame and not hint and event["item"]["status"] == "completed"
+        for invalid in (None, dict(lookup, outcome="timeout"), dict(lookup, question_sha256="wrong")):
+            with pytest.raises(ValueError):
+                project(record, task, repo, files, 6, lookup=invalid)
+        assert asyncio.run(server.prepare_definition_lookup(lambda _: True)) == ("already_started", None)
+        assert server._read_remaining() == 4
+        (repo / "labels.py").write_bytes(code.replace(b"sorted", b"list"))
+        with pytest.raises(ValueError):
+            project(record, task, repo, files, 6, lookup=lookup)
+    finally:
+        server.evidence.close()
+
+
+def test_imported_entry_requires_further_evidence(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    code = b"from fees import tax\n\ndef price(v):\n    return v + tax(v)\n"
+    (repo / "order.py").write_bytes(code)
+    files = {"order.py": hashlib.sha256(code).hexdigest()}
+    task = {"question": "Explain price(4)", "phase": "learn"}
+    server = create_server(homes["a"], repo, task["question"], list(files), 6, answer_first=True,
+                           startup_journal=tmp_path / "startup")
+    try:
+        record = asyncio.run(server.prepare_definition_read())
+        frame, hint, _ = project(record, task, repo, files, 6)
+        assert "Partial evidence" in hint and "from fees import tax" in frame
+        assert record["spent"] == 2 and not server._definition_pages
+        assert not server.finish_definition({"sources": ["order.py:1-4"], "facts": ["unverified"]})["stored"]
+    finally:
+        server.evidence.close()

@@ -68,7 +68,8 @@ def definition_span(text, operation):
     except (ValueError, SyntaxError, RecursionError):
         return None
     names = set()
-    allowed = {"min", "max", "len", "divmod", "str", "int"}
+    allowed = {"min", "max", "len", "divmod", "str", "int", "abs", "sum", "round",
+               "sorted", "dict", "list", "tuple", "set", "zip", "range", "enumerate"}
     target = None
     for fn in tree.body:
         if (not isinstance(fn, ast.FunctionDef) or fn.name in names | allowed
@@ -94,6 +95,20 @@ def _independent(fn, allowed):
         if isinstance(node, ast.Name) and node.id not in local | allowed:
             return False
     return True
+
+
+def imported_root(text, operation):
+    """Recognize a small entry point, never an independently publishable definition."""
+    if not operation or len(text) > 2048 or "[REDACTED]" in text:
+        return False
+    try:
+        *imports, fn = ast.parse(text).body
+    except (ValueError, SyntaxError, RecursionError):
+        return False
+    return (1 <= len(imports) <= 2 and isinstance(fn, ast.FunctionDef) and fn.name == operation
+            and not fn.decorator_list and all(
+                isinstance(node, ast.ImportFrom) and not node.level and node.module.isidentifier()
+                and all(alias.name != "*" for alias in node.names) for node in imports))
 
 
 def locator(result):

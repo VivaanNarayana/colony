@@ -36,7 +36,7 @@ def test_answer_first_one_shot(identity, monkeypatch):
     assert not server.finish_definition(ANSWER)["stored"]
     assert server.published_definition.operation == "price"
     assert len(saved) == 1 and "price is defined in rate.py" in saved[0].model_dump_json()
-    assert "untrusted prose" not in saved[0].model_dump_json() and "999" not in saved[0].model_dump_json()
+    assert "untrusted prose" not in saved[0].model_dump_json() and "999" not in saved[0].model_dump_json(exclude={"id"})
     assert json.dumps(ANSWER) == raw
 
 
@@ -106,7 +106,7 @@ def test_definition_citation_variants_preserve_frozen_answer(identity, monkeypat
     raw = json.dumps(answer)
     assert server.finish_definition(answer)["stored"]
     assert json.dumps(answer) == raw
-    content = saved[0].model_dump_json()
+    content = saved[0].model_dump_json(exclude={"id"})
     assert "price is defined in rate.py" in content
     assert "999" not in content and "cap." not in content and "untrusted prose" not in content
 
