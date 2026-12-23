@@ -4298,6 +4298,8 @@ def test_prepare_imports_read_only_batch(bench_team, tmp_path):
     text, hint, events = replay(record)
     assert len(events) == 2 and "Trace calls" in hint and b"return n // 10" in text
     assert b"evidence_ref" not in text and b"2 research units left" in text
+    assert b"answer now without tools" in text and b"Current complete files" in text
+    assert b"RESULTS" not in text.split(b"Return one JSON object")[0]
     assert b"actual intermediate values" in text and b"Copy every supplied cite range" in text
     frames = [json.loads(line) for line in text.splitlines() if line.startswith(b'{"cite":')]
     assert frames == [{"cite": f"{path}:1-{len(body.splitlines())}", "code": body.rstrip()}
