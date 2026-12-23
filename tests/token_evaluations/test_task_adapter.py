@@ -4234,3 +4234,23 @@ def test_imported_entry_requires_further_evidence(bench_team, tmp_path):
         assert not server.finish_definition({"sources": ["order.py:1-4"], "facts": ["unverified"]})["stored"]
     finally:
         server.evidence.close()
+
+
+def test_reader_definition_preserves_lookup_boundaries(bench_team, tmp_path):
+    homes, repo = bench_team
+    source = repo / "fees.py"
+    source.write_bytes(b"def cost(n):\n    return n + 1\n")
+    for idx, (question, budget) in enumerate([
+        ("Explain cost(4)", 2),
+        ("Refresh cost(4)", 6),
+        ("Explain cost(4) and tax(3)", 6),
+        ("First read fees.py then explain cost(4)", 6),
+    ]):
+        server = create_server(homes["b"], repo, question, [source.name], budget, read_only=True,
+                               initial_lookup=True, startup_journal=tmp_path / f"startup{idx}")
+        try:
+            status, record = asyncio.run(server.prepare_definition_lookup(lambda _: True))
+            assert status == "ineligible" and record is None
+            assert server._read_remaining() == budget
+        finally:
+            server.evidence.close()
