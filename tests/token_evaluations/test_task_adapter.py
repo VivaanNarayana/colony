@@ -4442,3 +4442,38 @@ def test_module_spans_decline_ambiguous_targets():
     assert not plan(b"def f(): pass\ndef f(): pass", "f", 4)
     assert not plan(b"def f(:", "f", 4)
     assert plan(b"@overload\ndef f(x: int): ...\ndef f(x): return x", "f", 4) == [(3, 3)]
+
+
+def test_module_spans_queued_receipt_requires_active_server(bench_team, tmp_path, monkeypatch):
+    from dataclasses import asdict
+
+    homes, repo = bench_team
+    (repo / "labels.py").write_text("def ribbon(x):\n    return x\n")
+
+    def session(i, **opts):
+        return create_server(homes["a"], repo, "Explain ribbon(2)", ["labels.py"], 6,
+                             startup_journal=tmp_path / str(i), **opts)
+
+    for committed in (True, False):
+        writer = session(str(committed) + "-write", answer_first=True)
+        try:
+            push = writer.workflow.client.push
+
+            def delayed(*args, **kwargs):
+                key = push(*args, **kwargs)["id"] if committed else "a" * 32
+                return {"stored": False, "queued": True, "id": key}
+
+            monkeypatch.setattr(writer.workflow.client, "push", delayed)
+            writer.prepare_module_spans()
+            receipt = writer.finish_definition({"facts": ["return argument"], "sources": ["labels.py:1-2"]})
+            assert receipt["queued"] and writer.published_definition is None
+            hint = asdict(writer.pending_definition)
+        finally:
+            writer.evidence.close()
+        reader = session(str(committed) + "-read", read_only=True, initial_lookup=True, prior_definitions=[hint])
+        try:
+            result = reader.prepare_module_spans()
+            assert result["publication"] == (hint["publication"] if committed else None)
+            assert result["spent"] == (1 if committed else 2)
+        finally:
+            reader.evidence.close()

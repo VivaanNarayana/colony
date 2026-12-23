@@ -64,7 +64,10 @@ def _serve(listener, key, adapter, definition_mode=None):
             from dataclasses import asdict
             receipt = adapter.finish_definition(message if definition_mode == "defer" else None)
             hint = adapter.published_definition
-            _send(stream, {"receipt": receipt, "definition": asdict(hint) if hint else None})
+            reply = {"receipt": receipt, "definition": asdict(hint) if hint else None}
+            if getattr(adapter, "pending_definition", None) is not None:
+                reply["pending"] = asdict(adapter.pending_definition)
+            _send(stream, reply)
             return
         if message == "reserve_cited_save":
             reserved = adapter.reserve_terminal_publication()

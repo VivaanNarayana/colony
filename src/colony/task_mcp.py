@@ -522,6 +522,7 @@ class TaskMCP(FastMCP):
         self._definition_pages = []
         self._definition_overflow = False
         self.published_definition = None
+        self.pending_definition = None
         self._module_anchor = None
         self._module_hint = (task_definitions.candidate(
             workflow, {module_spans.operation(question)}, prior_definitions
@@ -975,6 +976,12 @@ class TaskMCP(FastMCP):
                     self.workflow.namespace, root, self._writer_operation, path, source.content_hash, receipt["id"])
                 if self._history is not None:
                     self._history.record(self.published_definition)
+            elif (self._module_anchor and receipt.get("queued") is True
+                  and isinstance(receipt.get("id"), str) and re.fullmatch(r"[a-f0-9]{32}", receipt["id"])):
+                # Timeout can race a successful server commit. Never promote a queue receipt
+                # into published history. Only a subsequent active, hash-bound check can use it.
+                self.pending_definition = task_definitions.Definition(
+                    self.workflow.namespace, root, self._writer_operation, path, source.content_hash, receipt["id"])
             return receipt
 
     def finish_answer_publication(self, facts, selection):
