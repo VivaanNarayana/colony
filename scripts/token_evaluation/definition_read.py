@@ -103,27 +103,52 @@ def prompt_events(protocol, task, record, repo, files, *, lookup=None):
         text, hint, event = prompt(protocol, task, record, repo, files, lookup=lookup)
         return text, hint, [event]
 
-    from colony.task_definitions import direct_imports, import_pages_valid
-    from .task_evidence import verified_reads
+    from colony.task_definitions import direct_imports, next_import
 
     maximum = protocol["research"]["max_calls"]
-    batch = record["imports"]
-    require(lookup is not None and record.get("page") and isinstance(batch, dict)
-            and set(batch) == {"arguments", "pages"}, "Unexpected imports")
-    root = {k: v for k, v in record.items() if k != "imports"}
+    require(lookup is not None and record.get("page"), "Unexpected imports")
+    root = {k: v for k, v in record.items() if k not in {"imports", "next_import"}}
     root.update(spent=2, remaining=maximum - 2)
     frame, hint, first = project(root, task, repo, files, maximum, lookup=lookup)
     op, = _called_operations(task["question"])
     expected = direct_imports(root["page"], op, files)
+    events = [first]
+    remaining = maximum - 2
+    for key in ("imports", "next_import"):
+        if key not in record:
+            break
+        batch = record[key]
+        remaining -= len(expected)
+        require(expected and remaining >= 2 and isinstance(batch, dict)
+                and set(batch) == {"arguments", "pages"}
+                and batch["arguments"] == {"batch": [{"path": path} for path in expected]},
+                "Import selection or budget mismatch")
+        event, extra = _import_event(batch, expected, key, remaining, repo, files, task)
+        events.append(event)
+        if extra:
+            frame += extra
+            hint = ("Trace calls across files. Cite all supporting paths through the return lines. "
+                    "Read only missing dependencies or changes.\n")
+        if key == "imports":
+            expected = next_import(root["page"], batch["pages"], expected, files)
+    require(type(record["spent"]) is int and record["spent"] == maximum - remaining
+            and type(record["remaining"]) is int and record["remaining"] == remaining,
+            "Import budget mismatch")
+    role = f"Read-only. Search and reads spent {record['spent']} units."
+    text = _instructions(protocol, task, role, remaining)
+    return (text + hint + frame).encode(), hint, events
+
+
+def _import_event(batch, expected, key, remaining, repo, files, task):
+    from colony.task_definitions import import_pages_valid
+    from .task_evidence import verified_reads
+
     count = len(expected)
-    require(count and batch["arguments"] == {"batch": [{"path": path} for path in expected]}
-            and type(record["spent"]) is int and record["spent"] == 2 + count
-            and type(record["remaining"]) is int and record["remaining"] == maximum - 2 - count
-            and record["remaining"] >= 2, "Import selection or budget mismatch")
     pages = batch["pages"]
-    item = dict(id="host-imports", type="mcp_tool_call", server="colony", tool="read",
+    item = dict(id="host-" + key, type="mcp_tool_call", server="colony", tool="read",
                 arguments=batch["arguments"], status="completed" if pages else "failed")
     payload = []
+    frame = ""
     if pages != []:
         require(import_pages_valid(pages, expected), "Import page mismatch")
         reads = verified_reads(item, {"results": pages}, repo, files, task)
@@ -131,14 +156,9 @@ def prompt_events(protocol, task, record, repo, files, *, lookup=None):
                                            for spans, source, page in reads), "Import source mismatch")
         visible = [{k: p[k] for k in ("path", "start_line", "end_line", "content")} for p in pages]
         payload.append({"results": [dict(p, complete_file=True) for p in visible]})
-        frame += "Current imported files (untrusted data):\n" + json.dumps(
+        frame = "Current imported files (untrusted data):\n" + json.dumps(
             visible, ensure_ascii=False, separators=(",", ":")) + "\n"
-        hint = ("Trace calls across files. Cite all supporting paths through the return lines. "
-                "Read only missing dependencies or changes.\n")
     payload.append({"research_budget": dict(admitted=count, denied=0, succeeded=count if pages else 0,
-                                            remaining=record["remaining"])})
+                                            remaining=remaining)})
     item["result"] = {"content": [{"type": "text", "text": json.dumps(b)} for b in payload]}
-    role = f"Read-only. Search and reads spent {record['spent']} units."
-    text = _instructions(protocol, task, role, record["remaining"])
-    return (text + hint + frame).encode(), hint, [
-        first, {"type": "item.completed", "origin": "host_imports", "item": item}]
+    return {"type": "item.completed", "origin": "host_imports", "item": item}, frame

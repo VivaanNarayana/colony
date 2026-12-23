@@ -633,15 +633,17 @@ current lines. This entry point cannot be saved as a standalone definition.
 A trusted host can request `prepare_imports=True` on the read-only
 `prepare_definition_lookup` path. After a charged fallback supplies an
 importing entry point, the server can read up to two flat modules in
-one batch. It only selects explicitly imported names called by the
-entry point, using the bounded startup scope and live path permissions.
+one batch. If the first batch reads a single helper that calls another
+imported function, a second read can use the remaining helper slot.
+Only explicitly imported names called by the current function qualify.
+Both reads use the bounded startup scope and live path permissions.
 Each file costs one unit. Two units must remain available for further
-research. No imports are executed. Preparation stops after one hop.
+research. No imports are executed. Preparation stops at two helpers and rejects cycles.
 
 In the evaluation host, opt in on `initial_trace.session` with a
 `definition_reader` receipt, then use `definition_read.prompt_events`
 in place of `definition_read.prompt` for prepared pages. Its third result
-is a list of host events in order. Retain both events and the receipt
+is a list of host events in order. Retain all events and the receipt
 for replay. An unsuccessful batch spends its units but contributes no
 helper evidence. The reader may still need to inspect dependencies
 of the supplied helpers. This option leaves writers unchanged.

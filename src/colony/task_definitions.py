@@ -141,6 +141,19 @@ def direct_imports(page, operation, paths):
     return result
 
 
+def next_import(root, pages, expected, paths):
+    """A one-file first hop can spend the unused slot on one distinct helper."""
+    if not pages or len(expected) != 1 or len(pages) != 1:
+        return {}
+    symbols, = expected.values()
+    if len(symbols) != 1:
+        return {}
+    targets = direct_imports(pages[0], symbols[0], paths)
+    if len(targets) != 1 or root["path"] in targets or targets.keys() & expected.keys():
+        return {}
+    return targets
+
+
 def import_pages_valid(pages, expected):
     """Accept complete, bounded definitions only. A helper may itself need another read."""
     if not isinstance(pages, list) or len(pages) != len(expected):

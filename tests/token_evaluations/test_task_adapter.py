@@ -4315,3 +4315,54 @@ def test_prepare_imports_read_only_batch(bench_team, tmp_path):
     assert withheld["imports"]["pages"] == [] and withheld["spent"] == 4
     text, hint, events = replay(withheld)
     assert b"missing(n)" not in text and "Partial evidence" in hint and events[1]["item"]["status"] == "failed"
+
+
+def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
+    from copy import deepcopy
+    from scripts.token_evaluation.definition_read import prompt_events
+
+    homes, repo = bench_team
+    code = {"entry.py": "from mid import calc\n\ndef run(n):\n    return calc(n) + 1\n",
+            "mid.py": "from leaf import delta as step\n\ndef calc(n):\n    return step(n) * 2\n",
+            "leaf.py": "from other import inc\n\ndef delta(n):\n    return inc(n)\n",
+            "other.py": "def inc(n):\n    return n + 3\n"}
+    for path, content in code.items():
+        (repo / path).write_bytes(content.encode())
+    files = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in code.items()}
+    task = dict(phase="reuse", question="Explain run(7)")
+    lookup = dict(kind="lookup", task_id="case", outcome="ineligible", suffix="",
+                  question_sha256=hashlib.sha256(task["question"].encode()).hexdigest())
+    policy = {"output": {"contract": "colony.token-evaluation-output/2", "answer_policy": "last_agent_message",
+                         "format": "json", "ordered_results": True, "result_position": "last"},
+              "research": {"max_calls": 6}}
+
+    def prepare(name, limit):
+        server = create_server(homes["b"], repo, task["question"], list(files), limit, read_only=True,
+                               initial_lookup=True, startup_journal=tmp_path / name)
+        try:
+            _, record = asyncio.run(server.prepare_definition_lookup(lambda _: True, prepare_imports=True))
+            assert server._read_remaining() == limit - record["spent"]
+            return record
+        finally:
+            server.evidence.close()
+
+    def replay(record):
+        return prompt_events(policy, task, record, repo, files, lookup=lookup)
+
+    short = prepare("short", 5)
+    assert short["spent"] == 3 and "next_import" not in short
+    record = prepare("full", 6)
+    assert record["spent"] == 4
+    text, _, events = replay(record)
+    assert b"from other import inc" in text and b"def inc(n)" not in text
+    assert len(events) == 3 and events[-1]["item"]["arguments"] == {"batch": [{"path": "leaf.py"}]}
+    tampered = deepcopy(record)
+    tampered["next_import"]["arguments"]["batch"][0]["path"] = "other.py"
+    with pytest.raises(ValueError):
+        replay(tampered)
+    (repo / "leaf.py").write_bytes(b"def delta(n):\n    return 0\n")
+    with pytest.raises(ValueError):
+        replay(record)
+    (repo / "mid.py").write_bytes(b"from entry import run\n\ndef calc(n):\n    return run(n)\n")
+    cycle = prepare("cycle", 6)
+    assert cycle["spent"] == 3 and "next_import" not in cycle

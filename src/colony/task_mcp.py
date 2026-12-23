@@ -1418,40 +1418,41 @@ class TaskMCP(FastMCP):
         return outcome, record
 
     async def _prepare_imports(self, record):
-        """One charged, nonrecursive read batch. Leave at least two units for fallback."""
-        page = record["page"]
+        """Charge up to two helper files. Keep at least two units for fallback."""
+        root = record["page"]
         op, = self._definition_calls
-        expected = task_definitions.direct_imports(page, op, self._startup_files.paths)
-        count = len(expected)
-        if (not count or record["remaining"] < count + 2 or self._stdio_started
-                or self.evidence.path_allowed is None):
-            return
-        try:
-            self.evidence.validate_reader_trace([page["evidence_ref"]])
+        scope = self._startup_files.paths
+        expected = task_definitions.direct_imports(root, op, scope)
+        refs = [root["evidence_ref"]]
+        for key in ("imports", "next_import"):
+            count = len(expected)
+            if (not count or record["remaining"] < count + 2 or self._stdio_started
+                    or self.evidence.path_allowed is None):
+                return
+            self.evidence.validate_reader_trace(refs)
             if not all(self.evidence.path_allowed(path) for path in expected):
                 return
-        except (EvidenceError, ValueError, OSError, RuntimeError):
-            record["page"] = None
-            self._source_guidance = "No source supplied. Read current definitions within budget."
-            return
-        arguments = {"batch": [{"path": path} for path in expected]}
-        pages = []
-        try:
-            blocks = await self.call_tool("read", arguments)
-            results = json.loads(blocks[0].text)["results"]
-            if task_definitions.import_pages_valid(results, expected):
-                pages = results
-        except (ToolError, EvidenceError, OSError, ValueError, RuntimeError, KeyError, IndexError):
-            pass
-        remaining = self._read_remaining()
-        if self._stdio_started or record["remaining"] - remaining != count:
-            raise EvidenceError("Import preparation lost its task or budget binding")
-        # Fail closed if the entry point changed while reading its dependencies.
-        self.evidence.validate_reader_trace([page["evidence_ref"]] + [p["evidence_ref"] for p in pages])
-        record.update(imports={"arguments": arguments, "pages": pages},
-                      remaining=remaining, spent=record["spent"] + count)
-        if pages:
+            arguments = {"batch": [{"path": path} for path in expected]}
+            pages = []
+            try:
+                blocks = await self.call_tool("read", arguments)
+                results = json.loads(blocks[0].text)["results"]
+                if task_definitions.import_pages_valid(results, expected):
+                    pages = results
+            except (ToolError, EvidenceError, OSError, ValueError, RuntimeError, KeyError, IndexError):
+                pass
+            remaining = self._read_remaining()
+            if self._stdio_started or record["remaining"] - remaining != count:
+                raise EvidenceError("Import preparation lost its task or budget binding")
+            refs.extend(p["evidence_ref"] for p in pages)
+            self.evidence.validate_reader_trace(refs)
+            record[key] = {"arguments": arguments, "pages": pages}
+            record.update(remaining=remaining, spent=record["spent"] + count)
+            if not pages:
+                return
             self._source_guidance = "Cite supplied files. Read only unresolved dependencies or changes."
+            if key == "imports":
+                expected = task_definitions.next_import(root, pages, expected, scope)
 
     async def prepare_definition_read(self):
         """Trusted answer-first host only. Use the ordinary charged def: tool once.
