@@ -579,3 +579,24 @@ and spend no read units. An explicit read attempt still counts.
 A host that wraps `evidence.read` should supply the same path policy to
 enable automatic expansion. Without it, the adapter follows
 explicit requests and reports inferred imports as unresolved.
+
+### First-input definition reads for answer-first writers
+
+A trusted host can request one bounded search and read before starting a writer.
+Use a fresh task adapter with answer-first publication, a scoped definition
+search, charged reads and a remaining-budget callback. Call
+`await server.prepare_definition_read()` once before stdio. A return value of
+`None` leaves discovery to the worker. A receipt with no page means the attempt
+spent budget but supplied no evidence. Never credit or publish a withheld page.
+
+In the evaluation host, use `terminal.DefinitionWriter(prepare=True)` with
+`--definition-mode defer` and `initial_trace.session`. When
+`writer.definition_read` is present, pass it to
+`definition_read.prompt(protocol, task, record, repo, files)`. This checks
+the operation, complete page, snapshot and balance, then returns the first
+input, optional slice hint and host event. Retain the receipt, replay the
+prompt from frozen files, and account for the host event separately from the
+worker's native tool calls. The two units cover a search and one file. Keep
+the same adapter open for ordinary fallback reads and call `writer.finish`
+once after the final answer. Only a cited structural definition can be stored.
+This option leaves unprepared writers and reader lookups unchanged.

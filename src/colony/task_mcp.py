@@ -314,10 +314,14 @@ def standalone_lookup(question, evidence):
     """Requires prior validation of complete current files."""
     from .task_definitions import matches_operation
     prose = _question_prose(question)
-    if re.search(r"\b(?:re-?(?:read|check|open)|refresh|verify|verification|again|changes?|changed|since|"
-                 r"after capture|progress|updates?|interim|caller|dependencies|repository)\b", prose, re.I):
+    if _requests_new_evidence(prose):
         return False
     return matches_operation(_called_operations(prose), evidence)
+
+
+def _requests_new_evidence(prose):
+    return re.search(r"\b(?:re-?(?:read|check|open)|refresh|verify|verification|again|changes?|changed|since|"
+                 r"after capture|progress|updates?|interim|caller|dependencies|repository)\b", prose, re.I) is not None
 
 
 def _missing_operation(question, evidence):
@@ -1400,6 +1404,52 @@ class TaskMCP(FastMCP):
             return "timeout" if attempted else "probe_timeout"
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
+
+    async def prepare_definition_read(self):
+        """Trusted answer-first host only. Use the ordinary charged def: tool once.
+
+        Keep the successful reference in this adapter for finish_definition.
+        A withheld page must never be eligible for later publication.
+        """
+        op = self._writer_operation
+        prose = _question_prose(self.question)
+        if (not self._answer_first or not self._initial_lookup_supported or not self._startup_source_route
+                or not op or len(op) > 32 or not self.definition_search or not self._read_remaining
+                or self._caller_read or self._outer_count or self._followup or self._scalar_default
+                or self._startup_files.decided or self._definition_pages or _FILE_FIRST.search(prose)
+                or _requests_new_evidence(prose) or re.search(r"\b(?:tools?|invoke)\b", prose, re.I)):
+            return None
+        with self._publication_lock:
+            if (self._initial_source_started or self._stdio_started or self._initial_lookup_started
+                    or self._terminal_finished or self._read_remaining() < 3):
+                return None
+            try:
+                self.evidence._authorize()
+            except (EvidenceError, OSError, ValueError, RuntimeError):
+                return None
+            self._initial_source_started = True
+            self._named_source = True
+        arguments = {"path": "def:" + op}
+        page = None
+        before = self._read_remaining()
+        try:
+            blocks = await self.call_tool("read", arguments)
+            candidate = json.loads(blocks[0].text)
+            if (candidate.get("complete_file") is True and candidate.get("evidence_ref")
+                    and len(blocks[0].text.encode()) <= MAX_SOURCE_FRAME
+                    and standalone_lookup(self.question, [{"ref": candidate["path"], "text": candidate["content"]}])
+                    and not self._stdio_started):
+                self.evidence._authorize()
+                self.evidence.resolve([candidate["evidence_ref"]])
+                page = candidate
+        except (ToolError, EvidenceError, OSError, ValueError, RuntimeError):
+            pass
+        if page is None:
+            self._definition_pages.clear()
+        self._source_guidance = ("Cite supplied lines. Read only gaps or changes." if page else
+                                 "No source supplied. Search or read within the remaining budget.")
+        remaining = self._read_remaining()
+        return {"arguments": arguments, "page": page, "remaining": remaining, "spent": before - remaining}
 
     async def prepare_initial_source_read(self, deliver, *, max_bytes=MAX_SOURCE_FRAME, timeout=5.0):
         """Offer one current page before stdio. Return a receipt only for attempted reads."""

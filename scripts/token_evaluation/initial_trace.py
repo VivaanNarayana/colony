@@ -496,6 +496,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                 args.append('--prepare-initial-trace')
                 if writer:
                     args.extend(['--terminal-writer', writer.mode])
+                    if getattr(writer, 'prepare_definition', False):
+                        args.append('--prepare-definition')
             with (
                 subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
@@ -507,6 +509,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         raise ValueError('Incomplete or oversized initial trace record')
                     record = json.loads(raw)
                     if writer is not None:
+                        if getattr(writer, 'prepare_definition', False):
+                            writer.definition_read = record["definition_read"]
                         if record["channel"] is not None:
                             writer.connect(record["channel"])
                         record = record["trace"]

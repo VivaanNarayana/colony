@@ -250,6 +250,7 @@ def main():
     guidance.add_argument('--legacy-lookup-guidance', action='store_true')
     guidance.add_argument('--standalone-source-guidance', action='store_true')
     parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
+    parser.add_argument('--prepare-definition', action='store_true')
     parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
     if args.definition_mode and (args.read_only or args.remember or args.direct_path or not args.prepare_initial_trace):
@@ -328,7 +329,10 @@ def main():
         if args.definition_mode:
             async def serve_definition():
                 with terminal.adapter_channel(server, definition_mode=args.definition_mode) as endpoint:
-                    print(json.dumps({"trace": None, "channel": endpoint}), flush=True)
+                    packet = {"trace": None, "channel": endpoint}
+                    if args.prepare_definition:
+                        packet["definition_read"] = await server.prepare_definition_read()
+                    print(json.dumps(packet), flush=True)
                     await server.run_stdio_async()
             asyncio.run(serve_definition())
         elif args.prepare_initial_lookup:

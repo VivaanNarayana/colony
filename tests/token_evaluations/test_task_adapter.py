@@ -4095,3 +4095,61 @@ def test_bad_listing_charged_on_both_adapters(bench_team):
             assert receipt["research_budget"] == dict(admitted=1, denied=0, succeeded=0, remaining=1)
     finally:
         task.evidence.close()
+
+
+def test_writer_first_input_definition(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    task = {"question": "Explain ribbon('acorn')", "phase": "learn"}
+    code = b"def ribbon(x):\n    return x[::-2]\n"
+    (repo / "labels.py").write_bytes(code)
+    files = {"labels.py": hashlib.sha256(code).hexdigest()}
+
+    async def exercise():
+        server = create_server(homes["a"], repo, task["question"], list(files), 6,
+                               startup_journal=tmp_path / "startup", answer_first=True)
+        try:
+            record = await server.prepare_definition_read()
+            assert record["remaining"] == 4 and record["spent"] == 2
+            assert await server.prepare_definition_read() is None
+            frame, hint, event = project(record, task, repo, files, 6)
+            assert hint and "ribbon" in frame and record["page"]["evidence_ref"] not in frame
+            assert event["item"]["arguments"] == {"path": "def:ribbon"}
+            assert "Cite supplied" in await server._initialization_instructions("")
+            with pytest.raises(ValueError):
+                project(dict(record, remaining=5), task, repo, files, 6)
+            with pytest.raises(ValueError):
+                project(dict(record, page=dict(record["page"], content="forged")), task, repo, files, 6)
+            answer = {"facts": ["use every second character backwards"], "sources": ["labels.py:1-2"]}
+            assert server.finish_definition(answer)["stored"]
+            assert not server.finish_definition(answer)["stored"]
+        finally:
+            server.evidence.close()
+
+    asyncio.run(exercise())
+
+
+def test_writer_first_input_fallback(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    for name in ("a.py", "b.py"):
+        (repo / name).write_text("def tick(x):\n    return x + 1\n", encoding="utf8")
+    for idx, (question, units, attempt) in enumerate([
+        ("Explain tick(4)", 6, True), ("Explain tick(4)", 2, False),
+        ("Refresh tick(4)", 6, False), ("Explain tick(4) and tock(2)", 6, False),
+    ]):
+        server = create_server(homes["a"], repo, question, ["a.py", "b.py"], units,
+                               startup_journal=tmp_path / f"startup{idx}", answer_first=True)
+        try:
+            record = asyncio.run(server.prepare_definition_read())
+            if not attempt:
+                assert record is None and server._read_remaining() == units
+                continue
+            assert record["page"] is None and record["spent"] == 2
+            frame, hint, event = project(record, {"phase": "learn", "question": question}, repo, {}, units)
+            assert not hint and "No source" in frame and event["item"]["status"] == "failed"
+            assert not server.finish_definition({"sources": ["a.py:1-2"], "facts": ["x"]})["stored"]
+        finally:
+            server.evidence.close()

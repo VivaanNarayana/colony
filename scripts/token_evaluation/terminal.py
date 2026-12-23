@@ -141,8 +141,10 @@ class HostWriter:
 class DefinitionWriter(HostWriter):
     """Diagnostic host. The native answer is never rewritten or reparsed as a save envelope."""
 
-    def __init__(self):
+    def __init__(self, *, prepare=False):
         super().__init__("tool")
+        self.prepare_definition = prepare
+        self.definition_read = None
 
     def finish(self, raw, timeout):
         if self.sent:
