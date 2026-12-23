@@ -627,3 +627,21 @@ Both writers and readers may receive a complete file containing a small
 entry point with explicit imports. That file is partial evidence. Read
 required dependencies against the remaining allowance and cite their
 current lines. This entry point cannot be saved as a standalone definition.
+
+### Preparing direct imports for follow-ups
+
+A trusted host can request `prepare_imports=True` on the read-only
+`prepare_definition_lookup` path. After a charged fallback supplies an
+importing entry point, the server can read up to two flat modules in
+one batch. It only selects explicitly imported names called by the
+entry point, using the bounded startup scope and live path permissions.
+Each file costs one unit. Two units must remain available for further
+research. No imports are executed. Preparation stops after one hop.
+
+In the evaluation host, opt in on `initial_trace.session` with a
+`definition_reader` receipt, then use `definition_read.prompt_events`
+in place of `definition_read.prompt` for prepared pages. Its third result
+is a list of host events in order. Retain both events and the receipt
+for replay. An unsuccessful batch spends its units but contributes no
+helper evidence. The reader may still need to inspect dependencies
+of the supplied helpers. This option leaves writers unchanged.

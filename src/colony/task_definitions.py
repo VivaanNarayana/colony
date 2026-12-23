@@ -111,6 +111,50 @@ def imported_root(text, operation):
                 and all(alias.name != "*" for alias in node.names) for node in imports))
 
 
+def direct_imports(page, operation, paths):
+    """Map unshadowed direct calls to flat modules in the host's bounded scope."""
+    from .task_startup import _disclosable_name
+
+    if (not paths or "/" in page["path"] or not imported_root(page["content"], operation)
+            or len({path.casefold() for path in paths}) != len(paths)):
+        return {}
+    *imports, fn = ast.parse(page["content"]).body
+    if any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                          ast.Global, ast.Nonlocal, ast.Import, ast.ImportFrom)) and n is not fn
+           for n in ast.walk(fn)):
+        return {}
+    calls = {n.func.id for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    bound = {n.arg for n in ast.walk(fn) if isinstance(n, ast.arg)} | {fn.name}
+    bound.update(n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
+    result = {}
+    for node in imports:
+        path = node.module + ".py"
+        if (path == page["path"] or path not in paths or not _disclosable_name(path)
+                or node.module + "/__init__.py" in paths):
+            return {}
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if local in bound or local not in calls:
+                return {}
+            bound.add(local)
+            result.setdefault(path, []).append(alias.name)
+    return result
+
+
+def import_pages_valid(pages, expected):
+    """Accept complete, bounded definitions only. A helper may itself need another read."""
+    if not isinstance(pages, list) or len(pages) != len(expected):
+        return False
+    for page, (path, symbols) in zip(pages, expected.items()):
+        if (not isinstance(page, dict) or page.get("path") != path or not page.get("evidence_ref")
+                or page.get("complete_file") is not True or page.get("start_line") != 1
+                or not isinstance(page.get("content"), str) or len(page["content"].encode()) > 2048
+                or not all(standalone(page["content"], name) or imported_root(page["content"], name)
+                           for name in symbols)):
+            return False
+    return True
+
+
 def locator(result):
     """Recognize the generated structural finding. Its text cannot establish relevance."""
     content = result.get("content")

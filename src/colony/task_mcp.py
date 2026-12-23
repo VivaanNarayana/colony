@@ -1405,14 +1405,53 @@ class TaskMCP(FastMCP):
         except (EvidenceError, KeyError, OSError, TypeError, ValueError, RuntimeError):
             return "unavailable" if attempted else "ineligible"
 
-    async def prepare_definition_lookup(self, deliver, *, deliver_complete=None):
+    async def prepare_definition_lookup(self, deliver, *, deliver_complete=None, prepare_imports=False):
         """Opt-in read-only host. Preserve the lookup and charge any fallback independently."""
         if not self.workflow.read_only:
             raise ValueError("Definition lookup requires a read-only workflow")
         outcome = await self.prepare_initial_lookup(deliver, deliver_complete=deliver_complete)
         if outcome not in {"ineligible", "declined"} or self._initial_lookup_delivered:
             return outcome, None
-        return outcome, await self._prepare_definition_page(reader=True)
+        record = await self._prepare_definition_page(reader=True)
+        if prepare_imports and record and record["page"]:
+            await self._prepare_imports(record)
+        return outcome, record
+
+    async def _prepare_imports(self, record):
+        """One charged, nonrecursive read batch. Leave at least two units for fallback."""
+        page = record["page"]
+        op, = self._definition_calls
+        expected = task_definitions.direct_imports(page, op, self._startup_files.paths)
+        count = len(expected)
+        if (not count or record["remaining"] < count + 2 or self._stdio_started
+                or self.evidence.path_allowed is None):
+            return
+        try:
+            self.evidence.validate_reader_trace([page["evidence_ref"]])
+            if not all(self.evidence.path_allowed(path) for path in expected):
+                return
+        except (EvidenceError, ValueError, OSError, RuntimeError):
+            record["page"] = None
+            self._source_guidance = "No source supplied. Read current definitions within budget."
+            return
+        arguments = {"batch": [{"path": path} for path in expected]}
+        pages = []
+        try:
+            blocks = await self.call_tool("read", arguments)
+            results = json.loads(blocks[0].text)["results"]
+            if task_definitions.import_pages_valid(results, expected):
+                pages = results
+        except (ToolError, EvidenceError, OSError, ValueError, RuntimeError, KeyError, IndexError):
+            pass
+        remaining = self._read_remaining()
+        if self._stdio_started or record["remaining"] - remaining != count:
+            raise EvidenceError("Import preparation lost its task or budget binding")
+        # Fail closed if the entry point changed while reading its dependencies.
+        self.evidence.validate_reader_trace([page["evidence_ref"]] + [p["evidence_ref"] for p in pages])
+        record.update(imports={"arguments": arguments, "pages": pages},
+                      remaining=remaining, spent=record["spent"] + count)
+        if pages:
+            self._source_guidance = "Cite supplied files. Read only unresolved dependencies or changes."
 
     async def prepare_definition_read(self):
         """Trusted answer-first host only. Use the ordinary charged def: tool once.

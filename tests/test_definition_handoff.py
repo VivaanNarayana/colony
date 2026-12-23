@@ -208,3 +208,30 @@ def test_host_history_across_sessions(identity, monkeypatch):
     other = TaskMCP(Workflow(client, "team", repo, read_only=True), "Explain price(2)",
                     prior_definitions=DefinitionHistory())
     assert other._definition is None
+
+
+@pytest.mark.parametrize("statement,body", [
+    ("from helper import cost", "return v"),
+    ("from helper import *", "return cost(v)"),
+    ("from .helper import cost", "return cost(v)"),
+    ("from pkg.helper import cost", "return cost(v)"),
+    ("from helper import cost", "cost = int\n    return cost(v)"),
+    ("from main import cost", "return cost(v)"),
+    ("from helper import cost as v", "return v(1)"),
+])
+def test_definition_import_selection_is_conservative(statement, body):
+    from colony.task_definitions import direct_imports
+
+    page = {"content": f"{statement}\n\ndef total(v):\n    {body}\n", "path": "main.py"}
+    assert direct_imports(page, "total", ["main.py", "helper.py"]) == {}
+
+
+def test_definition_import_selection_requires_unique_scoped_paths():
+    from colony.task_definitions import direct_imports
+
+    page = {"content": "from helper import cost, fee\n\ndef total(v):\n    return cost(v) + fee(v)\n",
+            "path": "main.py"}
+    paths = ["main.py", "helper.py"]
+    assert direct_imports(page, "total", paths) == {"helper.py": ["cost", "fee"]}
+    for scope in [paths[:1], paths + ["Helper.py"], paths + ["helper/__init__.py"]]:
+        assert direct_imports(page, "total", scope) == {}

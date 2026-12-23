@@ -252,8 +252,11 @@ def main():
     parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
     parser.add_argument('--prepare-definition', action='store_true')
     parser.add_argument('--definition-reader', action='store_true')
+    parser.add_argument('--prepare-imports', action='store_true')
     parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
+    if args.prepare_imports and not args.definition_reader:
+        parser.error("Import preparation requires a definition reader")
     if args.definition_reader and (not args.read_only or not args.prepare_initial_lookup
                                    or args.initial_reader_trace or args.prepare_source_read
                                    or args.prepare_inventory_read or args.prepare_initial_trace):
@@ -359,7 +362,8 @@ def main():
 
                 options = {'deliver_complete': deliver_complete} if args.compact_initial_lookup else {}
                 if args.definition_reader:
-                    packet['outcome'], page = await server.prepare_definition_lookup(deliver, **options)
+                    packet['outcome'], page = await server.prepare_definition_lookup(
+                        deliver, prepare_imports=args.prepare_imports, **options)
                     print(json.dumps({"lookup": packet, "definition_read": page}), flush=True)
                     await server.run_stdio_async()
                     return

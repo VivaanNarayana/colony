@@ -4254,3 +4254,64 @@ def test_reader_definition_preserves_lookup_boundaries(bench_team, tmp_path):
             assert server._read_remaining() == budget
         finally:
             server.evidence.close()
+
+
+def test_prepare_imports_read_only_batch(bench_team, tmp_path):
+    from copy import deepcopy
+    from scripts.token_evaluation.definition_read import prompt_events
+    from scripts.token_evaluation.task_evidence import verified_reads
+
+    homes, repo = bench_team
+    code = {"orders.py": "from fees import tax as extra\nfrom totals import base\n\ndef quote(n):\n    return base(n) + extra(n)\n",
+            "fees.py": "def tax(n):\n    return n // 10\n",
+            "totals.py": "def base(n):\n    return n + 3\n"}
+    for path, content in code.items():
+        (repo / path).write_bytes(content.encode())
+    files = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in code.items()}
+    question = "Explain quote(7)"
+    task = dict(phase="reuse", question=question)
+    lookup = dict(kind="lookup", task_id="abc", outcome="ineligible", suffix="",
+                  question_sha256=hashlib.sha256(question.encode()).hexdigest())
+    protocol = {"output": {"contract": "colony.token-evaluation-output/2", "answer_policy": "last_agent_message",
+                           "format": "json", "ordered_results": True, "result_position": "last"},
+                "research": {"max_calls": 6}}
+
+    def prepare(name, budget=6, enabled=True, paths=None):
+        server = create_server(homes["b"], repo, question, paths or list(files), budget, read_only=True,
+                               initial_lookup=True, startup_journal=tmp_path / name)
+        try:
+            result, record = asyncio.run(server.prepare_definition_lookup(lambda _: True, prepare_imports=enabled))
+            assert result == "ineligible" and record["remaining"] == server._read_remaining()
+            assert not server._definition_pages
+            return record
+        finally:
+            server.evidence.close()
+
+    def replay(record):
+        return prompt_events(protocol, task, record, repo, files, lookup=lookup)
+
+    for root in [prepare("disabled", enabled=False), prepare("limited", budget=5),
+                 prepare("unlisted", paths=["orders.py", "fees.py"])]:
+        assert root["spent"] == 2 and "imports" not in root
+    record = prepare("normal")
+    assert record["spent"] == 4 and record["remaining"] == 2
+    text, hint, events = replay(record)
+    assert len(events) == 2 and "Trace calls" in hint and b"return n // 10" in text
+    assert b"evidence_ref" not in text and b"2 research units left" in text
+    item = events[1]["item"]
+    value = json.loads(item["result"]["content"][0]["text"])
+    assert [s["ref"] for _, s, _ in verified_reads(item, value, repo, files, task)] == ["fees.py", "totals.py"]
+    altered = deepcopy(record)
+    altered["imports"]["pages"].reverse()
+    with pytest.raises(ValueError):
+        replay(altered)
+    with pytest.raises(ValueError):
+        replay(dict(record, spent=3))
+    (repo / "fees.py").write_bytes(b"def tax(n):\n    return 0\n")
+    with pytest.raises(ValueError):
+        replay(record)
+    (repo / "fees.py").write_bytes(b"def tax(n):\n    return missing(n)\n")
+    withheld = prepare("unresolved")
+    assert withheld["imports"]["pages"] == [] and withheld["spent"] == 4
+    text, hint, events = replay(withheld)
+    assert b"missing(n)" not in text and "Partial evidence" in hint and events[1]["item"]["status"] == "failed"
