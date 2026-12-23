@@ -660,3 +660,41 @@ responsible for reading missing dependencies and writing the answer.
 The prompt asks for the rule once, followed by each example's actual
 intermediate values and result. The host derives no result from the
 reference answers and does not repair citations after generation.
+
+### Cited functions within Python modules
+
+Use the opt-in synchronous `server.prepare_module_spans()` before stdio for
+ordinary answer-first writers and read-only follow-ups. Use it in place of
+the complete-file preparation methods. Configure a trusted literal
+`definition_search` callback that charges one search, a scoped path policy,
+`startup_file_admission` charging each range, and `read_remaining`.
+A result of `None` leaves discovery to the worker. Empty `module_spans`
+means the attempt consumed the reported units without supplying evidence.
+
+The host looks for one named Python function. It recognizes common iterator
+and mapping wrappers and declines conflicting targets. A bounded AST pass
+selects the implementation and up to three related declarations in the
+same module. The limit is 120 lines per range and 6,400 bytes in total.
+Each range costs a read unit. The host reserves at least one unit for
+further investigation on the normal path. The worker must check for missing
+behavior, including dynamic dispatch and dependencies in other modules.
+
+For a writer, call `finish_definition` once with the frozen structured answer.
+A stored locator requires an exact citation of the function range. Only
+the structural location is published. Keep `published_definition` in the
+authorized history. A timeout may return `pending_definition` separately.
+Keep that hint apart from confirmed history and pass it only to a module
+reader for the same team and workspace via `prior_definitions`. Never mark
+it published on the strength of the queue receipt.
+
+The reader inspects the exact publication through the authorized client.
+The namespace, active state, original revision, path and digest must match.
+The host checks current bytes and obtains new evidence references for every
+excerpt. Reuse saves the discovery search. It never supplies a previous
+answer. A miss triggers discovery within budget, or leaves the worker to
+investigate if preparation fails.
+
+In the evaluation adapter, add `--module-spans` to the prepared definition
+writer or reader and project the receipt with `definition_read.prompt_events`.
+Keep its events and the original receipt for replay. The publication ID on
+the source receipt measures locator reuse separately from direct answer hits.
