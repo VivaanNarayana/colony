@@ -4153,3 +4153,32 @@ def test_writer_first_input_fallback(bench_team, tmp_path):
             assert not server.finish_definition({"sources": ["a.py:1-2"], "facts": ["x"]})["stored"]
         finally:
             server.evidence.close()
+
+
+def test_prepared_definition_stale_and_withheld_pages(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    task = {"phase": "learn", "question": "Explain tick(5)"}
+    source = repo / "ticks.py"
+    code = "def tick(n):\n    return n + 1\n"
+    answer = {"facts": ["add one"], "sources": ["ticks.py:1-2"]}
+    for idx, text in enumerate((code, code + "#" * 2200, "def tick(n):\n    return helper(n)\n")):
+        source.write_bytes(text.encode())
+        files = {source.name: hashlib.sha256(source.read_bytes()).hexdigest()}
+        server = create_server(homes["a"], repo, task["question"], list(files), 6,
+                               startup_journal=tmp_path / f"journal{idx}", answer_first=True)
+        try:
+            record = asyncio.run(server.prepare_definition_read())
+            assert record["spent"] == 2
+            if idx == 0:
+                assert record["page"] and "evidence_ref" in record["page"]
+                source.write_bytes(code.replace("+ 1", "+ 2").encode())
+                with pytest.raises(ValueError, match="source mismatch"):
+                    project(record, task, repo, files, 6)
+            else:
+                assert record["page"] is None and not server._definition_pages
+                assert "No source supplied" in asyncio.run(server._initialization_instructions(""))
+            assert not server.finish_definition(answer)["stored"]
+        finally:
+            server.evidence.close()
