@@ -4379,6 +4379,52 @@ def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
     assert cycle["spent"] == 3 and "next_import" not in cycle
 
 
+def test_module_learning_explains_calls_within_existing_prompt_budget(tmp_path, monkeypatch):
+    from scripts.token_evaluation import definition_read
+    from scripts.token_evaluation.output import OUTPUT_CONTRACT, instruction
+
+    path = "scores.py"
+    code = b"def pick(x, fallback=7):\n    return x if x is not None else fallback\n"
+    (tmp_path / path).write_bytes(code)
+    files = {path: hashlib.sha256(code).hexdigest()}
+    page = dict(path=path, start_line=1, end_line=2, content=code.decode().rstrip(),
+                complete_file=True, evidence_ref="hidden-ref")
+    record = dict(module_spans=[page], publication=None, spent=2, remaining=4)
+    output = dict(contract=OUTPUT_CONTRACT, format="json", answer_policy="last_agent_message")
+    ordered = dict(output, ordered_results=True, result_position="last")
+    question = "Explain pick(0) and pick(None), including the fallback."
+
+    def render(spec, receipt=record, lookup=None):
+        task = dict(question=question, phase="reuse" if lookup else "learn")
+        protocol = {"research": {"max_calls": 6}, "output": spec}
+        body, hint, events = definition_read.prompt_events(
+            protocol, task, receipt, tmp_path, files, lookup=lookup
+        )
+        assert not hint
+        return body.decode(), events
+
+    body, events = render(ordered)
+    assert "Explain each call through the inputs" in body and "double-quoted strings" in body
+    assert "show actual intermediate values" not in body
+    assert instruction(ordered) in body and question in body
+    assert "4 research units left" in body and "scores.py:1-2" in body and "hidden-ref" not in body
+    assert render(ordered) == (body, events)
+
+    original, original_events = render(output)
+    assert original_events == events
+    assert "show actual intermediate values" in original
+    previous = original.replace(instruction(output), instruction(ordered))
+    assert_prompt_budget(monkeypatch, body, previous)
+    assert len(body.encode()) <= len(previous.encode())
+
+    missing, _ = render(ordered, dict(record, module_spans=[], spent=1, remaining=5))
+    assert "show actual intermediate values" in missing and "5 research units left" in missing
+    lookup = dict(kind="lookup", outcome="ineligible", task_id="reader", suffix="",
+                  question_sha256=hashlib.sha256(question.encode()).hexdigest())
+    reader, _ = render(ordered, lookup=lookup)
+    assert reader == previous.replace("The host handles saving.", "Read-only.")
+
+
 def test_module_spans_revalidate_location_and_citation(bench_team, tmp_path):
     from dataclasses import asdict
 
