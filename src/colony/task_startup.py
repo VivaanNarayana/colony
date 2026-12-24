@@ -104,6 +104,8 @@ class StartupFiles:
         self.unit_limit = unit_limit
         self.admit = admit
         self.observe = observe
+        self.preview_decline = ("path_limit" if type(files) in (tuple, list) and len(files) > STARTUP_MAX_PATHS
+                                else None)
         self.decided = False
         self.receipt = None
 
@@ -241,7 +243,7 @@ class StartupFiles:
         return "Find the default definition. Read its matching path if needed."
 
     def instructions(self, evidence, *, eligible, may_publish, populated=False, outer_count=False,
-                     caller_question=None, scalar_default=False):
+                     caller_question=None, scalar_default=False, miss_balance=None, can_search=False, named=False, symbol=None):
         with evidence._lock:
             # An additional initialize in this task gets ordinary routing. A previous
             # remaining-budget snapshot may already be stale, even on reconnect.
@@ -254,7 +256,15 @@ class StartupFiles:
                     or len({path.lower() for path in self.paths}) != len(self.paths)):
                 return None
             paths_json = self._scope()
-            if caller_question is not None:
+            if miss_balance is not None:
+                guidance = ("Lookup missed. Known path? Read it. Unsure? Use fixture_search for the "
+                            "operation name, then read its definition. Cite lines." if can_search else
+                            "Lookup missed. Read likely definitions. If missing, try another path. Cite lines.")
+            elif symbol:
+                guidance = f'Unknown file? read(path="def:{symbol}") costs 2. Skip relisting.'
+            elif named and can_search:
+                guidance = "Path unclear? fixture_search the name. Read its definition."
+            elif caller_question is not None:
                 guidance = self._caller_guidance(caller_question, outer_count)
                 if may_publish:
                     guidance += " Publish from those lines before final."
@@ -264,7 +274,7 @@ class StartupFiles:
             elif outer_count:
                 guidance = ("One batch: read only config, caller and outer loop. "
                             "Stop at the requested interface. Skip adapter internals.")
-            elif populated:
+            elif populated and not may_publish:
                 guidance = ("Read defaults at their definition. For changed behavior batch config, "
                             "caller and loop. Cite reads.")
             else:
@@ -279,16 +289,32 @@ class StartupFiles:
                     if len(prefix + hint) > STARTUP_PREVIEW_CHARS:
                         hint = "Read the default at its definition."
                     return prefix + hint
+                if symbol and remaining < 2:
+                    return prefix + "Read a known path." if remaining else prefix
                 return prefix + guidance
 
             try:
                 if len(preview(self.unit_limit - 1)) > STARTUP_PREVIEW_CHARS:
+                    self.preview_decline = "character_limit"
                     return None
                 targets = self._targets(evidence)
             except (EvidenceError, OSError, ValueError):
                 return None
+            if miss_balance is not None:
+                # Do not spend the last source read on a list. A failed probe
+                # leaves the normal discovery tools and their budget intact.
+                try:
+                    left = miss_balance()
+                except Exception:
+                    return None
+                if type(left) is not int or not 2 <= left <= self.unit_limit:
+                    return None
+                if left == 2:
+                    guidance = "Lookup missed. One read left. Read the most likely definition. Cite lines."
             remaining = self._charge(paths_json)
             if remaining is None:
+                return None
+            if miss_balance is not None and remaining != left - 1:
                 return None
             try:
                 if targets != self._targets(evidence):

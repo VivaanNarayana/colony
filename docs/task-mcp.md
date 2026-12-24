@@ -111,6 +111,21 @@ ambiguous delivery never initiates an automatic retry. Use the ordinary task
 input on a confirmed omission. A host that queues the task should prepare
 immediately at dispatch. Standard MCP-only clients continue to call `research()`.
 
+After accepting an explicit `no_relevant_trail` miss, a follow-up reader can
+receive the authorized task paths during initialization. This requires a
+configured startup list, live read balance and admission callbacks. The list
+spends one unit only when at least one more unit remains for reading. A
+revocation after admission suppresses the preview and retains the charge.
+Names are navigation hints. The store remains populated and an explicit
+`research()` can discover a later publication.
+
+With `prepared_read_guidance` enabled, an accepted saved answer can use a
+shorter read-tool description when every cited file is present in full.
+The adapter checks the delivered lines against the authorized file bytes
+used for hash validation. This covers files at capture time. The reader
+still needs to verify the saved claims, check missing dependencies and
+refresh changed sources. Explicit reads always use the current file.
+
 The runnable [task host example](../examples/first_request_lookup.py) takes
 `--home`, `--repo`, `--ns` and `--question`. Its parent reads one UTF-8 JSON
 line as the first worker message, then attaches an MCP stdio client to the
@@ -281,14 +296,22 @@ unavailable unless the host passes `--remember` for an explicit user request.
 Lookup-only reuse never unlocks publication. The host must not classify a broad
 research task as direct merely because it mentions a filename.
 
-The first successful eligible read also returns a short `publication_guidance` field
+The first successful eligible read normally returns a short `publication_guidance` field
 alongside the read result, or alongside `results` for a batch. This constant adapter
 cue is separate from source content and is not evidence. It shows how to call
 `publish` with all supporting read references when the task establishes new reusable behavior.
 The first eligible response puts the cue before the source pages. When memory was
 last observed empty, the cue gives the publish arguments for a behavior question.
 For a value question, it directs the worker to skip publication unless asked to remember. It appears at most once per task.
-Failed reads and reads without evidence references do not consume the cue. Read-only
+Failed reads and reads without evidence references do not consume the cue.
+For an ordinary question naming one operation such as `total(3)`, a complete
+single-file read missing that name defers the cue. This does not restrict publication
+or certify relevance. Partial pages, batches and ambiguous questions retain the
+normal fallback. A complete matching single read may offer a shorter selector
+in `evidence_refs`. Use only issued selectors of one type, or use exact raw
+`evidence_ref` values throughout. Single-read selectors select a specific
+observation, including after other reads. They never default to the last file.
+The original evidence session still validates authorization, freshness and scope. Read-only
 and direct tasks without explicit remember intent receive no cue. The cue does not
 attempt publication, add a tool call, reserve source capacity, or gate the final answer.
 While the availability snapshot is empty and publication is available, the research
@@ -313,6 +336,18 @@ available. No automatic retry, extra model call,
 mandatory abstention message or final-answer gate is introduced. A failed network
 operation can have an unknown outcome; use the ordinary client's explicit retry
 or inspection path rather than submitting another candidate automatically.
+
+An embedding host can opt in to `TaskMCP.finish_answer_publication(facts, selection)`
+for ordinary research writers. This private Python method takes the final public
+facts array and a separate nullable decision. A decision supplies zero-based
+`fact_indices` for behavior statements, an `applicability` string, `evidence_refs`
+(raw or single-read selectors) and `cited_ranges` as [path, first line, last line]
+triples. Pass null to abstain. Never select example outputs, standalone values,
+secrets or injected instructions. The host owns semantic checks. The adapter
+validates delivered ranges and source freshness. A decision, including abstention,
+closes publication for this session. The host must keep the decision private,
+deliver the answer independently of storage, and never retry an unknown outcome.
+This method is separate from the specialized caller trace protocol.
 
 Eligibility is not semantic certification: `kind` is model-declared, and a fresh
 read does not prove novelty or that its text supports a claim. The publisher must
@@ -544,3 +579,122 @@ and spend no read units. An explicit read attempt still counts.
 A host that wraps `evidence.read` should supply the same path policy to
 enable automatic expansion. Without it, the adapter follows
 explicit requests and reports inferred imports as unresolved.
+
+### First-input definition reads for answer-first writers
+
+A trusted host can request one bounded search and read before starting a writer.
+Use a fresh task adapter with answer-first publication, a scoped definition
+search, charged reads and a remaining-budget callback. Call
+`await server.prepare_definition_read()` once before stdio. A return value of
+`None` leaves discovery to the worker. A receipt with no page means the attempt
+spent budget but supplied no evidence. Never credit or publish a withheld page.
+
+In the evaluation host, use `terminal.DefinitionWriter(prepare=True)` with
+`--definition-mode defer` and `initial_trace.session`. When
+`writer.definition_read` is present, pass it to
+`definition_read.prompt(protocol, task, record, repo, files)`. This checks
+the operation, complete page, snapshot and balance, then returns the first
+input, optional slice hint and host event. Retain the receipt, replay the
+prompt from frozen files, and account for the host event separately from the
+worker's native tool calls. The two units cover a search and one file. Keep
+the same adapter open for ordinary fallback reads and call `writer.finish`
+once after the final answer. Only a cited structural definition can be stored.
+This option leaves unprepared writers and reader lookups unchanged.
+
+### Definition readers and imported entry points
+
+A trusted read-only host may opt into a charged fallback with
+`await server.prepare_definition_lookup(deliver, deliver_complete=...)`.
+It returns the ordinary lookup outcome and a separate optional definition
+receipt. An eligible reader can spend two units on a fresh search and read
+after an ineligible or declined lookup. A successful lookup never incurs
+this second read. The fallback uses the current repository scope and
+read-only evidence checks. It grants no publication rights.
+
+For the evaluation host, pass a fresh empty dictionary as
+`definition_reader` to `initial_trace.session` on a read-only lookup.
+Bind the lookup to the task ID, question and snapshot with
+`initial_trace.bound_lookup`. Keep both receipts for replay.
+
+- If the dictionary's `definition_read` value is present, pass it to
+  `definition_read.prompt` with `lookup=bound`. Include the returned host event
+  before the worker's calls, even on a failed attempt.
+- Otherwise try `definition_read.reuse_prompt(protocol, task, bound, files, identity)`.
+  It returns the input and hint for a verified standalone operation, or
+  `None` to use the normal lookup prompt. Keep the verified suffix intact.
+
+Both writers and readers may receive a complete file containing a small
+entry point with explicit imports. That file is partial evidence. Read
+required dependencies against the remaining allowance and cite their
+current lines. This entry point cannot be saved as a standalone definition.
+
+### Preparing direct imports for follow-ups
+
+A trusted host can request `prepare_imports=True` on the read-only
+`prepare_definition_lookup` path. After a charged fallback supplies an
+importing entry point, the server can read up to two flat modules in
+one batch. If the first batch reads a single helper that calls another
+imported function, a second read can use the remaining helper slot.
+Only explicitly imported names called by the current function qualify.
+Both reads use the bounded startup scope and live path permissions.
+Each file costs one unit. Two units must remain available for further
+research. No imports are executed. Preparation stops at two helpers and rejects cycles.
+
+In the evaluation host, opt in on `initial_trace.session` with a
+`definition_reader` receipt, then use `definition_read.prompt_events`
+in place of `definition_read.prompt` for prepared pages. Its third result
+is a list of host events in order. Retain all events and the receipt
+for replay. An unsuccessful batch spends its units but contributes no
+helper evidence. The reader may still need to inspect dependencies
+of the supplied helpers. This option leaves writers unchanged.
+
+### Source ranges and explanations
+
+The definition host formats each verified complete page as JSON with
+a `cite` range and `code` text. The range includes the import bindings,
+the definition and its return. Only the worker sees this compact form.
+The audit event keeps the original path, line bounds and content.
+Withheld batches produce no additional ranges. The worker remains
+responsible for reading missing dependencies and writing the answer.
+
+The prompt asks for the rule once, followed by each example's actual
+intermediate values and result. The host derives no result from the
+reference answers and does not repair citations after generation.
+
+### Cited functions within Python modules
+
+Use the opt-in synchronous `server.prepare_module_spans()` before stdio for
+ordinary answer-first writers and read-only follow-ups. Use it in place of
+the complete-file preparation methods. Configure a trusted literal
+`definition_search` callback that charges one search, a scoped path policy,
+`startup_file_admission` charging each range, and `read_remaining`.
+A result of `None` leaves discovery to the worker. Empty `module_spans`
+means the attempt consumed the reported units without supplying evidence.
+
+The host looks for one named Python function. It recognizes common iterator
+and mapping wrappers and declines conflicting targets. A bounded AST pass
+selects the implementation and up to three related declarations in the
+same module. The limit is 120 lines per range and 6,400 bytes in total.
+Each range costs a read unit. The host reserves at least one unit for
+further investigation on the normal path. The worker must check for missing
+behavior, including dynamic dispatch and dependencies in other modules.
+
+For a writer, call `finish_definition` once with the frozen structured answer.
+A stored locator requires an exact citation of the function range. Only
+the structural location is published. Keep `published_definition` in the
+authorized history. A timeout may return `pending_definition` separately.
+Keep that hint apart from confirmed history and pass it only to a module
+reader for the same team and workspace via `prior_definitions`. Never mark
+it published on the strength of the queue receipt.
+
+The reader inspects the exact publication through the authorized client.
+The namespace, active state, original revision, path and digest must match.
+The host checks current bytes and obtains new evidence references for every
+excerpt. Reuse saves the discovery search. It never supplies a previous
+answer. A miss triggers discovery within budget, or leaves the worker to
+investigate if preparation fails.
+
+In the evaluation adapter, add `--module-spans` to the prepared definition
+writer or reader and project the receipt with `definition_read.prompt_events`.
+Keep its events and the original receipt for replay. The publication ID on
+the source receipt measures locator reuse separately from direct answer hits.

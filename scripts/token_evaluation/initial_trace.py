@@ -271,6 +271,23 @@ def verified_answer(record):
     return verified_reader(record) and _lookup_payload(record['suffix']).get('match_kind') == 'answer'
 
 
+def lookup_guidance(record, question):
+    """Separate source integrity from eligibility for direct-answer instructions."""
+    if not verified_answer(record):
+        return verified_reader(record), False
+    from colony.task_definitions import locator, matches_operation
+    from colony.task_mcp import _called_operations, _question_prose
+
+    payload = _lookup_payload(record['suffix'])
+    calls = _called_operations(_question_prose(question))
+    pages = payload['evidence']
+    if (calls and (locator(payload) or any(p['ref'].endswith('.py') for p in pages))
+            and not matches_operation(calls, pages)):
+        # Neither the generic complete-reader lead nor the answer lead is safe.
+        return False, False
+    return True, True
+
+
 def _answer_view(full, files):
     """Only promote exact, complete UTF-8 files. Never treat saved prose as source."""
     sources, checks, evidence = (full.get(k) for k in ('sources', 'checks', 'evidence'))
@@ -314,6 +331,16 @@ def compact_answer(record, files):
     if len(visible.encode()) >= len(record['suffix'].encode()):
         return record
     return {**record, 'suffix': visible, 'verified_suffix': record['suffix']}
+
+
+def bound_lookup(record, identity, question, files):
+    """Use this same verified record for the lead, visible suffix and receipt replay."""
+    verify_lookup(record, identity, question)
+    bound = compact_answer(record, files)
+    verify_lookup(bound, identity, question)
+    if verified_answer(bound) and _answer_view(_lookup_payload(bound["verified_suffix"]), files) != _lookup_payload(bound["suffix"]):
+        raise ValueError("Answer does not match pinned source")
+    return bound
 
 
 def events(record, *, attest_sources=False):
@@ -432,7 +459,8 @@ def _bridge(listener, secret, process):
 
 @contextmanager
 def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, compact_lookup=False, disable_answer_guidance=False,
-            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False, inventory_sizes=None):
+            reader_files=None, source_task=None, prepare_trace=True, prepared_read_guidance=False, inventory_sizes=None,
+            definition_reader=None, prepare_imports=False):
     """Retain the adapter holding the evidence until the native task exits."""
     if child is None:
         yield None
@@ -445,6 +473,15 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
             json.dump([listener.getsockname()[1], secret], stream)
         try:
             args = list(child)
+            if definition_reader is not None:
+                if (not lookup_task_id or writer is not None or reader_files is not None
+                        or source_task is not None or not isinstance(definition_reader, dict) or definition_reader):
+                    raise ValueError("Expected an empty definition reader receipt and a dedicated lookup")
+                args.append('--definition-reader')
+            if prepare_imports:
+                if definition_reader is None:
+                    raise ValueError("Import preparation requires a definition reader")
+                args.append('--prepare-imports')
             inventory = False
             if inventory_sizes and lookup_task_id and source_task and prepared_read_guidance:
                 from .inventory_read import eligible
@@ -469,6 +506,8 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                 args.append('--prepare-initial-trace')
                 if writer:
                     args.extend(['--terminal-writer', writer.mode])
+                    if getattr(writer, 'prepare_definition', False):
+                        args.append('--prepare-definition')
             with (
                 subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process,
@@ -479,7 +518,16 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                     if len(raw) > MAX_RECORD or not raw.endswith(b'\n'):
                         raise ValueError('Incomplete or oversized initial trace record')
                     record = json.loads(raw)
+                    if definition_reader is not None:
+                        page = record["definition_read"]
+                        if page and "imports" in page and not prepare_imports:
+                            raise ValueError("Unexpected import batch")
+                        record = record["lookup"]
+                        if page is not None and record.get("outcome") not in {"ineligible", "declined"}:
+                            raise ValueError("Unexpected read after lookup")
                     if writer is not None:
+                        if getattr(writer, 'prepare_definition', False):
+                            writer.definition_read = record["definition_read"]
                         if record["channel"] is not None:
                             writer.connect(record["channel"])
                         record = record["trace"]
@@ -515,10 +563,12 @@ def session(child, env, path, timeout=30, *, lookup_task_id=None, writer=None, c
                         verify_lookup(record, lookup_task_id, child[child.index('--question') + 1])
                         if compact_lookup and prepared_read_guidance and not disable_answer_guidance and not verified_reader(record):
                             pins = source_task[2] if source_task else reader_files
-                            record = compact_answer(record, pins)
+                            record = bound_lookup(record, lookup_task_id, child[child.index("--question") + 1], pins)
                     else:
                         events(record)  # Validate before including adapter data in the task.
                     _verify_guidance(record, prepared_read_guidance, direct='--direct-path' in child)
+                    if definition_reader is not None:
+                        definition_reader["definition_read"] = page
                     Thread(target=_bridge, args=(listener, secret.encode(), process),
                            daemon=True).start()
                     yield record

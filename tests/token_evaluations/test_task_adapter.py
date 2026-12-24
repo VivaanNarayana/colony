@@ -4014,3 +4014,470 @@ def check_review_trace(root, spec, task, invocation, arm, rendered, repo, files,
     (root / 'workspaces' / arm / 'example/current/policy.py').write_text('stale')
     with pytest.raises(ValueError):
         replay(row)
+
+
+def test_combined_definition_read_budget_and_binding(bench_team, tmp_path):
+    from scripts.token_evaluation.read_contract import read_units
+
+    homes, repo = bench_team
+    source = b"def tally(x):\n    return x + 2\n"
+    (repo / "a.py").write_bytes(source)
+    (repo / "b.py").write_bytes(b"pass\n")
+    files = {k: hashlib.sha256((repo / k).read_bytes()).hexdigest() for k in ("a.py", "b.py")}
+    server = create_server(homes["b"], repo, "Explain tally(3)", list(files), 6, read_only=True,
+                           startup_journal=tmp_path / "startup.journal")
+    args = {"path": "def:tally"}
+    assert read_units(args) == 2
+
+    async def exercise():
+        await server._select_startup_route()
+        assert "def:tally" in await server._initialization_instructions("")
+        result = await server.call_tool("read", args)
+        value = json.loads(result[0].text)
+        assert value["path"] == "a.py" and value["complete_file"]
+        assert json.loads(result[-1].text)["research_budget"] == dict(
+            admitted=2, denied=0, succeeded=2, remaining=3)
+        assert verified_page({"arguments": args}, value, repo, files, {})[0]
+        assert not verified_page({"arguments": args}, dict(value, path="b.py"), repo, files, {})[0]
+        (repo / "b.py").write_bytes(source)
+        assert not verified_page({"arguments": args}, value, repo, files, {})[0]
+        with pytest.raises((ToolError, ValueError)):
+            await server.call_tool("read", args)
+        with pytest.raises(ValueError, match="Research call limit"):
+            await server.call_tool("read", args)
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        server.evidence.close()
+
+
+@pytest.mark.parametrize("count,limit", [(7, 6), (8, 6), (9, 6), (16, 6), (100, 6),
+                                         (8, 2), (9, 1), (9, 2)])
+def test_definition_hint_independent_of_inventory(bench_team, tmp_path, count, limit):
+    homes, repo = bench_team
+    files = [f"f{i}.py" for i in range(count)]
+    for name in files:
+        (repo / name).write_text("pass")
+    (repo / files[-1]).write_text("def tally(x): return x + 2")
+    server = create_server(homes["b"], repo, "Explain tally(3)", files, limit, read_only=True,
+                           startup_journal=tmp_path / "startup.journal")
+
+    async def exercise():
+        await server._select_startup_route()
+        hint = await server._initialization_instructions("")
+        left = limit - int(count <= 8)
+        assert ("def:tally" in hint) == (left >= 2)
+        assert ("Task paths:" in hint) == (count <= 8)
+        if left >= 2:
+            result = await server.call_tool("read", {"path": "def:tally"})
+            assert json.loads(result[0].text)["path"] == files[-1]
+            assert json.loads(result[-1].text)["research_budget"]["remaining"] == left - 2
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        server.evidence.close()
+
+
+def test_bad_listing_charged_on_both_adapters(bench_team):
+    from scripts.token_evaluation import research
+
+    homes, repo = bench_team
+    (repo / "a.py").write_text("pass")
+    task = create_server(homes["b"], repo, "Explain tally(3)", ["a.py"], 2, read_only=True)
+    try:
+        for server, reader in [(task, "read"), (research.create_server(repo, 2, ["a.py"]), "fixture_read")]:
+            with pytest.raises(ToolError) as exc:
+                asyncio.run(server.call_tool("fixture_files", {"path": "secret"}))
+            receipt = json.loads(str(exc.value))
+            assert reader + "(path=" in receipt["error"] and "secret" not in str(exc.value)
+            assert receipt["research_budget"] == dict(admitted=1, denied=0, succeeded=0, remaining=1)
+    finally:
+        task.evidence.close()
+
+
+def test_writer_first_input_definition(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    task = {"question": "Explain ribbon('acorn')", "phase": "learn"}
+    code = b"def ribbon(x):\n    return x[::-2]\n"
+    (repo / "labels.py").write_bytes(code)
+    files = {"labels.py": hashlib.sha256(code).hexdigest()}
+
+    async def exercise():
+        server = create_server(homes["a"], repo, task["question"], list(files), 6,
+                               startup_journal=tmp_path / "startup", answer_first=True)
+        try:
+            record = await server.prepare_definition_read()
+            assert record["remaining"] == 4 and record["spent"] == 2
+            assert await server.prepare_definition_read() is None
+            frame, hint, event = project(record, task, repo, files, 6)
+            assert hint and "ribbon" in frame and record["page"]["evidence_ref"] not in frame
+            assert event["item"]["arguments"] == {"path": "def:ribbon"}
+            assert "Cite supplied" in await server._initialization_instructions("")
+            with pytest.raises(ValueError):
+                project(dict(record, remaining=5), task, repo, files, 6)
+            with pytest.raises(ValueError):
+                project(dict(record, page=dict(record["page"], content="forged")), task, repo, files, 6)
+            answer = {"facts": ["use every second character backwards"], "sources": ["labels.py:1-2"]}
+            assert server.finish_definition(answer)["stored"]
+            assert not server.finish_definition(answer)["stored"]
+        finally:
+            server.evidence.close()
+
+    asyncio.run(exercise())
+
+
+def test_writer_first_input_fallback(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    for name in ("a.py", "b.py"):
+        (repo / name).write_text("def tick(x):\n    return x + 1\n", encoding="utf8")
+    for idx, (question, units, attempt) in enumerate([
+        ("Explain tick(4)", 6, True), ("Explain tick(4)", 2, False),
+        ("Refresh tick(4)", 6, False), ("Explain tick(4) and tock(2)", 6, False),
+    ]):
+        server = create_server(homes["a"], repo, question, ["a.py", "b.py"], units,
+                               startup_journal=tmp_path / f"startup{idx}", answer_first=True)
+        try:
+            record = asyncio.run(server.prepare_definition_read())
+            if not attempt:
+                assert record is None and server._read_remaining() == units
+                continue
+            assert record["page"] is None and record["spent"] == 2
+            frame, hint, event = project(record, {"phase": "learn", "question": question}, repo, {}, units)
+            assert not hint and "No source" in frame and event["item"]["status"] == "failed"
+            assert not server.finish_definition({"sources": ["a.py:1-2"], "facts": ["x"]})["stored"]
+        finally:
+            server.evidence.close()
+
+
+def test_prepared_definition_stale_and_withheld_pages(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    task = {"phase": "learn", "question": "Explain tick(5)"}
+    source = repo / "ticks.py"
+    code = "def tick(n):\n    return n + 1\n"
+    answer = {"facts": ["add one"], "sources": ["ticks.py:1-2"]}
+    for idx, text in enumerate((code, code + "#" * 2200, "def tick(n):\n    return helper(n)\n")):
+        source.write_bytes(text.encode())
+        files = {source.name: hashlib.sha256(source.read_bytes()).hexdigest()}
+        server = create_server(homes["a"], repo, task["question"], list(files), 6,
+                               startup_journal=tmp_path / f"journal{idx}", answer_first=True)
+        try:
+            record = asyncio.run(server.prepare_definition_read())
+            assert record["spent"] == 2
+            if idx == 0:
+                assert record["page"] and "evidence_ref" in record["page"]
+                source.write_bytes(code.replace("+ 1", "+ 2").encode())
+                with pytest.raises(ValueError, match="source mismatch"):
+                    project(record, task, repo, files, 6)
+            else:
+                assert record["page"] is None and not server._definition_pages
+                assert "No source supplied" in asyncio.run(server._initialization_instructions(""))
+            assert not server.finish_definition(answer)["stored"]
+        finally:
+            server.evidence.close()
+
+
+def test_reader_fallback_definition(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    code = b"def ribbon(xs):\n    return sorted(xs)\n"
+    (repo / "labels.py").write_bytes(code)
+    files = {"labels.py": hashlib.sha256(code).hexdigest()}
+    task = {"question": "Explain ribbon([2,1])", "phase": "reuse"}
+    server = create_server(homes["b"], repo, task["question"], list(files), 6, read_only=True,
+                           initial_lookup=True, startup_journal=tmp_path / "startup")
+    try:
+        outcome, record = asyncio.run(server.prepare_definition_lookup(lambda _: pytest.fail("unexpected lookup")))
+        assert outcome == "ineligible" and record["remaining"] == 4
+        assert record["page"]["content"].strip() == code.decode().strip()
+        assert not server._definition_pages
+        lookup = dict(kind="lookup", task_id="id", outcome=outcome, suffix="",
+                      question_sha256=hashlib.sha256(task["question"].encode()).hexdigest())
+        for status in ("ineligible", "declined"):
+            frame, hint, event = project(record, task, repo, files, 6, lookup=dict(lookup, outcome=status))
+            assert "sorted(xs)" in frame and not hint and event["item"]["status"] == "completed"
+        for invalid in (None, dict(lookup, outcome="timeout"), dict(lookup, question_sha256="wrong")):
+            with pytest.raises(ValueError):
+                project(record, task, repo, files, 6, lookup=invalid)
+        assert asyncio.run(server.prepare_definition_lookup(lambda _: True)) == ("already_started", None)
+        assert server._read_remaining() == 4
+        (repo / "labels.py").write_bytes(code.replace(b"sorted", b"list"))
+        with pytest.raises(ValueError):
+            project(record, task, repo, files, 6, lookup=lookup)
+    finally:
+        server.evidence.close()
+
+
+def test_imported_entry_requires_further_evidence(bench_team, tmp_path):
+    from scripts.token_evaluation.definition_read import project
+
+    homes, repo = bench_team
+    code = b"from fees import tax\n\ndef price(v):\n    return v + tax(v)\n"
+    (repo / "order.py").write_bytes(code)
+    files = {"order.py": hashlib.sha256(code).hexdigest()}
+    task = {"question": "Explain price(4)", "phase": "learn"}
+    server = create_server(homes["a"], repo, task["question"], list(files), 6, answer_first=True,
+                           startup_journal=tmp_path / "startup")
+    try:
+        record = asyncio.run(server.prepare_definition_read())
+        frame, hint, _ = project(record, task, repo, files, 6)
+        assert "Partial evidence" in hint and "from fees import tax" in frame
+        assert record["spent"] == 2 and not server._definition_pages
+        assert not server.finish_definition({"sources": ["order.py:1-4"], "facts": ["unverified"]})["stored"]
+    finally:
+        server.evidence.close()
+
+
+def test_reader_definition_preserves_lookup_boundaries(bench_team, tmp_path):
+    homes, repo = bench_team
+    source = repo / "fees.py"
+    source.write_bytes(b"def cost(n):\n    return n + 1\n")
+    for idx, (question, budget) in enumerate([
+        ("Explain cost(4)", 2),
+        ("Refresh cost(4)", 6),
+        ("Explain cost(4) and tax(3)", 6),
+        ("First read fees.py then explain cost(4)", 6),
+    ]):
+        server = create_server(homes["b"], repo, question, [source.name], budget, read_only=True,
+                               initial_lookup=True, startup_journal=tmp_path / f"startup{idx}")
+        try:
+            status, record = asyncio.run(server.prepare_definition_lookup(lambda _: True))
+            assert status == "ineligible" and record is None
+            assert server._read_remaining() == budget
+        finally:
+            server.evidence.close()
+
+
+def test_prepare_imports_read_only_batch(bench_team, tmp_path):
+    from copy import deepcopy
+
+    from scripts.token_evaluation.definition_read import prompt_events
+    from scripts.token_evaluation.task_evidence import verified_reads
+
+    homes, repo = bench_team
+    code = {"orders.py": "from fees import tax as extra\nfrom totals import base\n\ndef quote(n):\n    return base(n) + extra(n)\n",
+            "fees.py": "def tax(n):\n    return n // 10\n",
+            "totals.py": "def base(n):\n    return n + 3\n"}
+    for path, content in code.items():
+        (repo / path).write_bytes(content.encode())
+    files = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in code.items()}
+    question = "Explain quote(7)"
+    task = dict(phase="reuse", question=question)
+    lookup = dict(kind="lookup", task_id="abc", outcome="ineligible", suffix="",
+                  question_sha256=hashlib.sha256(question.encode()).hexdigest())
+    protocol = {"output": {"contract": "colony.token-evaluation-output/2", "answer_policy": "last_agent_message",
+                           "format": "json", "ordered_results": True, "result_position": "last"},
+                "research": {"max_calls": 6}}
+
+    def prepare(name, budget=6, enabled=True, paths=None):
+        server = create_server(homes["b"], repo, question, paths or list(files), budget, read_only=True,
+                               initial_lookup=True, startup_journal=tmp_path / name)
+        try:
+            result, record = asyncio.run(server.prepare_definition_lookup(lambda _: True, prepare_imports=enabled))
+            assert result == "ineligible" and record["remaining"] == server._read_remaining()
+            assert not server._definition_pages
+            return record
+        finally:
+            server.evidence.close()
+
+    def replay(record):
+        return prompt_events(protocol, task, record, repo, files, lookup=lookup)
+
+    for root in [prepare("disabled", enabled=False), prepare("limited", budget=5),
+                 prepare("unlisted", paths=["orders.py", "fees.py"])]:
+        assert root["spent"] == 2 and "imports" not in root
+    record = prepare("normal")
+    assert record["spent"] == 4 and record["remaining"] == 2
+    text, hint, events = replay(record)
+    assert len(events) == 2 and "Trace calls" in hint and b"return n // 10" in text
+    assert b"evidence_ref" not in text and b"2 research units left" in text
+    assert b"answer now without tools" in text and b"Current complete files" in text
+    assert b"RESULTS" not in text.split(b"Return one JSON object")[0]
+    assert b"actual intermediate values" in text and b"Copy every supplied cite range" in text
+    frames = [json.loads(line) for line in text.splitlines() if line.startswith(b'{"cite":')]
+    assert frames == [{"cite": f"{path}:1-{len(body.splitlines())}", "code": body.rstrip()}
+                      for path, body in code.items()]
+    item = events[1]["item"]
+    value = json.loads(item["result"]["content"][0]["text"])
+    assert [s["ref"] for _, s, _ in verified_reads(item, value, repo, files, task)] == ["fees.py", "totals.py"]
+    altered = deepcopy(record)
+    altered["imports"]["pages"].reverse()
+    with pytest.raises(ValueError):
+        replay(altered)
+    with pytest.raises(ValueError):
+        replay(dict(record, spent=3))
+    (repo / "fees.py").write_bytes(b"def tax(n):\n    return 0\n")
+    with pytest.raises(ValueError):
+        replay(record)
+    (repo / "fees.py").write_bytes(b"def tax(n):\n    return missing(n)\n")
+    withheld = prepare("unresolved")
+    assert withheld["imports"]["pages"] == [] and withheld["spent"] == 4
+    text, hint, events = replay(withheld)
+    assert b'fees.py:1-' not in text and b'totals.py:1-' not in text
+    assert b"missing(n)" not in text and "Partial evidence" in hint and events[1]["item"]["status"] == "failed"
+
+
+def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
+    from copy import deepcopy
+
+    from scripts.token_evaluation.definition_read import prompt_events
+
+    homes, repo = bench_team
+    code = {"entry.py": "from mid import calc\n\ndef run(n):\n    return calc(n) + 1\n",
+            "mid.py": "from leaf import delta as step\n\ndef calc(n):\n    return step(n) * 2\n",
+            "leaf.py": "from other import inc\n\ndef delta(n):\n    return inc(n)\n",
+            "other.py": "def inc(n):\n    return n + 3\n"}
+    for path, content in code.items():
+        (repo / path).write_bytes(content.encode())
+    files = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in code.items()}
+    task = dict(phase="reuse", question="Explain run(7)")
+    lookup = dict(kind="lookup", task_id="case", outcome="ineligible", suffix="",
+                  question_sha256=hashlib.sha256(task["question"].encode()).hexdigest())
+    policy = {"output": {"contract": "colony.token-evaluation-output/2", "answer_policy": "last_agent_message",
+                         "format": "json", "ordered_results": True, "result_position": "last"},
+              "research": {"max_calls": 6}}
+
+    def prepare(name, limit):
+        server = create_server(homes["b"], repo, task["question"], list(files), limit, read_only=True,
+                               initial_lookup=True, startup_journal=tmp_path / name)
+        try:
+            _, record = asyncio.run(server.prepare_definition_lookup(lambda _: True, prepare_imports=True))
+            assert server._read_remaining() == limit - record["spent"]
+            return record
+        finally:
+            server.evidence.close()
+
+    def replay(record):
+        return prompt_events(policy, task, record, repo, files, lookup=lookup)
+
+    short = prepare("short", 5)
+    assert short["spent"] == 3 and "next_import" not in short
+    record = prepare("full", 6)
+    assert record["spent"] == 4
+    text, _, events = replay(record)
+    assert b"from other import inc" in text and b"def inc(n)" not in text
+    assert [json.loads(line)["cite"] for line in text.splitlines() if line.startswith(b'{"cite":')] == [
+        "entry.py:1-4", "mid.py:1-4", "leaf.py:1-4"]
+    assert len(events) == 3 and events[-1]["item"]["arguments"] == {"batch": [{"path": "leaf.py"}]}
+    tampered = deepcopy(record)
+    tampered["next_import"]["arguments"]["batch"][0]["path"] = "other.py"
+    with pytest.raises(ValueError):
+        replay(tampered)
+    (repo / "leaf.py").write_bytes(b"def delta(n):\n    return 0\n")
+    with pytest.raises(ValueError):
+        replay(record)
+    (repo / "mid.py").write_bytes(b"from entry import run\n\ndef calc(n):\n    return run(n)\n")
+    cycle = prepare("cycle", 6)
+    assert cycle["spent"] == 3 and "next_import" not in cycle
+
+
+def test_module_spans_revalidate_location_and_citation(bench_team, tmp_path):
+    from dataclasses import asdict
+
+    from scripts.token_evaluation.definition_read import prompt_events
+
+    homes, repo = bench_team
+    task = {"question": "Explain list(ribbon(3.2))", "phase": "learn"}
+    path = "labels.py"
+    code = b"from math import floor as down\n" + b"\n" * 150 + b"def ribbon(x):\n    yield down(x)\n"
+    (repo / path).write_bytes(code)
+    files = {path: hashlib.sha256(code).hexdigest()}
+    answer = {"facts": ["user text"], "sources": ["labels.py:152-153", "labels.py:1-1"]}
+
+    def session(i, **options):
+        return create_server(homes["a"], repo, task["question"], list(files), 6,
+                             startup_journal=tmp_path / str(i), **options)
+
+    server = session(0, answer_first=True)
+    try:
+        record = server.prepare_module_spans()
+        assert record["spent"] == 3 and not record["publication"]
+        assert server.prepare_module_spans() is None
+        assert [p["start_line"] for p in record["module_spans"]] == [152, 1]
+        from unittest.mock import patch
+
+        from scripts.token_evaluation import native
+        protocol = {"research": {"max_calls": 6}, "output": {}}
+        with patch.object(native, "instruction", return_value="JSON"):
+            body, _, events = prompt_events(protocol, task, record, repo, files)
+            assert len(events) == 2 and b"labels.py:152-153" in body and b"labels.py:1-1" in body
+            assert record["module_spans"][0]["evidence_ref"].encode() not in body
+            with pytest.raises(ValueError):
+                prompt_events(protocol, task, dict(record, module_spans=record["module_spans"][:1]), repo, files)
+        assert server.finish_definition(answer)["stored"]
+        hint = asdict(server.published_definition)
+        assert "user text" not in server.workflow.client.memory_inspect(hint["publication"], "bench")["content"]
+    finally:
+        server.evidence.close()
+    for i in (1, 2):
+        reader = session(i, read_only=True, initial_lookup=True, prior_definitions=[hint])
+        try:
+            if i == 2:
+                (repo / path).write_bytes(code.replace(b"down(x)", b"down(x+1)"))
+            result = reader.prepare_module_spans()
+            assert result["publication"] == (hint["publication"] if i == 1 else None)
+            assert result["spent"] == (2 if i == 1 else 4)
+            assert ("x+1" in result["module_spans"][0]["content"]) == (i == 2)
+        finally:
+            reader.evidence.close()
+    server = session(3, answer_first=True)
+    try:
+        forged = server.prepare_module_spans()
+        forged["module_spans"][0]["end_line"] = 152
+        assert not server.finish_definition(dict(answer, sources=["labels.py:152-152"]))["stored"]
+    finally:
+        server.evidence.close()
+
+
+def test_module_spans_decline_ambiguous_targets():
+    from colony.module_spans import discover, operation, plan
+
+    assert operation("sorted(score(x).items())") == "score"
+    assert operation("compare score(x) and rank(x)") is None
+    assert discover(lambda _: [(p, ["1: def f(x):"]) for p in ("a.py", "b.py")], "f") is None
+    assert not plan(b"def f(): pass\ndef f(): pass", "f", 4)
+    assert not plan(b"def f(:", "f", 4)
+    assert plan(b"@overload\ndef f(x: int): ...\ndef f(x): return x", "f", 4) == [(3, 3)]
+
+
+def test_module_spans_queued_receipt_requires_active_server(bench_team, tmp_path, monkeypatch):
+    from dataclasses import asdict
+
+    homes, repo = bench_team
+    (repo / "labels.py").write_text("def ribbon(x):\n    return x\n")
+
+    def session(i, **opts):
+        return create_server(homes["a"], repo, "Explain ribbon(2)", ["labels.py"], 6,
+                             startup_journal=tmp_path / str(i), **opts)
+
+    for committed in (True, False):
+        writer = session(str(committed) + "-write", answer_first=True)
+        try:
+            push = writer.workflow.client.push
+
+            def delayed(*args, push=push, committed=committed, **kwargs):
+                key = push(*args, **kwargs)["id"] if committed else "a" * 32
+                return {"stored": False, "queued": True, "id": key}
+
+            monkeypatch.setattr(writer.workflow.client, "push", delayed)
+            writer.prepare_module_spans()
+            receipt = writer.finish_definition({"facts": ["return argument"], "sources": ["labels.py:1-2"]})
+            assert receipt["queued"] and writer.published_definition is None
+            hint = asdict(writer.pending_definition)
+        finally:
+            writer.evidence.close()
+        reader = session(str(committed) + "-read", read_only=True, initial_lookup=True, prior_definitions=[hint])
+        try:
+            result = reader.prepare_module_spans()
+            assert result["publication"] == (hint["publication"] if committed else None)
+            assert result["spent"] == (1 if committed else 2)
+        finally:
+            reader.evidence.close()

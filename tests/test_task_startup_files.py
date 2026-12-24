@@ -33,6 +33,88 @@ def check_startup(server):
     return asyncio.run(initialize())
 
 
+@pytest.mark.parametrize("case", [
+    "miss", "empty", "hit", "unavailable", "unknown", "declined", "short", "revoked",
+    "missing", "oversize", "no_balance", "denied", "changed", "other_reason",
+    "last_read", "probe_error", "stale_balance", "changed_question", "listing_switch_off",
+])
+def test_followup_listing_after_accepted_miss(identity, monkeypatch, case):
+    client, repo, sources = identity
+    state = "empty" if case == "empty" else "present"
+    monkeypatch.setattr(client, "memory_availability", lambda *_: state)
+    result = {"hit": False, "reason": "no_relevant_trail"}
+    if case == "hit":
+        result = {"hit": True, "status": "validated", "match_kind": "answer", "id": "prior",
+                  "content": "Earlier rule", "sources": [sources[0].model_dump()]}
+    elif case == "unavailable":
+        result = {"hit": False, "reason": "lookup_unavailable", "continue_research": True}
+    elif case == "other_reason":
+        result = {"hit": False, "reason": "unknown"}
+    monkeypatch.setattr(client, "request", lambda *_a, **_kw: result)
+    paths = ["settings.py", "README.md"]
+    if case == "missing":
+        paths.append("missing.py")
+    if case == "oversize":
+        paths = [str(i) + "a" * 45 + ".py" for i in range(6)]
+        for path in paths:
+            (repo / path).touch()
+    allowed = set(paths)
+    left = {"short": 1, "last_read": 2}.get(case, 4)
+    charges = []
+
+    def remaining():
+        if case == "probe_error":
+            raise RuntimeError("No live balance")
+        return left
+
+    def admit():
+        nonlocal left
+        left -= 1
+        return True
+
+    def listing():
+        if case == "denied":
+            return None
+        admit()
+        if case == "changed":
+            allowed.clear()
+        return 0 if case == "stale_balance" else left
+
+    server = TaskMCP(
+        Workflow(client, "team", repo, read_only=True), "For the same setup, explain the default.",
+        startup_files=paths, startup_file_unit_limit=4, startup_file_admission=listing,
+        startup_file_receipt=charges.append, read_path_allowed=allowed.__contains__,
+        read_admission=admit, read_remaining=None if case == "no_balance" else remaining,
+        list_after_miss=case != "listing_switch_off", reuse_complete_citations=False,
+    )
+    delivered = asyncio.run(server.prepare_initial_lookup(lambda _: case != "declined"))
+    if case == "revoked":
+        allowed.remove("settings.py")
+    if case == "changed_question":
+        server.question = "Another question"
+    if case == "unknown":
+        server._availability_until = 0
+        monkeypatch.setattr(client, "memory_availability", lambda *_: "unknown")
+    fallback = server._startup_instructions()
+    preview = asyncio.run(server._initialization_instructions(fallback))
+    assert asyncio.run(server._initialization_instructions(fallback)) == fallback
+    assert not server.evidence._observations
+    assert len(charges) == int(case in {"miss", "empty", "last_read", "changed", "stale_balance"})
+    if case not in {"miss", "empty", "last_read"}:
+        assert preview == fallback
+        return
+    expected = 1 if case == "last_read" else 3
+    assert preview.startswith(f'Task paths: ["settings.py","README.md"] End files. {expected} left.')
+    assert charges[0]["charged_units"] == 1 and charges[0]["remaining_units"] == left == expected
+    if case != "empty":
+        assert delivered == "delivered" and server._availability_state == "present"
+        assert "Lookup missed." in preview[:STARTUP_PREVIEW_CHARS]
+        assert "fixture_search" not in preview
+    page = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+    assert json.loads(page[0].text)["content"] == "TIMEOUT = 30"
+    assert left == expected - 1 and server.evidence._observations
+
+
 @pytest.mark.parametrize("question,options,memory,paths", [
     ("Explain behavior", {"direct_path": "settings.py"}, "present", ["settings.py"]),
     ("Explain behavior", {}, "unknown", ["settings.py"]),
@@ -427,3 +509,156 @@ def test_reader_startup_uses_actual_admissions_once(identity, monkeypatch, failu
             assert "missing" in updated[name].description
     assert "Batch config" in original["read"].description
     assert "Start at" in original["trace_read"].description
+
+
+@pytest.mark.parametrize("state", ["empty", "present"])
+def test_publish_catalog_survives_prior_learning_without_granting_early_write(identity, monkeypatch, state):
+    from colony.task_mcp import PUBLICATION_CUE
+
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: state)
+    server = TaskMCP(Workflow(client, "team", repo), "Explain how settings work",
+                     startup_files=["settings.py"], startup_file_unit_limit=4,
+                     startup_file_admission=lambda: 3, startup_file_receipt=lambda _: None,
+                     read_path_allowed=lambda _: True)
+    instructions, _ = check_startup(server)
+    assert "Publish new rules" in instructions
+    assert "publish" in {tool.name for tool in asyncio.run(server.list_tools())}
+    before = asyncio.run(server.call_tool("publish", dict(content="guess", applicability="settings",
+                                                         evidence_refs=["unobserved"])))
+    assert json.loads(before[0].text)["reason"] == "publication_not_eligible"
+    response = asyncio.run(server.call_tool("read", dict(path="settings.py")))
+    assert json.loads(response[0].text)["publication_guidance"] == PUBLICATION_CUE
+    assert not server._publication_attempted
+
+
+@pytest.mark.parametrize("state", ["empty", "present"])
+@pytest.mark.parametrize("scope", ["boundary", "overflow", "eight", "nine", "unicode"])
+def test_writer_discovery_independent_of_file_preview(identity, monkeypatch, state, scope):
+    client, repo, _ = identity
+    monkeypatch.setattr(client, "memory_availability", lambda *_: state)
+    guidance = ("Cite reads. Gaps unknown. Publish new rules before final (0 read units). "
+                "Count requested/bound sends. Escapes stop retries. Tries=1+retries.")
+    room = STARTUP_PREVIEW_CHARS - len('Task paths: [".py"] End files. 5 left. ' + guidance)
+    paths = ["a" * (room + int(scope == "overflow")) + ".py"]
+    if scope in ("eight", "nine"):
+        paths = [f"implementation{i}.py" for i in range(8 + int(scope == "nine"))]
+    if scope == "unicode":
+        paths = ["café.py"]
+    for path in paths:
+        (repo / path).write_text("def code(): return 1")
+    admissions = []
+    server = TaskMCP(Workflow(client, "team", repo), "Explain code()",
+                     startup_files=paths, startup_file_unit_limit=6,
+                     startup_file_admission=lambda: admissions.append(True) or 5,
+                     read_path_allowed=paths.__contains__)
+    instructions, fallback = check_startup(server)
+    assert (instructions != fallback) == (scope == "boundary")
+    assert len(admissions) == int(scope == "boundary")
+    assert server._startup_files.preview_decline == {
+        "eight": "character_limit", "nine": "path_limit", "overflow": "character_limit",
+    }.get(scope)
+    assert "publish" in {t.name for t in asyncio.run(server.list_tools())}
+    early = asyncio.run(server.call_tool("publish", dict(content="guess", applicability="code",
+                                                        evidence_refs=["unobserved"])))
+    assert json.loads(early[0].text)["reason"] == "publication_not_eligible"
+    assert not server._publication_attempted
+    result = json.loads(asyncio.run(server.call_tool("read", {"path": paths[0]}))[0].text)
+    assert result["publication_guidance"] == (
+        "Before final, publish a new supported rule with its scope and supporting refs. "
+        "Skip duplicates and secrets. Skip standalone values unless asked to remember."
+    )
+    if scope == "boundary":
+        assert "Publish new rules before final (0 read units)." in instructions
+    assert "publish" in {t.name for t in asyncio.run(server.list_tools())}
+    reader = TaskMCP(Workflow(client, "team", repo, read_only=True), "Explain code()",
+                     startup_files=paths, startup_file_unit_limit=6, startup_file_admission=lambda: 5,
+                     read_path_allowed=paths.__contains__)
+    check_startup(reader)
+    assert "publish" not in {t.name for t in asyncio.run(reader.list_tools())}
+
+
+def test_cited_operation_guard_keeps_paraphrases_and_flags_unrelated_complete_sources():
+    from colony.task_mcp import _missing_operation
+
+    pages = [{"text": "def shelf(days): return days > 8"}]
+    assert _missing_operation("For the same studio, explain firing([50]).", pages)
+    assert _missing_operation("Compare shelf(1) and firing([50]).", pages)
+    assert not _missing_operation("For the same studio, explain shelf(3).", pages)
+    assert not _missing_operation("When do items go on hold?", pages)
+
+
+@pytest.mark.parametrize("case", [
+    "miss", "unrelated", "known", "one_left", "exhausted", "no_search", "mixed", "ambiguous",
+    "partial", "disabled", "balance_error", "non_python", "paraphrase", "failed_entry",
+])
+def test_discovery_guidance_is_scoped_to_missing_evidence(identity, monkeypatch, case):
+    client, repo, sources = identity
+    question = "For the same setup, explain convert(7)."
+    if case == "ambiguous":
+        question += " Compare with parse(7)."
+    if case == "paraphrase":
+        question = "For the same setup, explain the conversion."
+    (repo / "units.js").write_text("function convert(x) { return x * 10; }\n")
+    (repo / "other.js").write_text("const first = 1;\nconst second = 2;\n")
+    paths = ["settings.py", "other.js", "units.js"]
+    left = {"one_left": 3, "exhausted": 2}.get(case, 6)
+    charges = []
+    monkeypatch.setattr(client, "memory_availability", lambda *_: "present")
+    result = {"hit": False, "reason": "no_relevant_trail"}
+    if case == "unrelated":
+        src = next(s for s in sources if s.ref == "settings.py")
+        result = {"hit": True, "id": "prior", "status": "validated", "match_kind": "answer",
+                  "content": "A timeout setting", "sources": [src.model_dump()],
+                  "checks": [{"ref": src.ref, "result": "validated"}],
+                  "evidence": [{"ref": src.ref, "line": 1, "end_line": 1, "text": "TIMEOUT = 30"}]}
+    monkeypatch.setattr(client, "request", lambda *_a, **_kw: result)
+
+    def admit():
+        nonlocal left
+        if not left:
+            return False
+        left -= 1
+        return True
+
+    def balance():
+        if case == "balance_error" and left < 5:
+            raise RuntimeError("No live balance")
+        return left
+
+    server = TaskMCP(Workflow(client, "team", repo, read_only=True), question,
+                     startup_files=paths, startup_file_unit_limit=6, read_remaining=balance,
+                     startup_file_admission=lambda: left if admit() else None,
+                     startup_file_receipt=charges.append, read_path_allowed=paths.__contains__,
+                     read_admission=admit, prepared_read_guidance=True, list_after_miss=case != "disabled")
+    if case != "no_search":
+        @server.tool()
+        def fixture_search(query: str) -> str:
+            raise AssertionError("No automatic search")
+
+    assert asyncio.run(server.prepare_initial_lookup(lambda _: True)) == "delivered"
+    preview = asyncio.run(server._initialization_instructions(server._startup_instructions()))
+    assert len(charges) == int(case not in {"disabled", "unrelated"})
+    assert ("fixture_search" in preview[:STARTUP_PREVIEW_CHARS]) == (
+        case not in {"no_search", "exhausted", "disabled"})
+    if case == "unrelated":
+        assert "Citations lack" in preview
+    before = left
+    args = {"path": "settings.py"}
+    if case == "known":
+        args = {"path": "units.js"}
+    if case == "partial":
+        args = {"path": "other.js", "end": 1}
+    if case in {"mixed", "failed_entry"}:
+        args = {"batch": [args, {"path": "units.js" if case == "mixed" else "missing.js"}]}
+    if case == "non_python":
+        args = {"path": "other.js"}
+    page = json.loads(asyncio.run(server.call_tool("read", args))[0].text)
+    hint = page.get("discovery_guidance", "")
+    assert bool(hint) == (case in {"miss", "unrelated", "no_search", "one_left", "non_python"})
+    assert ("fixture_search" in hint) == (case in {"miss", "unrelated", "non_python"})
+    assert "convert" not in hint
+    assert left == before - (2 if "batch" in args else 1)
+    if left:
+        again = asyncio.run(server.call_tool("read", {"path": "settings.py"}))
+        assert "discovery_guidance" not in json.loads(again[0].text)

@@ -33,7 +33,7 @@ def result_instruction(output):
     if output.get("result_position", "first") == "first":
         return RESULT_INSTRUCTION
     return (
-        " Give the requested explanations and citations first."
+        " Explain each result first. Cite bare path:line-line ranges. Use a separate final facts element for return values only, excluding intermediate steps."
         " Start the last fact text with RESULTS= followed by one JSON array of outputs in question order. "
         "Use one element per requested example, nesting lists of records as one output, arrays for tuples, "
         "null for None and integer numbers for integers. Preserve exact strings."

@@ -1,5 +1,6 @@
 """Verify task read pages against frozen bytes; handles never certify truth."""
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -14,6 +15,31 @@ def verified_page(item, value, root, files, task, *, pages=None, bounded_page=Fa
     if args is None or args.batch is not None:
         return [], None
     path = args.path if args.path is not None else task.get('host_intent', {}).get('direct_path')
+    if isinstance(path, str) and path.startswith('def:'):
+        # Independently bind a combined operation to the frozen allowlist.
+        name = path[4:]
+        if not name.isidentifier() or bounded_page:
+            return [], None
+        try:
+            matches = Research(Path(root), files=files).search(name)
+            blocks = [json.loads(block.text) for block in matches]
+            if sum(len(block['matches']) for block in blocks) >= 120:
+                return [], None
+            definitions = []
+            for block in blocks:
+                if not block['path'].endswith('.py'):
+                    continue
+                for line in block['matches']:
+                    text = line.partition(': ')[2]
+                    if re.match(r'(?:async\s+)?def\s+' + re.escape(name) + r'\b', text.lstrip()):
+                        if text != text.lstrip():
+                            return [], None
+                        definitions.append(block['path'])
+            if len(definitions) != 1:
+                return [], None
+            path = definitions[0]
+        except (OSError, ValueError, UnicodeError):
+            return [], None
     start, end, offset = args.start, args.end, args.offset
     if (value.get('path') != path or type(start) is not int or start < 1
             or type(offset) is not int or offset < 0 or (end is not None and type(end) is not int)):

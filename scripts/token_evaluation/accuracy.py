@@ -47,6 +47,31 @@ def declared_result(answer, output):
     return actual
 
 
+def example_errors(answer, output, oracle):
+    """One-based positions, including missing and extra values. None means invalid."""
+    values = declared_result(answer, output)
+    if values is None:
+        return None
+    expected = expected_results(oracle)
+    return [i + 1 for i in range(max(len(values), len(expected)))
+            if i >= min(len(values), len(expected)) or json.dumps(values[i]) != json.dumps(expected[i])]
+
+
+def bare_ranges(answer):
+    """Syntax only for source-only diagnostics. Keep semantic grounding separate."""
+    try:
+        refs = json.loads(answer, object_pairs_hook=_unique)["sources"]
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
+    if not isinstance(refs, list) or not refs:
+        return False
+    for ref in refs:
+        match = isinstance(ref, str) and re.fullmatch(r"[^:\r\n]+:([1-9][0-9]{0,8})-([1-9][0-9]{0,8})", ref)
+        if not match or ref != ref.strip() or int(match[1]) > int(match[2]):
+            return False
+    return True
+
+
 def ordered_result(answer, output, oracle):
     """Read one declared result array. Never infer an answer by mining the prose."""
     if not output.get("ordered_results"):

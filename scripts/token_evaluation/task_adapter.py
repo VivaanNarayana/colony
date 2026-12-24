@@ -64,7 +64,7 @@ class MemoryDisabledClient(Client):
 def create_server(home, repo, question, files, max_calls, *, read_only=False,
                   direct_path=None, remember=False, context_budget=None, startup_journal=None, initial_lookup=False,
                   trace_answer_guidance=False, initial_source_read=False, prepared_read_guidance=False,
-                  initial_inventory_read=False, memory_disabled=False):
+                  initial_inventory_read=False, memory_disabled=False, answer_first=False, prior_definitions=()):
     research = Research(repo, max_calls, files)
     lock = asyncio.Lock()
     startup = StartupJournal(startup_journal, files) if startup_journal is not None else None
@@ -145,10 +145,11 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                 denied = units - admitted
                 parsed = read_arguments({'arguments': arguments}) if name == 'read' else None
                 batch = parsed.batch if parsed is not None else None
-                if not admitted and batch is None:
-                    research.failure(0, denied, limited=True)
+                if denied and batch is None:
+                    research.failure(admitted, denied, limited=True)
                 selected = ({'batch': [entry.model_dump() for entry in batch[:admitted]]}
                             if batch is not None and denied else arguments)
+                research.validate_listing(name, arguments, "read")
                 token = research.external_charge.set(True)
                 try:
                     if batch is not None and not admitted:
@@ -180,6 +181,11 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
         return research.max_calls - research.calls if research.reserve(1) == 1 else None
 
     options = {} if context_budget is None else {'context_budget': context_budget}
+    if answer_first:
+        options["answer_first"] = True
+    if prior_definitions:
+        from colony.task_definitions import Definition
+        options["prior_definitions"] = tuple(Definition(**item) for item in prior_definitions)
     if trace_answer_guidance:
         options['trace_answer_guidance'] = True
     if initial_lookup:
@@ -190,11 +196,15 @@ def create_server(home, repo, question, files, max_calls, *, read_only=False,
                        read_path_allowed=read_path_allowed, read_admission=admit_read)
         if prepared_read_guidance:
             options['prepared_read_guidance'] = True
-        if initial_source_read or prepared_read_guidance:
-            options['read_remaining'] = lambda: research.max_calls - research.calls
+        options['read_remaining'] = lambda: research.max_calls - research.calls
     client = MemoryDisabledClient(home) if memory_disabled else Client(home)
     server = BoundedTaskMCP(Workflow(client, 'bench', repo, read_only=read_only), question,
                             direct_path=direct_path, remember=remember, **options)
+    if startup and hasattr(server, 'definition_search'):
+        def search(name):
+            blocks = [json.loads(b.text) for b in research.search(name)]
+            return [(b['path'], b['matches']) for b in blocks]
+        server.definition_search = search
     original_read = server.evidence.read
 
     def read(path, start=1, end=None, *, offset=0, **private_options):
@@ -235,7 +245,27 @@ def main():
     parser.add_argument('--initial-reader-trace', action='store_true')
     parser.add_argument('--compact-initial-lookup', action='store_true')
     parser.add_argument('--prepare-initial-lookup', metavar='TASK_ID')
+    # Controlled host only. Never sourced from a task label or model argument.
+    guidance = parser.add_mutually_exclusive_group()
+    guidance.add_argument('--legacy-lookup-guidance', action='store_true')
+    guidance.add_argument('--standalone-source-guidance', action='store_true')
+    parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
+    parser.add_argument('--module-spans', action='store_true')
+    parser.add_argument('--prepare-definition', action='store_true')
+    parser.add_argument('--definition-reader', action='store_true')
+    parser.add_argument('--prepare-imports', action='store_true')
+    parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
+    if args.module_spans and not (args.definition_reader or (args.definition_mode and args.prepare_definition)):
+        parser.error("Module spans require a prepared definition host")
+    if args.prepare_imports and not args.definition_reader:
+        parser.error("Import preparation requires a definition reader")
+    if args.definition_reader and (not args.read_only or not args.prepare_initial_lookup
+                                   or args.initial_reader_trace or args.prepare_source_read
+                                   or args.prepare_inventory_read or args.prepare_initial_trace):
+        parser.error("Definition reader requires a dedicated read-only lookup")
+    if args.definition_mode and (args.read_only or args.remember or args.direct_path or not args.prepare_initial_trace):
+        parser.error("Definition handoff requires an ordinary prepared writer")
     budget = None
     if args.context_budget is not None or args.context_encoding is not None:
         # Runtime capability check, not an implementation of adaptive behavior.
@@ -248,7 +278,10 @@ def main():
                            trace_answer_guidance=args.trace_answer_guidance,
                            prepared_read_guidance=args.prepared_read_guidance,
                            initial_inventory_read=args.prepare_inventory_read is not None,
-                           initial_source_read=bool(args.prepare_source_read))
+                           initial_source_read=bool(args.prepare_source_read),
+                           answer_first=bool(args.definition_mode), prior_definitions=args.prior_definitions)
+
+    server.legacy_lookup_guidance = not args.standalone_source_guidance
 
     async def serve_inventory():
         from colony.task_inventory import FilePin, RepositorySnapshot
@@ -304,7 +337,17 @@ def main():
         return True
 
     try:
-        if args.prepare_initial_lookup:
+        if args.definition_mode:
+            async def serve_definition():
+                with terminal.adapter_channel(server, definition_mode=args.definition_mode) as endpoint:
+                    packet = {"trace": None, "channel": endpoint}
+                    if args.prepare_definition:
+                        packet["definition_read"] = (server.prepare_module_spans() if args.module_spans
+                                                     else await server.prepare_definition_read())
+                    print(json.dumps(packet), flush=True)
+                    await server.run_stdio_async()
+            asyncio.run(serve_definition())
+        elif args.prepare_initial_lookup:
             async def serve_lookup():
                 if args.prepare_inventory_read is not None and await serve_inventory():
                     return
@@ -322,6 +365,16 @@ def main():
                     return deliver(visible)
 
                 options = {'deliver_complete': deliver_complete} if args.compact_initial_lookup else {}
+                if args.definition_reader:
+                    if args.module_spans:
+                        # A location is never an answer hit. Account for it on the source receipt.
+                        packet['outcome'], page = 'ineligible', server.prepare_module_spans()
+                    else:
+                        packet['outcome'], page = await server.prepare_definition_lookup(
+                            deliver, prepare_imports=args.prepare_imports, **options)
+                    print(json.dumps({"lookup": packet, "definition_read": page}), flush=True)
+                    await server.run_stdio_async()
+                    return
                 packet['outcome'] = await server.prepare_initial_lookup(deliver, **options)
                 if args.initial_reader_trace and packet['outcome'] == 'ineligible':
                     trace = await server.prepare_initial_reader_trace()

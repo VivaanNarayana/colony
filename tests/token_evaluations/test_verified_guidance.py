@@ -382,3 +382,57 @@ def test_one_uncopyable_path_preserves_entire_original_projection(schedule, path
     budget['text'] = json.dumps(dict(research_budget=dict(admitted=2, succeeded=2, denied=0, remaining=1)))
     actual = native._first_prompt(spec, task, native.FINAL_READER, trace, cited_schedule=True)
     assert actual == native._first_prompt(spec, task, native.FINAL_READER, trace)
+
+
+@pytest.mark.parametrize("question,text,allowed", [
+    ("As before, explain price(2)", "def fee(n):\n    return n  # price(2)", False),
+    ("Explain price(2)", "def price(n):\n    return fee(n)", False),
+    ("Explain price(2) and fee(3)", "def price(n):\n    return n", False),
+    ("Explain price(2)", "def price(n):\n    return n", True),
+    ("Explain the cap", "def price(n):\n    return n", True),
+])
+def test_definition_guidance_checks_operation_without_oracle(question, text, allowed):
+    payload = {"hit": True, "id": "abc", "status": "validated", "match_kind": "answer",
+               "content": "Definition of price\nprice is defined in rate.py",
+               "evidence": [{"ref": "rate.py", "text": text, "line": 1, "end_line": 2}],
+               "sources": [{"ref": "rate.py", "content_hash": hashlib.sha256(text.encode()).hexdigest()}],
+               "checks": [{"ref": "rate.py", "result": "validated"}]}
+    suffix = initial_trace.LOOKUP_FRAME + json.dumps(payload, separators=(',', ':')) + '\n'
+    original = {"kind": "lookup", "suffix": suffix, "outcome": "delivered"}
+    record = initial_trace.compact_answer(original, {"rate.py": payload["sources"][0]["content_hash"]})
+    assert initial_trace.verified_answer(record)
+    assert initial_trace.lookup_guidance(record, question) == (allowed, allowed)
+    protocol = {"target": {"verified_reader_response": True}}
+    task = {"phase": "reuse", "question": question}
+    guidance = native.effective_guidance(protocol, task, runtime.TASK_GUIDANCE, record)
+    assert guidance == (native.FINAL_READER if allowed else runtime.TASK_GUIDANCE)
+    assert record["verified_suffix"] == suffix
+
+
+def test_reuse_prompt_binds_current_definition():
+    from scripts.token_evaluation.definition_read import reuse_prompt
+
+    text = "def price(n):\n    return abs(n)"
+    question = "Explain price(-4)"
+    files = {"rate.py": hashlib.sha256(text.encode()).hexdigest()}
+    payload = {"hit": True, "id": "abc", "status": "validated", "match_kind": "answer",
+               "content": "Definition of price\nprice is defined in rate.py",
+               "evidence": [{"ref": "rate.py", "text": text, "line": 1, "end_line": 2}],
+               "sources": [{"ref": "rate.py", "content_hash": files["rate.py"]}],
+               "checks": [{"ref": "rate.py", "result": "validated"}]}
+    suffix = initial_trace.LOOKUP_FRAME + json.dumps(payload, separators=(',', ':')) + '\n'
+    record = dict(kind="lookup", task_id="case", suffix=suffix, outcome="delivered",
+                  question_sha256=hashlib.sha256(question.encode()).hexdigest())
+    task = dict(phase="reuse", question=question)
+    config = {"output": {"contract": "colony.token-evaluation-output/2", "answer_policy": "last_agent_message",
+                         "format": "json", "ordered_results": True, "result_position": "last"},
+              "research": {"max_calls": 6}}
+    bound = initial_trace.bound_lookup(record, "case", question, files)
+    body, hint = reuse_prompt(config, task, bound, files, "case")
+    assert not hint and body.endswith(bound["suffix"].encode())
+    assert b"\nQuestion: Explain price(-4)\n" in body and b"double quotes" in body
+    assert reuse_prompt(config, dict(task, phase="learn"), bound, files, "case") is None
+    with pytest.raises(ValueError):
+        reuse_prompt(config, task, bound, {"rate.py": "0" * 64}, "case")
+    with pytest.raises(ValueError):
+        reuse_prompt(config, task, bound, files, "other")

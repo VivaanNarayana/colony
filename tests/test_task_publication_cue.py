@@ -104,3 +104,101 @@ def test_publication_failure_never_repeats_cue_or_limits_reads(identity, monkeyp
     assert call(server, "publish", **payload)["reason"] == "publication_not_eligible"
     more = call(server, path="README.md")
     assert more["content"] and "publication_guidance" not in more and attempts == [1]
+
+def behavior_writer(identity, monkeypatch, *, question="How does charge(2) work?", read_only=False):
+    client, repo, _ = identity
+    (repo / "billing.py").write_text("def charge(n):\n    return 3 * n\n")
+    (repo / "tax.py").write_text("def charge(n):\n    return 4 * n\n")
+    saves = []
+
+    def store(trail, **kwargs):
+        saves.append(trail)
+        return {"stored": True}
+
+    monkeypatch.setattr(client, "push", store)
+    return TaskMCP(Workflow(client, "team", repo, read_only=read_only), question), saves
+
+
+def test_operation_cue_waits_for_matching_read_and_selection_is_explicit(identity, monkeypatch):
+    server, saves = behavior_writer(identity, monkeypatch)
+    wrong = call(server, path="settings.py")
+    assert "publication_guidance" not in wrong and "evidence_refs" not in wrong
+    right = call(server, path="billing.py")
+    assert right["publication_guidance"] == PUBLICATION_CUE
+    another = call(server, path="tax.py")
+    assert "publication_guidance" not in another
+    assert right["evidence_refs"] == ["read:" + right["evidence_ref"][:10]]
+    assert another["evidence_refs"] != right["evidence_refs"]
+    assert call(server, "publish", content="Triples n", applicability="billing",
+                evidence_refs=right["evidence_refs"])["stored"]
+    assert [s.ref for s in saves[0].sources] == ["billing.py"]
+
+
+@pytest.mark.parametrize("mode", ["unknown", "foreign", "mixed", "duplicate", "changed", "expired"])
+def test_single_read_selector_rechecks_evidence(identity, monkeypatch, mode):
+    server, saves = behavior_writer(identity, monkeypatch)
+    page = call(server, path="billing.py")
+    refs = page["evidence_refs"]
+    if mode == "unknown":
+        refs = ["read:invalid"]
+    elif mode == "foreign":
+        other, _ = behavior_writer(identity, monkeypatch)
+        refs = call(other, path="billing.py")["evidence_refs"]
+    elif mode == "mixed":
+        refs.append(page["evidence_ref"])
+    elif mode == "duplicate":
+        refs *= 2
+    elif mode == "changed":
+        (identity[1] / "billing.py").write_text("pass")
+    else:
+        server.evidence._observations.clear()
+    result = call(server, "publish", content="Rule", applicability="billing", evidence_refs=refs)
+    assert result["stored"] is False and not saves
+    assert call(server, path="settings.py")["content"]
+
+
+@pytest.mark.parametrize("question", ["Explain the behavior", "Explain charge(2) and tax(3)"])
+def test_ambiguous_question_preserves_first_read_cue(identity, monkeypatch, question):
+    server, _ = behavior_writer(identity, monkeypatch, question=question)
+    page = call(server, path="settings.py")
+    assert page["publication_guidance"] == PUBLICATION_CUE and "evidence_refs" not in page
+
+
+def test_no_reader_or_partial_selectors(identity, monkeypatch):
+    server, _ = behavior_writer(identity, monkeypatch, read_only=True)
+    page = call(server, path="billing.py")
+    assert "publication_guidance" not in page and "evidence_refs" not in page
+    assert server.finish_answer_publication(["x"], None)["reason"] == "publication_not_eligible"
+    writer, _ = behavior_writer(identity, monkeypatch)
+    assert "evidence_refs" not in call(writer, path="billing.py", end=1)
+
+
+@pytest.mark.parametrize("mode", ["valid", "skip", "bad_index", "results", "missing_line", "other_file", "stale"])
+def test_ordinary_host_selection_is_private_one_shot_and_scoped(identity, monkeypatch, mode):
+    server, saves = behavior_writer(identity, monkeypatch)
+    assert "finish_answer_publication" not in {t.name for t in asyncio.run(server.list_tools())}
+    page = call(server, path="billing.py")
+    facts = ["Triples n", "RESULTS=[6]"]
+    choice = dict(fact_indices=[0], applicability="billing", evidence_refs=page["evidence_refs"],
+                  cited_ranges=[["billing.py", 1, 2]])
+    if mode == "skip":
+        choice = None
+    elif mode == "bad_index":
+        choice["fact_indices"] = [False]
+    elif mode == "results":
+        choice["fact_indices"] = [1]
+    elif mode == "missing_line":
+        choice["cited_ranges"][0][-1] = 3
+    elif mode == "other_file":
+        choice["cited_ranges"][0][0] = "tax.py"
+    elif mode == "stale":
+        (identity[1] / "billing.py").write_text("pass")
+    result = server.finish_answer_publication(facts, choice)
+    assert result["stored"] == (mode == "valid")
+    assert server.finish_answer_publication(facts, choice)["reason"] == "publication_not_eligible"
+    assert not call(server, "publish", content="again", applicability="x", evidence_refs=page["evidence_refs"])["stored"]
+    assert len(saves) == int(mode == "valid")
+    if saves:
+        assert saves[0].content == "billing\nTriples n"
+    assert "publish" not in {t.name for t in asyncio.run(server.list_tools())}
+    assert call(server, path="settings.py")["content"]

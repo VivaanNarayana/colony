@@ -52,7 +52,7 @@ def _receive(stream):
     return json.loads(raw)
 
 
-def _serve(listener, key, adapter):
+def _serve(listener, key, adapter, definition_mode=None):
     connection, _ = listener.accept()
     with connection, connection.makefile('rwb') as stream:
         token = _receive(stream)
@@ -60,6 +60,15 @@ def _serve(listener, key, adapter):
             raise ValueError("Invalid terminal session")
         _send(stream, "ready")
         message = _receive(stream)
+        if definition_mode is not None:
+            from dataclasses import asdict
+            receipt = adapter.finish_definition(message if definition_mode == "defer" else None)
+            hint = adapter.published_definition
+            reply = {"receipt": receipt, "definition": asdict(hint) if hint else None}
+            if getattr(adapter, "pending_definition", None) is not None:
+                reply["pending"] = asdict(adapter.pending_definition)
+            _send(stream, reply)
+            return
         if message == "reserve_cited_save":
             reserved = adapter.reserve_terminal_publication()
             _send(stream, reserved)
@@ -74,14 +83,14 @@ def _serve(listener, key, adapter):
 
 
 @contextmanager
-def adapter_channel(adapter):
+def adapter_channel(adapter, *, definition_mode=None):
     """The native MCP client sees neither the address nor the session secret."""
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as executor:
         listener.bind(('127.0.0.1', 0))
         listener.listen(1)
         listener.settimeout(30)
         key = secrets.token_hex(32)
-        job = executor.submit(_serve, listener, key, adapter)
+        job = executor.submit(_serve, listener, key, adapter, definition_mode)
         yield [listener.getsockname()[1], key]
         # Keep the evidence session alive across native EOF, until the host decides.
         job.result()
@@ -130,6 +139,39 @@ class HostWriter:
             self.stream.close()
         if self.connection:
             self.connection.close()
+
+
+class DefinitionWriter(HostWriter):
+    """Diagnostic host. The native answer is never rewritten or reparsed as a save envelope."""
+
+    def __init__(self, *, prepare=False):
+        super().__init__("tool")
+        self.prepare_definition = prepare
+        self.definition_read = None
+
+    def finish(self, raw, timeout):
+        if self.sent:
+            raise ValueError("Definition decision already consumed")
+        self.sent = True
+        try:
+            answer = json.loads(raw, object_pairs_hook=_unique_fields)
+            if not isinstance(answer, dict) or set(answer) != {"facts", "sources"}:
+                answer = None
+        except (TypeError, ValueError, RecursionError):
+            answer = None
+        try:
+            self.connection.settimeout(timeout)
+            _send(self.stream, answer)
+            return _receive(self.stream)
+        except (OSError, ValueError, RecursionError):
+            return {"receipt": {"stored": False, "reason": "publication_outcome_unknown"}, "definition": None}
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate answer field")
+    return result
 
 
 def split(raw, *, indexed=False, cited_pages=None, bound_facts=False, normalize_citations=False):
