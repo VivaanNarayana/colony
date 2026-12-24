@@ -4404,6 +4404,8 @@ def test_module_learning_explains_calls_within_existing_prompt_budget(tmp_path, 
         return body.decode(), events
 
     body, events = render(ordered)
+    assert "No preamble. Answer without tools if these excerpts suffice." in body
+    assert "Only research missing dependencies." in body
     assert "Explain each call through the inputs" in body and "double-quoted strings" in body
     assert "show actual intermediate values" not in body
     assert instruction(ordered) in body and question in body
