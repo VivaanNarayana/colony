@@ -4258,6 +4258,7 @@ def test_reader_definition_preserves_lookup_boundaries(bench_team, tmp_path):
 
 def test_prepare_imports_read_only_batch(bench_team, tmp_path):
     from copy import deepcopy
+
     from scripts.token_evaluation.definition_read import prompt_events
     from scripts.token_evaluation.task_evidence import verified_reads
 
@@ -4326,6 +4327,7 @@ def test_prepare_imports_read_only_batch(bench_team, tmp_path):
 
 def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
     from copy import deepcopy
+
     from scripts.token_evaluation.definition_read import prompt_events
 
     homes, repo = bench_team
@@ -4379,6 +4381,7 @@ def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
 
 def test_module_spans_revalidate_location_and_citation(bench_team, tmp_path):
     from dataclasses import asdict
+
     from scripts.token_evaluation.definition_read import prompt_events
 
     homes, repo = bench_team
@@ -4399,8 +4402,9 @@ def test_module_spans_revalidate_location_and_citation(bench_team, tmp_path):
         assert record["spent"] == 3 and not record["publication"]
         assert server.prepare_module_spans() is None
         assert [p["start_line"] for p in record["module_spans"]] == [152, 1]
-        from scripts.token_evaluation import native
         from unittest.mock import patch
+
+        from scripts.token_evaluation import native
         protocol = {"research": {"max_calls": 6}, "output": {}}
         with patch.object(native, "instruction", return_value="JSON"):
             body, _, events = prompt_events(protocol, task, record, repo, files)
@@ -4459,7 +4463,7 @@ def test_module_spans_queued_receipt_requires_active_server(bench_team, tmp_path
         try:
             push = writer.workflow.client.push
 
-            def delayed(*args, **kwargs):
+            def delayed(*args, push=push, committed=committed, **kwargs):
                 key = push(*args, **kwargs)["id"] if committed else "a" * 32
                 return {"stored": False, "queued": True, "id": key}
 

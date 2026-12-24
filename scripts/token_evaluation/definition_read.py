@@ -150,6 +150,7 @@ def prompt_events(protocol, task, record, repo, files, *, lookup=None):
 
 def _import_event(batch, expected, key, remaining, repo, files, task):
     from colony.task_definitions import import_pages_valid
+
     from .task_evidence import verified_reads
 
     count = len(expected)
@@ -174,8 +175,10 @@ def _import_event(batch, expected, key, remaining, repo, files, task):
 
 def _module_events(protocol, task, record, repo, files, lookup):
     from pathlib import Path
+
     from colony import module_spans
     from colony.task_mcp import _question_prose
+
     from .initial_trace import verify_lookup
     from .research import Research
 

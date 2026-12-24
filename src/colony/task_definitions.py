@@ -158,7 +158,7 @@ def import_pages_valid(pages, expected):
     """Accept complete, bounded definitions only. A helper may itself need another read."""
     if not isinstance(pages, list) or len(pages) != len(expected):
         return False
-    for page, (path, symbols) in zip(pages, expected.items()):
+    for page, (path, symbols) in zip(pages, expected.items(), strict=True):
         if (not isinstance(page, dict) or page.get("path") != path or not page.get("evidence_ref")
                 or page.get("complete_file") is not True or page.get("start_line") != 1
                 or not isinstance(page.get("content"), str) or len(page["content"].encode()) > 2048
