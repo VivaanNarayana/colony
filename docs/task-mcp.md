@@ -696,11 +696,11 @@ investigate if preparation fails.
 
 In the evaluation adapter, add `--module-spans` to the prepared definition
 writer or reader and project the receipt with `definition_read.prompt_events`.
-For ordered results, a writer with verified excerpts explains how the
-inputs and relevant operations produce each return. Include requested
-qualifications and intermediate steps. When the excerpts suffice, answer
-directly without progress messages or confirmation calls. Research missing
-dependencies within the remaining budget. Read-only follow-ups keep their
-existing prompt.
+For ordered results, writers and read-only follow-ups with verified excerpts
+explain how the inputs and relevant operations produce each return. Include
+requested qualifications and intermediate steps. When the excerpts suffice,
+answer directly without progress messages or confirmation calls. Research
+missing dependencies within the remaining budget. Use JSON arrays with
+double-quoted strings in RESULTS.
 Keep the events and the original receipt for replay. The publication ID on
 the source receipt measures locator reuse separately from direct answer hits.

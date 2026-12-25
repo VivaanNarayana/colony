@@ -60,11 +60,11 @@ def project(record, task, repo, files, maximum, *, lookup=None):
     return frame, hint, {"type": "item.completed", "origin": "host_definition", "item": item}
 
 
-def _instructions(protocol, task, role, remaining, *, module_learning=False):
+def _instructions(protocol, task, role, remaining, *, module_excerpts=False):
     from .native import instruction
 
     # A general rule or a full trace can introduce claims unrelated to the requested calls.
-    if module_learning and protocol["output"].get("ordered_results"):
+    if module_excerpts and protocol["output"].get("ordered_results"):
         guidance = (
             "No preamble. Answer without tools if these excerpts suffice. "
             "Explain each call through the inputs, conditions and operations that determine its result. "
@@ -244,7 +244,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
         item["result"] = {"content": [{"type": "text", "text": json.dumps(v)} for v in payload]}
         events.append({"type": "item.completed", "origin": "host_definition", "item": item})
     role = "Read-only." if reader else "The host handles saving."
-    text = _instructions(protocol, task, role, left, module_learning=bool(pages) and not reader)
+    text = _instructions(protocol, task, role, left, module_excerpts=bool(pages))
     if pages:
         text += ("Copy each cite verbatim into sources, including imports and helpers. "
                  "Use these current excerpts directly. Only research missing dependencies.\n")

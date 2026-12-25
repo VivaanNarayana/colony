@@ -4379,7 +4379,7 @@ def test_definition_import_chain_stays_bounded(bench_team, tmp_path):
     assert cycle["spent"] == 3 and "next_import" not in cycle
 
 
-def test_module_learning_explains_calls_within_existing_prompt_budget(tmp_path, monkeypatch):
+def test_module_excerpts_explain_calls_within_existing_prompt_budget(tmp_path, monkeypatch):
     from scripts.token_evaluation import definition_read
     from scripts.token_evaluation.output import OUTPUT_CONTRACT, instruction
 
@@ -4423,8 +4423,18 @@ def test_module_learning_explains_calls_within_existing_prompt_budget(tmp_path, 
     assert "show actual intermediate values" in missing and "5 research units left" in missing
     lookup = dict(kind="lookup", outcome="ineligible", task_id="reader", suffix="",
                   question_sha256=hashlib.sha256(question.encode()).hexdigest())
-    reader, _ = render(ordered, lookup=lookup)
-    assert reader == previous.replace("The host handles saving.", "Read-only.")
+    for receipt in (record, dict(record, publication="a" * 32, spent=1, remaining=5)):
+        reader, reader_events = render(ordered, receipt, lookup)
+        legacy, legacy_events = render(output, receipt, lookup)
+        assert reader_events == legacy_events
+        assert "show actual intermediate values" in legacy
+        assert reader == body.replace("The host handles saving.", "Read-only.").replace(
+            "4 research units left", f"{receipt['remaining']} research units left"
+        )
+        assert_prompt_budget(monkeypatch, reader, legacy.replace(instruction(output), instruction(ordered)))
+
+    fallback, _ = render(ordered, dict(record, module_spans=[], spent=1, remaining=5), lookup)
+    assert fallback == missing.replace("The host handles saving.", "Read-only.")
 
 
 def test_module_spans_revalidate_location_and_citation(bench_team, tmp_path):
