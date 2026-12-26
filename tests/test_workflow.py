@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from conftest import post_to_app
 from cryptography.fernet import Fernet
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -452,8 +453,7 @@ def test_real_store_duplicate_preserves_age_and_rejects_conflicting_id(team, tmp
     client = Client(home)
 
     def post(url, **kwargs):
-        kwargs.pop("timeout", None)
-        return api.post(httpx.URL(url).path, **kwargs)
+        return post_to_app(api, url, **kwargs)
 
     monkeypatch.setattr(httpx, "post", post)
     source = Source(ref="build.py", content_hash=hashlib.sha256((repo / "build.py").read_bytes()).hexdigest())

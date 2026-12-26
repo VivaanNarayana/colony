@@ -1,5 +1,6 @@
 import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -29,3 +30,15 @@ def team(tmp_path):
 
 def auth(key):
     return {"Authorization": f"Bearer {token(key)}"}
+
+
+def post_to_app(api: TestClient, url: str, **kwargs) -> httpx.Response:
+    """Keep mocked httpx.post responses and status errors in the runtime client's types."""
+    kwargs.pop("timeout", None)
+    response = api.post(httpx.URL(url).path, **kwargs)
+    return httpx.Response(
+        response.status_code,
+        headers=response.headers.raw,
+        content=response.content,
+        request=httpx.Request("POST", url),
+    )

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
+from conftest import post_to_app
 from fastapi.testclient import TestClient
 
 from colony import context, git_client, mcp, store
@@ -47,7 +48,7 @@ def transport(tmp_path, monkeypatch):
     responses = []
 
     def post(url, **kwargs):
-        response = http.post(urlsplit(str(url)).path, json=kwargs.get("json"), headers=kwargs.get("headers"))
+        response = post_to_app(http, url, **kwargs)
         if urlsplit(str(url)).path == "/ask" and response.status_code == 200:
             responses.append(response.json())
         return response

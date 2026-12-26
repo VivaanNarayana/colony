@@ -3,6 +3,7 @@ import uuid
 
 import httpx
 import pytest
+from conftest import post_to_app
 from cryptography.fernet import Fernet
 
 from colony.cli import execute, parser
@@ -45,8 +46,7 @@ def test_offline_queue_scrub_encryption_retry_idempotent(team, tmp_path, monkeyp
     assert client.retry() == {"sent": 0, "pending": True}
 
     def online(url, **kwargs):
-        kwargs.pop("timeout", None)
-        return api.post(httpx.URL(url).path, **kwargs)
+        return post_to_app(api, url, **kwargs)
 
     monkeypatch.setattr(httpx, "post", online)
     assert client.retry() == {"sent": 1, "pending": False}
@@ -99,8 +99,7 @@ def test_capture_redacts_key_crossing_tail_boundary(team, tmp_path, monkeypatch,
     def post(url, **kwargs):
         if offline:
             raise httpx.ConnectError("offline")
-        kwargs.pop("timeout", None)
-        return api.post(httpx.URL(url).path, **kwargs)
+        return post_to_app(api, url, **kwargs)
 
     monkeypatch.setattr(httpx, "post", post)
     # Exactly ten bytes of the opening delimiter fall outside the retained tail.

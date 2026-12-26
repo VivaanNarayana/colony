@@ -696,5 +696,14 @@ investigate if preparation fails.
 
 In the evaluation adapter, add `--module-spans` to the prepared definition
 writer or reader and project the receipt with `definition_read.prompt_events`.
-Keep its events and the original receipt for replay. The publication ID on
+For ordered results, writers and read-only follow-ups with verified excerpts
+explain how the inputs and relevant operations produce each return. Include
+requested qualifications and intermediate steps. When the excerpts suffice,
+answer directly without progress messages or confirmation calls. Research
+missing dependencies within the remaining budget. Use JSON arrays with
+double-quoted strings in RESULTS. For ordered follow-ups, the reader selects
+one short Python check from the verified definition, such as which operand
+a boolean expression returns. This uses no additional reads and never
+executes source. Writers keep their existing instructions.
+Keep the events and the original receipt for replay. The publication ID on
 the source receipt measures locator reuse separately from direct answer hits.
