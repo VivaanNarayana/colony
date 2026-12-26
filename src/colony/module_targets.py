@@ -1,0 +1,171 @@
+"""Conservative routing for named Python calls. Never execute snippets or import modules."""
+
+import ast
+import re
+import symtable
+from pathlib import PurePosixPath
+
+from . import module_spans
+
+QUOTED = re.compile(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’")
+_CALL = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*\(")
+_WRAPPERS = {"list", "tuple", "sorted", "dict", "set", "items", "keys", "values"}
+_INTENT = re.compile(
+    r"\b(explain|evaluate|compute|returns?|results?|outputs?|yields?|what does)\b", re.I
+)
+
+
+def _module_path(module, paths):
+    base = module.replace(".", "/")
+    candidates = {
+        prefix + base + suffix for prefix in ("", "src/") for suffix in (".py", "/__init__.py")
+    }
+    folded = {c.casefold() for c in candidates}
+    matches = [p for p in paths if isinstance(p, str) and p.casefold() in folded]
+    if len(matches) == 1 and matches[0] in candidates and matches[0].endswith(base + ".py"):
+        return matches[0]
+
+
+def target(question, prose, paths):
+    """Return a bare name and optional mandatory path. Prose excludes quoted data."""
+    if (
+        not isinstance(question, str)
+        or len(question) > 8192
+        or "``" in question
+        or question.count("`") % 2
+    ):
+        return None
+    names = set()
+    for m in _CALL.finditer(prose):
+        name = m[1]
+        if name in _WRAPPERS:
+            continue
+        if prose[: m.start()].rstrip().endswith("."):
+            return None
+        names.add(name)
+    if "`" in question:
+        snippets = [m[0][1:-1] for m in QUOTED.finditer(question) if m[0].startswith("`")]
+        if len(snippets) != question.count("`") // 2 or not _INTENT.search(prose):
+            return None
+        for snippet in snippets:
+            if not snippet or len(snippet) > 512 or "\n" in snippet or "#" in snippet:
+                return None
+            try:
+                expr = ast.parse(snippet.strip(), mode="eval").body
+            except (SyntaxError, ValueError, RecursionError):
+                return None
+            if not isinstance(expr, ast.Call):
+                return None
+            # Only one direct call with data arguments, never arbitrary code or prose.
+            if any(
+                isinstance(n, (ast.Lambda, ast.NamedExpr, ast.comprehension, ast.JoinedStr))
+                or (isinstance(n, ast.Call) and n is not expr)
+                for n in ast.walk(expr)
+            ):
+                return None
+            name = ast.get_source_segment(snippet.strip(), expr.func)
+            if not name or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", name):
+                return None
+            names.add(name)
+    if len(names) != 1:
+        return None
+    (qualified,) = names
+    module, _, name = qualified.rpartition(".")
+    if len(name) > 64 or name in _WRAPPERS:
+        return None
+    path = _module_path(module, paths) if module else None
+    if module and not path:
+        return None
+    return name, path
+
+
+def dependency(raw, path, spans, paths):
+    """One visible, unconditional import binding and one direct global call."""
+    if len(spans) < 2 or len(spans) >= 4 or not paths:
+        return None
+    text = raw.decode()
+    try:
+        tree = ast.parse(text)
+        symbols = symtable.symtable(text, path, "exec")
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    root = next(
+        (
+            n
+            for n in tree.body
+            if isinstance(n, ast.FunctionDef) and module_spans._span(n) == spans[0]
+        ),
+        None,
+    )
+    if root is None or any(
+        isinstance(
+            n, (ast.Lambda, ast.ClassDef, ast.AsyncFunctionDef, ast.comprehension, ast.FunctionDef)
+        )
+        and n is not root
+        for n in ast.walk(root)
+    ):
+        return None
+    scopes = [
+        s
+        for s in symbols.get_children()
+        if s.get_name() == root.name and s.get_lineno() == root.lineno
+    ]
+    if len(scopes) != 1:
+        return None
+    calls = {
+        n.func.id
+        for stmt in root.body
+        for n in ast.walk(stmt)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    calls &= set(scopes[0].get_globals())
+    candidates = []
+    if any(isinstance(n, ast.alias) and n.name == "*" for n in ast.walk(tree)):
+        return None
+    for node in tree.body:
+        if (
+            not isinstance(node, ast.ImportFrom)
+            or not node.module
+            or module_spans._span(node) not in spans
+        ):
+            continue
+        for alias in node.names:
+            local = alias.asname or alias.name
+            if local not in calls:
+                continue
+            if sum(local in module_spans._bindings(n) for n in ast.walk(tree)) != 1:
+                return None
+            if symbols.lookup(local).is_assigned():
+                return None
+            if node.level:
+                parts = PurePosixPath(path).parent.parts
+                if node.level > len(parts) or (parts[0] == "src" and node.level >= len(parts)):
+                    return None
+                base = "/".join(
+                    (*parts[: len(parts) - node.level + 1], node.module.replace(".", "/"))
+                )
+                matches = [
+                    p
+                    for p in paths
+                    if isinstance(p, str)
+                    and p.casefold()
+                    in {(base + ".py").casefold(), (base + "/__init__.py").casefold()}
+                ]
+                resolved = base + ".py" if matches == [base + ".py"] else None
+            else:
+                resolved = _module_path(node.module, paths)
+            if resolved and resolved != path:
+                candidates.append((resolved, alias.name, module_spans._span(node)))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def helper_range(root, spans, helper, name):
+    """Keep the combined 6,400-byte ceiling and one range for the helper."""
+    plan = module_spans.plan(helper, name, 1)
+    if plan:
+        lines = root.decode().splitlines()
+        size = sum(len(line.encode()) + 1 for a, b in spans for line in lines[a - 1 : b])
+        a, b = plan[0]
+        size += sum(len(line.encode()) + 1 for line in helper.decode().splitlines()[a - 1 : b])
+        if size <= 6400:
+            return a, b

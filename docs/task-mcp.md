@@ -707,3 +707,84 @@ a boolean expression returns. This uses no additional reads and never
 executes source. Writers keep their existing instructions.
 Keep the events and the original receipt for replay. The publication ID on
 the source receipt measures locator reuse separately from direct answer hits.
+
+## Lean Python module workflow
+
+For a trusted task host, call `prepare_module_spans(lean=True)` before starting
+stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
+prepared definition writer or reader. This option changes evidence preparation
+and prompt rendering. It does not switch providers or launch a new client.
+Keep the original question, authorized file scope, task and receipt for
+`definition_read.prompt_events`. New receipts carry `module-v2` or `lean-v2`.
+The replay path still recognizes earlier unversioned module receipts.
+
+Both new profiles recognize whitespace before a call and simple inline
+Markdown calls in explanation requests. A qualified name must agree with a
+unique authorized module under the repository or its `src` directory.
+Ambiguous calls, unsupported expressions and explicit refresh requests leave
+the task with ordinary research. A name match suggests a location. It gives
+no assurance about the behavior of a dynamically dispatched call.
+
+The lean profile uses Python scope information to skip unrelated global
+declarations shadowed by locals. It keeps defaults and decorators and
+preserves each delivered range verbatim. When a slot is free, it can follow
+one direct, unshadowed import to a local Python function, including a relative
+import or alias. The anchor, binding, related declarations and helper share
+the four-range and 6,400-byte limits. A helper attempt costs one unit and
+leaves at least one unit for further investigation. An oversized or unresolved
+helper produces a charged, failed read in replay. The caller remains available
+with a missing-helper warning. Changes or lost authorization during delivery
+withhold the prepared evidence.
+
+For publication the host requires the caller, import and helper citations
+when a helper was supplied. It saves a structural location with both file
+fingerprints. Keep the resulting definition in the same trusted workspace
+history. Reuse checks the original active publication, both source bindings
+and current bytes. It reads fresh ranges and never reuses the model's
+explanation. A stale linked helper can consume research units before the
+host falls back. Do not reset the budget.
+
+### Using a small worker directly
+
+`colony.lean.run(server, generate)` is an optional Python integration. Use a
+fresh TaskMCP with the same trusted startup inventory, admission, authorized
+path, search and remaining-balance callbacks as the module host. The server
+must belong to the current question only. The caller chooses a generation
+backend approved for the repository. No provider SDK or credential is added.
+
+```python
+from colony.lean import run
+
+result = run(server, generate)
+if result["answer"] is not None:
+    # Send the final answer before attempting optional publication.
+    deliver(result["answer"])
+    if not server.workflow.read_only:
+        receipt = server.finish_definition(result["answer"])
+else:
+    # Continue with the same evidence session and remaining research units.
+    continue_research(server, result["fallback"])
+```
+
+Implement `generate(request)` to return a pair of a decoded response and
+per-generation usage. The request includes stable instructions, the answer
+and read schemas, question, remaining allowance, missing-helper status and
+a list of untrusted `cite` and `code` pairs. Supply either a final object
+with nonempty `facts` and all visible citation strings in `sources`, or
+`{"read":{"path":"pkg/helpers.py","start":12,"end":20}}` when a read schema
+is present. Only authorized, new ranges of at most 120 lines are accepted.
+Later reads that cover earlier supplemental ranges replace their text in
+subsequent requests. The audit keeps all original observations and costs.
+The worker has no publication, execution or network tool. Schema and citation
+checks cannot establish correctness. Preserve independent review.
+
+Return usage with integer `input_tokens`, `cached_input_tokens` and
+`output_tokens` for that call, or `None` for unknown usage. The result
+contains private preparation and read receipts and a generation list with
+input bytes and usage. Keep those records with the host. Input bytes measure
+local serialization only. Never convert missing usage to zero. For native
+CLI logs, `scripts.token_evaluation.usage.turn_breakdown(path)` reports the
+available per-turn counters, which can aggregate several generations.
+Compare the same host with memory enabled and disabled before attributing
+any savings to storage. Keep failed attempts, fallback work and writer
+costs in comparisons.

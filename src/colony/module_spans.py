@@ -3,6 +3,7 @@
 import ast
 import hashlib
 import re
+import symtable
 
 from .task_definitions import _full_citation
 from .validation import MAX_SOURCE_BYTES
@@ -31,10 +32,16 @@ def active(client, hint):
     """Require the original unchanged publication and its authorized source binding."""
     try:
         record = client.memory_inspect(hint.publication, hint.namespace)
-        source, = record["sources"]
+        sources = record["sources"]
+        expected = {hint.path: hint.digest}
+        if hint.helper:
+            if not hint.helper_digest or hint.helper == hint.path:
+                return False
+            expected[hint.helper] = hint.helper_digest
         return (record["id"] == hint.publication and record["namespace"] == hint.namespace
                 and record["memory"]["state"] == "active" and record["memory"]["revision"] == 0
-                and source["ref"] == hint.path and source["content_hash"] == hint.digest)
+                and len(sources) == len(expected)
+                and {s["ref"]: s["content_hash"] for s in sources} == expected)
     except Exception:
         # Memory is optional. Missing pull permission, expired data or transport errors are misses.
         return False
@@ -55,7 +62,20 @@ def _span(node):
     return (decorators[0].lineno if decorators else node.lineno), node.end_lineno
 
 
-def plan(raw, name, limit):
+def _scope_globals(text, node):
+    # Nested scopes and comprehensions can capture other globals. Keep the broad
+    # plan in those cases rather than subtracting names from the wrong scope.
+    try:
+        scopes = [s for s in symtable.symtable(text, "<source>", "exec").get_children()
+                  if s.get_name() == node.name and s.get_lineno() == node.lineno]
+        if len(scopes) == 1 and not scopes[0].get_children():
+            return set(scopes[0].get_globals())
+    except (SyntaxError, ValueError, RecursionError):
+        pass
+    return None
+
+
+def plan(raw, name, limit, *, scoped=False):
     """Anchor first, then bounded module dependencies. Never certify behavioral completeness."""
     if len(raw) > MAX_SOURCE_BYTES or not 1 <= limit <= 4:
         return []
@@ -97,9 +117,17 @@ def plan(raw, name, limit):
         loaded = {n.id for stmt in body for n in ast.walk(stmt)
                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
         if isinstance(node, ast.FunctionDef):
-            loaded.update(n.id for expr in node.args.defaults + node.args.kw_defaults if expr
+            defaults = node.args.defaults + node.args.kw_defaults
+            if scoped:
+                global_names = _scope_globals(text, node)
+                if global_names is not None:
+                    loaded &= global_names
+                # Defaults and decorators run in the defining scope.
+                defaults = defaults + node.decorator_list
+            loaded.update(n.id for expr in defaults if expr
                           for n in ast.walk(expr) if isinstance(n, ast.Name))
-            loaded -= {n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)}
+            if not scoped:
+                loaded -= {n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)}
         for dep in tree.body:
             if len(selected) >= 16:
                 break
@@ -112,7 +140,7 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def selection(name, page, answer):
+def selection(name, page, answer, dependency=None):
     if not (isinstance(answer, dict) and isinstance(answer.get("facts"), list) and answer["facts"]
             and all(isinstance(f, str) and f.strip() for f in answer["facts"])
             and isinstance(answer.get("sources"), list)):
@@ -120,7 +148,18 @@ def selection(name, page, answer):
     path, a, b = page["path"], page["start_line"], page["end_line"]
     if not any(_full_citation(c, path, b, a) for c in answer["sources"]):
         return None
-    return [f"{name} is defined in {path} (lines {a}-{b})."], {
+    fact = f"{name} is defined in {path} (lines {a}-{b})."
+    refs, ranges = [page["evidence_ref"]], [[path, a, b]]
+    if dependency:
+        binding, helper = dependency
+        for item in (binding, helper):
+            ref, start, end = item["path"], item["start_line"], item["end_line"]
+            if not any(_full_citation(c, ref, end, start) for c in answer["sources"]):
+                return None
+            ranges.append([ref, start, end])
+            refs.append(item["evidence_ref"])
+        fact += f" Imported definition in {ref} (lines {start}-{end}), bound at {path}:{binding['start_line']}."
+    return [fact], {
         "fact_indices": [0], "applicability": f"Definition of {name}",
-        "evidence_refs": [page["evidence_ref"]], "cited_ranges": [[path, a, b]],
+        "evidence_refs": refs, "cited_ranges": ranges,
     }

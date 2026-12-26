@@ -221,20 +221,33 @@ def _import_event(batch, expected, key, remaining, repo, files, task):
 def _module_events(protocol, task, record, repo, files, lookup):
     from pathlib import Path
 
-    from colony import module_spans
+    from colony import module_spans, module_targets
     from colony.task_mcp import _question_prose
 
     from .initial_trace import verify_lookup
     from .research import Research
 
     maximum = protocol["research"]["max_calls"]
-    name = module_spans.operation(_question_prose(task["question"]))
+    profile = record.get("profile")
+    fields = {"module_spans", "publication", "spent", "remaining"}
+    required = None
+    skipped = record.get("skipped_helper") is True
+    if skipped:
+        require(profile == "lean-v2" and record.get("module_spans"), "Invalid skipped helper")
+        fields.add("skipped_helper")
+    if "profile" in record:
+        require(profile in ("module-v2", "lean-v2"), "Unknown module profile")
+        fields.add("profile")
+        name, required = module_targets.target(task["question"], _question_prose(task["question"]), files) or (None, None)
+    else:
+        # Historical receipts used only unquoted prose.
+        name = module_spans.operation(_question_prose(task["question"]))
     reader = lookup is not None
     if reader:
         verify_lookup(lookup, lookup["task_id"], task["question"])
         require(lookup["outcome"] == "ineligible", "Unexpected answer hit")
     require(name and not task.get("host_intent") and task["phase"] == ("reuse" if reader else "learn")
-            and set(record) == {"module_spans", "publication", "spent", "remaining"}, "Unexpected host task")
+            and set(record) == fields, "Unexpected host task")
     pages, publication = record["module_spans"], record["publication"]
     left, spent = record["remaining"], record["spent"]
     require(type(spent) is int and type(left) is int and spent + left == maximum and 1 <= left < maximum
@@ -242,10 +255,11 @@ def _module_events(protocol, task, record, repo, files, lookup):
                                                                      and len(publication) == 32)),
             "Invalid source budget or publication")
     events, frame = [], ""
-    overhead = spent - len(pages)
+    overhead = spent - len(pages) - int(skipped)
+    failed_path = None
     if pages:
         path = pages[0]["path"]
-        require(path in files and (overhead == 0 if publication else overhead in (1, 2)),
+        require(path in files and (not required or path == required) and (overhead == 0 if publication else overhead in (1, 2)),
                 "Invalid source route")
         if not publication:
             def search(query):
@@ -254,12 +268,25 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
             require(module_spans.discover(search, name) == path, "Definition discovery mismatch")
         raw = Research(Path(repo), files=files)._path(path).read_bytes()
-        plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1))
-        require(len(plan) == len(pages), "Incomplete excerpt plan")
+        plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=profile == "lean-v2")
+        require(plan, "No matching definition")
+        paths = [path] * len(plan)
+        if profile == "lean-v2" and maximum - overhead - len(plan) > 1:
+            link = module_targets.dependency(raw, path, plan, files)
+            if link:
+                dep, symbol, _ = link
+                helper = Research(Path(repo), files=files)._path(dep).read_bytes()
+                interval = module_targets.helper_range(raw, plan, helper, symbol)
+                if interval:
+                    plan.append(interval)
+                    paths.append(dep)
+                else:
+                    failed_path = dep
+        require(skipped == bool(failed_path) and len(plan) == len(pages), "Incomplete excerpt plan")
     else:
         plan = [(1, 1)]
     for i, ((a, b), page) in enumerate(zip(plan, pages or [None], strict=True)):
-        args = {"path": path, "start": a, "end": b} if page else {"path": "def:" + name}
+        args = {"path": paths[i], "start": a, "end": b} if page else {"path": "def:" + name}
         item = dict(id=f"host-range-{i}", type="mcp_tool_call", server="colony", tool="read",
                     arguments=args, status="completed" if page else "failed")
         payload = []
@@ -272,11 +299,27 @@ def _module_events(protocol, task, record, repo, files, lookup):
             frame += _cited_source(visible)
         units = (1 if i else overhead + 1) if page else spent
         budget = dict(admitted=units, denied=0, succeeded=units if page else 0,
-                      remaining=left + len(pages) - i - 1 if page else left)
+                      remaining=left + len(pages) + int(skipped) - i - 1 if page else left)
         payload.append({"research_budget": budget})
         item["result"] = {"content": [{"type": "text", "text": json.dumps(v)} for v in payload]}
         events.append({"type": "item.completed", "origin": "host_definition", "item": item})
+    if skipped:
+        budget = dict(admitted=1, denied=0, succeeded=0, remaining=left)
+        payload = {"type": "text", "text": json.dumps({"research_budget": budget})}
+        item = dict(id="host-helper", type="mcp_tool_call", server="colony", tool="read",
+                    arguments={"path": failed_path}, status="failed", result={"content": [payload]})
+        events.append({"type": "item.completed", "origin": "host_definition", "item": item})
     role = "Read-only." if reader else "The host handles saving."
+    if profile == "lean-v2" and pages:
+        from colony.lean import instructions
+
+        from .native import instruction
+
+        reminder = _reuse_check(pages[0]["content"]) if reader and protocol["output"].get("ordered_results") else ""
+        if skipped:
+            reminder += " Imported helper unavailable. Research missing behavior."
+        text = instructions(instruction(protocol["output"]), role, left, task["question"], reminder)
+        return (text + frame).encode(), "", events
     text = _instructions(
         protocol, task, role, left, module_excerpts=bool(pages),
         reader_source=pages[0]["content"] if reader and pages else None,

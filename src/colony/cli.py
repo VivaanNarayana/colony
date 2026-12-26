@@ -207,6 +207,9 @@ def parser():
     install.add_argument("--read-only", action="store_true")
     install.add_argument("--repository-id", help="Enable Git-aware project workflow")
     _context_budget_flags(install)
+    for command in (mcp, install):
+        command.add_argument("--routine-tools", action="store_true",
+                             help="Omit memory management tools without imposing a response budget")
     for action in ("status", "uninstall"):
         command = actions.add_parser(action)
         command.add_argument("--repo", type=Path, required=True)
@@ -487,6 +490,7 @@ def execute(args):
             workflow_repo=args.workflow_repo,
             workflow_read_only=args.workflow_read_only,
             workflow_repository_id=args.workflow_repository_id,
+            **({"routine_tools": True} if args.routine_tools else {}),
             **budget_options,
         )
         return None
@@ -500,6 +504,7 @@ def execute(args):
             namespace=getattr(args, "ns", None),
             dry_run=getattr(args, "dry_run", False),
             read_only=getattr(args, "read_only", False),
+            **({"routine_tools": True} if getattr(args, "routine_tools", False) else {}),
             repository_id=getattr(args, "repository_id", None),
             **budget_options,
         )

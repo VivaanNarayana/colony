@@ -34,6 +34,9 @@ WORKFLOW_GUIDANCE = (
     "republish to restore a retired memory. Do not run lookups for greetings, progress updates "
     "or every low-level tool call."
 )
+ROUTINE_GUIDANCE = WORKFLOW_GUIDANCE.replace(
+    "use the dedicated memory tools", "use colony memory commands or full MCP"
+)
 
 # Adaptive guidance is intentionally separate: legacy connections keep their policy.
 _ADAPTIVE_LOOKUP_GUIDANCE = (

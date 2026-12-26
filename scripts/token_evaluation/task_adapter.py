@@ -251,11 +251,14 @@ def main():
     guidance.add_argument('--standalone-source-guidance', action='store_true')
     parser.add_argument('--definition-mode', choices=('defer', 'suppress'))
     parser.add_argument('--module-spans', action='store_true')
+    parser.add_argument('--lean-module', action='store_true', help='Compact verified module prompts and one local helper')
     parser.add_argument('--prepare-definition', action='store_true')
     parser.add_argument('--definition-reader', action='store_true')
     parser.add_argument('--prepare-imports', action='store_true')
     parser.add_argument('--prior-definitions', type=json.loads, default=[])
     args = parser.parse_args()
+    if args.lean_module and not args.module_spans:
+        parser.error("Lean preparation requires --module-spans")
     if args.module_spans and not (args.definition_reader or (args.definition_mode and args.prepare_definition)):
         parser.error("Module spans require a prepared definition host")
     if args.prepare_imports and not args.definition_reader:
@@ -342,7 +345,7 @@ def main():
                 with terminal.adapter_channel(server, definition_mode=args.definition_mode) as endpoint:
                     packet = {"trace": None, "channel": endpoint}
                     if args.prepare_definition:
-                        packet["definition_read"] = (server.prepare_module_spans() if args.module_spans
+                        packet["definition_read"] = (server.prepare_module_spans(lean=args.lean_module) if args.module_spans
                                                      else await server.prepare_definition_read())
                     print(json.dumps(packet), flush=True)
                     await server.run_stdio_async()
@@ -368,7 +371,7 @@ def main():
                 if args.definition_reader:
                     if args.module_spans:
                         # A location is never an answer hit. Account for it on the source receipt.
-                        packet['outcome'], page = 'ineligible', server.prepare_module_spans()
+                        packet['outcome'], page = 'ineligible', server.prepare_module_spans(lean=args.lean_module)
                     else:
                         packet['outcome'], page = await server.prepare_definition_lookup(
                             deliver, prepare_imports=args.prepare_imports, **options)

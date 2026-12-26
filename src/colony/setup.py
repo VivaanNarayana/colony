@@ -17,6 +17,7 @@ from colony.models import ContextBudget
 from colony.workflow import (
     ADAPTIVE_READ_ONLY_WORKFLOW_GUIDANCE,
     ADAPTIVE_WORKFLOW_GUIDANCE,
+    ROUTINE_GUIDANCE,
     WORKFLOW_GUIDANCE,
 )
 
@@ -330,6 +331,7 @@ def setup_codex(
     read_only: bool = False,
     repository_id: str | None = None,
     context_budget: ContextBudget | None = None,
+    routine_tools: bool = False,
 ) -> dict:
     """Preview/apply owned project config and guidance; status/removal need no identity."""
     if action not in {"install", "status", "uninstall"}:
@@ -412,6 +414,8 @@ def setup_codex(
             "--workflow-repo",
             str(repo),
         ]
+        if routine_tools:
+            arguments.append("--routine-tools")
         if read_only:
             arguments.append("--workflow-read-only")
         if repository_id is not None:
@@ -442,7 +446,7 @@ def setup_codex(
         if instruction_owners and instruction_owners[0] != effective:
             raise ValueError("Instructions are shadowed; remove existing setup before reinstalling")
         mode = "read-only; never publish" if read_only else "publish new evidence-backed findings"
-        policy = WORKFLOW_GUIDANCE
+        policy = ROUTINE_GUIDANCE if routine_tools else WORKFLOW_GUIDANCE
         if context_budget is not None:
             if not read_only:
                 mode = "publish eligible new findings"

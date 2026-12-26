@@ -2,7 +2,27 @@
 
 import json
 
+from colony.product_value import FIELDS, MAX_BYTES, _native_usage_bytes
 from colony.product_value import native_usage as _shared_native_usage
+from colony.report_io import bounded_bytes, decode
+
+
+def turn_breakdown(path):
+    """Validated native turns, never inferred generations. No content or identifiers."""
+    raw = bounded_bytes(path, MAX_BYTES)
+    totals = _native_usage_bytes(raw)
+    turns = []
+    for line in raw.decode("utf-8").splitlines():
+        event = decode(line)
+        if event["type"] not in ("turn.completed", "turn.failed"):
+            continue
+        usage = event.get("usage") or {}
+        row = {field: usage.get(field) for field in FIELDS}
+        i, c, o = (row[field] for field in FIELDS)
+        gross = i + o if i is not None and o is not None else None
+        turns.append(dict(row, status=event["type"], gross_tokens=gross,
+                          uncached_input_plus_output=gross - c if gross is not None and c is not None else None))
+    return {"usage_complete": totals["usage_complete"], "turns": turns}
 
 
 def message_counts(events):
