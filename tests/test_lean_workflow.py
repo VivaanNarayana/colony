@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import sys
 import time
 import tomllib
 
@@ -344,7 +345,7 @@ def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
     question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
     server, repo, files = session(question, reader=reader)
     receipt = server.prepare_module_spans(lean=True)
-    assert receipt["profile"] == "lean-v3" and len(receipt["module_spans"]) == 3
+    assert receipt["profile"] == "lean-v4" and len(receipt["module_spans"]) == 3
     if not reader:
         task = dict(question=question, phase="learn")
         prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
@@ -433,3 +434,100 @@ def test_native_ordered_handoff_rejects_missing_result(monkeypatch):
     monkeypatch.setattr(terminal, "_receive", lambda stream: {})
     writer.finish('{"facts":["answer"],"sources":["a.py:1-2"]}', 2)
     assert sent == [None]
+
+
+@pytest.mark.parametrize("header", ["pick(x):", "pick[T](x: T):", "pick [", "pick\t("])
+def test_discovery_one_literal_search_with_exact_name(header):
+    queries = []
+
+    def search(query):
+        queries.append(query)
+        return [
+            ("nested.py", ["1:     def pick[T](x):", "2: def pickle(x):", "3: def pick_more(x):"]),
+            ("notes.md", ["1: def pick(x):"]),
+            ("impl.py", ["4: def " + header]),
+        ]
+
+    assert module_spans.discover(search, "pick") == "impl.py"
+    assert queries == ["def pick"]
+
+
+def test_discovery_declines_mixed_ambiguity_and_truncation():
+    ordinary = ("one.py", ["1: def pick(x):"])
+    generic = ("two.py", ["1: def pick[T](x):"])
+    assert module_spans.discover(lambda _: [ordinary, generic], "pick") is None
+    noise = ("noise.py", ["1: def pickle():"] * 119)
+    assert module_spans.discover(lambda _: [noise, generic], "pick") is None
+    assert module_spans.discover(lambda _: [("x.py", ["1: def picker[T](x):"])], "pick") is None
+    assert not module_spans.plan(b"def pick[broken(:\n", "pick", 1)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires Python 3.12")
+@pytest.mark.parametrize("reader", [False, True])
+@pytest.mark.parametrize("lean_mode", [False, True])
+def test_generic_preparation_charges_once_and_replays(session, reader, lean_mode):
+    _, repo, _ = session()
+    code = (
+        "def pick[\n    T: (int, str),\n](items: list[T], index: int) -> T:\n"
+        "    return items[index]\n"
+    )
+    (repo / "info.py").write_bytes(code.encode())
+    question = "Explain each result. pick([1, 2], 0); pick([3, 4], 1)"
+    server, _, files = session(question, reader=reader, limit=3)
+    record = server.prepare_module_spans(lean=lean_mode)
+    assert (record["spent"], record["remaining"], server._read_remaining()) == (2, 1, 1)
+    (page,) = record["module_spans"]
+    assert page["content"] == code.rstrip() and (page["start_line"], page["end_line"]) == (1, 4)
+    lookup = None
+    if reader:
+        lookup = dict(
+            kind="lookup",
+            outcome="ineligible",
+            task_id="r",
+            suffix="",
+            question_sha256=hashlib.sha256(question.encode()).hexdigest(),
+        )
+    task = dict(question=question, phase="reuse" if reader else "learn")
+    protocol = dict(PROTOCOL, research={"max_calls": 3})
+    body, _, events = prompt_events(protocol, task, record, repo, files, lookup=lookup)
+    assert b"info.py:1-4" in body and len(events) == 1
+    old = dict(record, profile="lean-v3" if lean_mode else "module-v2")
+    with pytest.raises(ValueError, match="discovery mismatch"):
+        prompt_events(protocol, task, old, repo, files, lookup=lookup)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="PEP 695 requires Python 3.12")
+def test_generic_caller_follows_only_global_helper(session):
+    _, repo, _ = session()
+    header = b"from .maths import twice as scale\n\ndef bump[T](n: T):\n"
+    path = repo / "pkg/app.py"
+    path.write_bytes(header + b"    return scale(n)+1\n")
+    server, _, files = session()
+    record = server.prepare_module_spans(lean=True)
+    assert [p["path"] for p in record["module_spans"]] == [
+        "pkg/app.py",
+        "pkg/app.py",
+        "pkg/maths.py",
+    ]
+    task = dict(question=server.question, phase="learn")
+    body, _, _ = prompt_events(PROTOCOL, task, record, repo, files)
+    assert b"pkg/maths.py:1-2" in body
+    shadow = header + b"    scale = n\n    return scale(1)\n"
+    assert module_spans.plan(shadow, "bump", 4, scoped=True) == [(3, 5)]
+
+
+def test_legacy_search_replays_when_new_prefix_is_ambiguous(session):
+    _, repo, _ = session()
+    (repo / "info.py").write_bytes(b"def bump[T](x): return x\n")
+    server, _, files = session()
+    search = server.definition_search
+    server.definition_search = lambda q: search(q + "(")
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="learn")
+    body, _, _ = prompt_events(PROTOCOL, task, dict(record, profile="lean-v3"), repo, files)
+    assert b"pkg/app.py:3-4" in body
+    with pytest.raises(ValueError, match="discovery mismatch"):
+        prompt_events(PROTOCOL, task, record, repo, files)
+    current, _, _ = session()
+    refused = current.prepare_module_spans(lean=True)
+    assert refused["spent"] == 1 and refused["module_spans"] == []

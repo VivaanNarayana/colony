@@ -229,7 +229,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
     maximum = protocol["research"]["max_calls"]
     profile = record.get("profile")
-    lean = profile in ("lean-v2", "lean-v3")
+    lean = profile in ("lean-v2", "lean-v3", "lean-v4")
     fields = {"module_spans", "publication", "spent", "remaining"}
     required = None
     skipped = record.get("skipped_helper") is True
@@ -237,7 +237,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
         require(lean and record.get("module_spans"), "Invalid skipped helper")
         fields.add("skipped_helper")
     if "profile" in record:
-        require(profile == "module-v2" or lean, "Unknown module profile")
+        require(profile in ("module-v2", "module-v3") or lean, "Unknown module profile")
         fields.add("profile")
         name, required = module_targets.target(task["question"], _question_prose(task["question"]), files) or (None, None)
     else:
@@ -267,7 +267,8 @@ def _module_events(protocol, task, record, repo, files, lookup):
                 blocks = [json.loads(b.text) for b in Research(Path(repo), files=files).search(query)]
                 return [(b["path"], b["matches"]) for b in blocks]
 
-            require(module_spans.discover(search, name) == path, "Definition discovery mismatch")
+            legacy = profile not in ("module-v3", "lean-v4")
+            require(module_spans.discover(search, name, legacy=legacy) == path, "Definition discovery mismatch")
         raw = Research(Path(repo), files=files)._path(path).read_bytes()
         plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=lean)
         require(plan, "No matching definition")
@@ -319,7 +320,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
         reminder = _reuse_check(pages[0]["content"]) if reader and protocol["output"].get("ordered_results") else ""
         if skipped:
             reminder += " Imported helper unavailable. Research missing behavior."
-        checked = profile == "lean-v3"
+        checked = profile in ("lean-v3", "lean-v4")
         text = instructions(instruction(protocol["output"]), role, left, task["question"], reminder,
                             checked=checked, ordered=checked and protocol["output"].get("ordered_results"))
         return (text + frame).encode(), "", events

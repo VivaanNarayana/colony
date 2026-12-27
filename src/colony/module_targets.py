@@ -125,12 +125,8 @@ def dependency(raw, path, spans, paths):
         for n in ast.walk(root)
     ):
         return None
-    scopes = [
-        s
-        for s in symbols.get_children()
-        if s.get_name() == root.name and s.get_lineno() == root.lineno
-    ]
-    if len(scopes) != 1:
+    scope = module_spans.function_scope(symbols, root)
+    if scope is None:
         return None
     calls = {
         n.func.id
@@ -138,7 +134,7 @@ def dependency(raw, path, spans, paths):
         for n in ast.walk(stmt)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     }
-    calls &= set(scopes[0].get_globals())
+    calls &= set(scope.get_globals())
     candidates = []
     if any(isinstance(n, ast.alias) and n.name == "*" for n in ast.walk(tree)):
         return None

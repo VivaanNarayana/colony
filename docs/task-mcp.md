@@ -715,9 +715,18 @@ stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
 prepared definition writer or reader. This option changes evidence preparation
 and prompt rendering. It does not switch providers or launch a new client.
 Keep the original question, authorized file scope, task and receipt for
-`definition_read.prompt_events`. New receipts carry `module-v2` or `lean-v3`.
-Replay retains the original prompt for `lean-v2` and supports unversioned
-module receipts. A prose boundary such as "Explain each result. f(1)" can
+`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v4`.
+Replay preserves the original search and prompt for earlier profiles,
+including unversioned module receipts.
+
+A single charged search for `def name` now covers both `def name(...)`
+and generic definitions such as `def name[T](...)`. The host checks the
+name boundary and verifies the definition in the parsed source. Ambiguous
+paths, truncated searches and syntax unsupported by the host interpreter
+fall back to ordinary research. Python 3.12 or later is needed to parse
+PEP 695 type parameters.
+
+A prose boundary such as "Explain each result. f(1)" can
 start a call. Ambiguous qualifiers such as `pkg . f(1)` still fall back.
 
 For ordered questions, pass `result_position="last"` or `"first"` to

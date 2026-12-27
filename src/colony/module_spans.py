@@ -19,12 +19,18 @@ def operation(question):
             return name
 
 
-def discover(search, name):
-    blocks = search("def " + name + "(")
+def discover(search, name, *, legacy=False):
+    """Find a unique candidate in one charged literal search. plan() verifies the AST."""
+    prefix = "def " + name
+    # Old receipts must replay the narrower query, including its truncation boundary.
+    query = prefix + "(" if legacy else prefix
+    blocks = search(query)
     if sum(len(lines) for _, lines in blocks) >= 120:
         return None
+    # Check the delimiter locally so a longer name, method or call cannot win.
+    header = re.compile(re.escape(prefix) + (r"\(" if legacy else r"[ \t]*[(\[]"))
     paths = {path for path, lines in blocks if re.fullmatch(r"[\w./-]+\.py", path)
-             and any(line.partition(": ")[2].startswith("def " + name + "(") for line in lines)}
+             and any(header.match(line.partition(": ")[2]) for line in lines)}
     return next(iter(paths)) if len(paths) == 1 else None
 
 
@@ -62,14 +68,26 @@ def _span(node):
     return (decorators[0].lineno if decorators else node.lineno), node.end_lineno
 
 
+def function_scope(symbols, node):
+    """Locate the function body, descending through PEP 695's type parameter scope."""
+    def match(parent):
+        matches = [s for s in parent.get_children()
+                   if s.get_name() == node.name and s.get_lineno() == node.lineno]
+        return matches[0] if len(matches) == 1 else None
+
+    scope = match(symbols)
+    if scope is not None and getattr(node, "type_params", ()) and not isinstance(scope, symtable.Function):
+        scope = match(scope)
+    return scope if isinstance(scope, symtable.Function) else None
+
+
 def _scope_globals(text, node):
     # Nested scopes and comprehensions can capture other globals. Keep the broad
     # plan in those cases rather than subtracting names from the wrong scope.
     try:
-        scopes = [s for s in symtable.symtable(text, "<source>", "exec").get_children()
-                  if s.get_name() == node.name and s.get_lineno() == node.lineno]
-        if len(scopes) == 1 and not scopes[0].get_children():
-            return set(scopes[0].get_globals())
+        scope = function_scope(symtable.symtable(text, "<source>", "exec"), node)
+        if scope is not None and not scope.get_children():
+            return set(scope.get_globals())
     except (SyntaxError, ValueError, RecursionError):
         pass
     return None
