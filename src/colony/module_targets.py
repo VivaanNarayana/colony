@@ -26,6 +26,25 @@ def _module_path(module, paths):
         return matches[0]
 
 
+def _after_sentence(prefix):
+    """A dot with surrounding spaces can be attribute access, as can pkg. fn()."""
+    if not prefix[-1:].isspace():
+        return False
+    before = prefix.rstrip()[:-1]
+    if not before or before[-1].isspace() or not _INTENT.search(before):
+        return False
+    # Accept clear prose boundaries, never strip an arbitrary module qualifier.
+    return bool(
+        re.search(
+            r"(?<![\w.])(?:results?|outputs?|returns?|values?|expressions?|calls?|examples?|"
+            r"lines?|sources?|citations?|order|implementation|behavior|following|explain|"
+            r"evaluate|compute)$",
+            before,
+            re.I,
+        )
+    )
+
+
 def target(question, prose, paths):
     """Return a bare name and optional mandatory path. Prose excludes quoted data."""
     if (
@@ -40,7 +59,8 @@ def target(question, prose, paths):
         name = m[1]
         if name in _WRAPPERS:
             continue
-        if prose[: m.start()].rstrip().endswith("."):
+        prefix = prose[: m.start()]
+        if prefix.rstrip().endswith(".") and not _after_sentence(prefix):
             return None
         names.add(name)
     if "`" in question:

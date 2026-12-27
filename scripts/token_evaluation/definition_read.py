@@ -229,14 +229,15 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
     maximum = protocol["research"]["max_calls"]
     profile = record.get("profile")
+    lean = profile in ("lean-v2", "lean-v3")
     fields = {"module_spans", "publication", "spent", "remaining"}
     required = None
     skipped = record.get("skipped_helper") is True
     if skipped:
-        require(profile == "lean-v2" and record.get("module_spans"), "Invalid skipped helper")
+        require(lean and record.get("module_spans"), "Invalid skipped helper")
         fields.add("skipped_helper")
     if "profile" in record:
-        require(profile in ("module-v2", "lean-v2"), "Unknown module profile")
+        require(profile == "module-v2" or lean, "Unknown module profile")
         fields.add("profile")
         name, required = module_targets.target(task["question"], _question_prose(task["question"]), files) or (None, None)
     else:
@@ -268,10 +269,10 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
             require(module_spans.discover(search, name) == path, "Definition discovery mismatch")
         raw = Research(Path(repo), files=files)._path(path).read_bytes()
-        plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=profile == "lean-v2")
+        plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=lean)
         require(plan, "No matching definition")
         paths = [path] * len(plan)
-        if profile == "lean-v2" and maximum - overhead - len(plan) > 1:
+        if lean and maximum - overhead - len(plan) > 1:
             link = module_targets.dependency(raw, path, plan, files)
             if link:
                 dep, symbol, _ = link
@@ -310,7 +311,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
                     arguments={"path": failed_path}, status="failed", result={"content": [payload]})
         events.append({"type": "item.completed", "origin": "host_definition", "item": item})
     role = "Read-only." if reader else "The host handles saving."
-    if profile == "lean-v2" and pages:
+    if lean and pages:
         from colony.lean import instructions
 
         from .native import instruction
@@ -318,7 +319,9 @@ def _module_events(protocol, task, record, repo, files, lookup):
         reminder = _reuse_check(pages[0]["content"]) if reader and protocol["output"].get("ordered_results") else ""
         if skipped:
             reminder += " Imported helper unavailable. Research missing behavior."
-        text = instructions(instruction(protocol["output"]), role, left, task["question"], reminder)
+        checked = profile == "lean-v3"
+        text = instructions(instruction(protocol["output"]), role, left, task["question"], reminder,
+                            checked=checked, ordered=checked and protocol["output"].get("ordered_results"))
         return (text + frame).encode(), "", events
     text = _instructions(
         protocol, task, role, left, module_excerpts=bool(pages),

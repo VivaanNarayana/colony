@@ -93,6 +93,13 @@ def session(tmp_path):
         ("Explain ```bump(2)```", None),
         ("The log contains `bump(2)`", None),
         ("Explain foo . bump(1)", None),
+        ("Explain foo. bump(1)", None),
+        ("Explain foo .bump(1)", None),
+        ("Explain pkg.result. bump(1)", None),
+        ("Explain foo(). bump(1)", None),
+        ("Explain each result. bump(1); bump(3)", ("bump", None)),
+        ("Explain the calls.\n pkg.app.bump(1)", ("bump", "pkg/app.py")),
+        ("Explain the following. bump(1) and other(1)", None),
     ],
 )
 def test_target(q, expected):
@@ -330,3 +337,99 @@ def test_optional_helper_too_large_preserves_caller_and_charges_failure(session)
     del receipt["skipped_helper"]
     with pytest.raises(ValueError):
         prompt_events(PROTOCOL, task, receipt, repo, files)
+
+
+@pytest.mark.parametrize("reader", [True, False])
+def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
+    question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
+    server, repo, files = session(question, reader=reader)
+    receipt = server.prepare_module_spans(lean=True)
+    assert receipt["profile"] == "lean-v3" and len(receipt["module_spans"]) == 3
+    if not reader:
+        task = dict(question=question, phase="learn")
+        prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
+        assert b"double quotes" in prompt and b"ALL supplied cites" in prompt
+
+
+def test_legacy_receipt_preserves_prompt(session):
+    server, repo, files = session()
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="learn")
+    body, _, _ = prompt_events(PROTOCOL, task, dict(record, profile="lean-v2"), repo, files)
+    assert b"Copy each cite exactly" in body and b"never use single quotes" not in body
+    assert b"Example fact" not in body
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        ["explanation"],
+        ["RESULTS=['bad']"],
+        ["RESULTS=[1,]"],
+        ["RESULTS=[NaN]"],
+        ["RESULTS=[1.0]"],
+        ["RESULTS=[]"],
+        ["RESULTS=[{}]"],
+        ["RESULTS=[1] extra"],
+        ["RESULTS=[1]", "RESULTS=[2]"],
+        ["RESULTS=[1]", "explanation"],
+        ["RESULTS=" + "[" * 1500 + "]" * 1500],
+    ],
+)
+def test_ordered_worker_fails_closed(session, facts):
+    def worker(request):
+        return dict(facts=facts, sources=[p["cite"] for p in request["evidence"]]), None
+
+    result = lean.run(session()[0], worker, result_position="last")
+    assert result["answer"] is None and result["fallback"] == "invalid_answer"
+    assert len(result["generations"]) == 1
+
+
+@pytest.mark.parametrize("position", ["first", "last"])
+def test_ordered_worker_nested_results(session, position):
+    facts = ["steps", 'RESULTS=[["a",true],null,-3]']
+    if position == "first":
+        facts.reverse()
+
+    def worker(request):
+        assert position in request["instructions"]
+        return dict(facts=facts, sources=[p["cite"] for p in request["evidence"]]), None
+
+    result = lean.run(session()[0], worker, result_position=position)
+    assert result["answer"]["facts"] == facts
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["other.py:1-1", "pkg/app.py:1-4", "pkg/app.py:0-1", "pkg/maths.py:1-3", None],
+)
+def test_unseen_citation_prevents_handoff(session, extra):
+    server, _, _ = session()
+    record = server.prepare_module_spans(lean=True)
+    sources = [lean._cite(p) for p in record["module_spans"]]
+    # Adding a fabricated range must fail even alongside all legitimate cites.
+    reply = server.finish_definition(dict(facts=["step", "RESULTS=[9]"], sources=sources + [extra]))
+    assert not reply["stored"] and reply["detail"] == "missing_definition_citation"
+    assert server.published_definition is None
+
+
+def test_bad_results_prevent_handoff(session):
+    server, _, _ = session()
+    record = server.prepare_module_spans(lean=True)
+    sources = [lean._cite(p) for p in record["module_spans"]]
+    reply = server.finish_definition(dict(facts=["step", "RESULTS=['9']"], sources=sources))
+    assert not reply["stored"] and reply["detail"] == "invalid_results"
+
+
+def test_native_ordered_handoff_rejects_missing_result(monkeypatch):
+    from unittest.mock import Mock
+
+    from scripts.token_evaluation import terminal
+
+    writer = terminal.DefinitionWriter(prepare=True, result_position="last")
+    writer.connection = Mock()
+    sent = []
+    monkeypatch.setattr(terminal, "_send", lambda stream, data: sent.append(data))
+    monkeypatch.setattr(terminal, "_receive", lambda stream: {})
+    writer.finish('{"facts":["answer"],"sources":["a.py:1-2"]}', 2)
+    assert sent == [None]

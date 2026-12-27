@@ -715,8 +715,22 @@ stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
 prepared definition writer or reader. This option changes evidence preparation
 and prompt rendering. It does not switch providers or launch a new client.
 Keep the original question, authorized file scope, task and receipt for
-`definition_read.prompt_events`. New receipts carry `module-v2` or `lean-v2`.
-The replay path still recognizes earlier unversioned module receipts.
+`definition_read.prompt_events`. New receipts carry `module-v2` or `lean-v3`.
+Replay retains the original prompt for `lean-v2` and supports unversioned
+module receipts. A prose boundary such as "Explain each result. f(1)" can
+start a call. Ambiguous qualifiers such as `pkg . f(1)` still fall back.
+
+For ordered questions, pass `result_position="last"` or `"first"` to
+`lean.run` or the native host's `DefinitionWriter`, matching the output
+contract. The host rejects missing, duplicate or malformed `RESULTS=`
+declarations. Use a nonempty JSON array with nested arrays, strings,
+integers, booleans and null. Generic questions can omit the declaration.
+The callback checks all visible citations. A prepared lean writer also
+requires each prepared range verbatim and rejects extra references unless
+they match additional delivered reads. These checks verify format and
+coordinates. A reviewer must still check the reasoning and whether the
+lines support it. A rejected native handoff leaves the public answer
+unchanged for grading and skips publication.
 
 Both new profiles recognize whitespace before a call and simple inline
 Markdown calls in explanation requests. A qualified name must agree with a

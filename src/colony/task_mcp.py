@@ -524,6 +524,7 @@ class TaskMCP(FastMCP):
         self.published_definition = None
         self.pending_definition = None
         self._module_anchor = None
+        self._lean_pages = ()
         self._module_dependency = None
         self._module_paths = tuple(startup_files) if isinstance(startup_files, (list, tuple, dict)) else ()
         self._module_target = module_targets.target(question, prose, self._module_paths)
@@ -956,6 +957,12 @@ class TaskMCP(FastMCP):
                 pages = [self._module_anchor]
                 decision = module_spans.selection(self._writer_operation, self._module_anchor, answer,
                                                   self._module_dependency)
+                if self._lean_pages and decision:
+                    from .lean import citations_match, valid_results
+                    if not valid_results(answer["facts"]):
+                        return dict(self.finish_answer_publication([], None), detail="invalid_results")
+                    if not citations_match(answer["sources"], self._lean_pages, self._definition_pages):
+                        decision = None
                 if not decision:
                     return dict(self.finish_answer_publication([], None), detail="missing_definition_citation")
             else:
@@ -1563,6 +1570,8 @@ class TaskMCP(FastMCP):
                 if not reader:
                     self._writer_operation = name
                     self._module_anchor = pages[0].copy()
+                    if lean:
+                        self._lean_pages = tuple(p.copy() for p in pages)
                     if link:
                         self._module_dependency = (pages[spans.index(binding)].copy(), pages[-1].copy())
                     self._publication_ready = True
@@ -1572,7 +1581,7 @@ class TaskMCP(FastMCP):
                                      "Search or read within the remaining budget.")
             remaining = self._read_remaining()
             return {"module_spans": pages, "publication": publication,
-                    "profile": "lean-v2" if lean else "module-v2",
+                    "profile": "lean-v3" if lean else "module-v2",
                     **({"skipped_helper": True} if pages and skipped_helper else {}),
                     "spent": before - remaining, "remaining": remaining}
 
