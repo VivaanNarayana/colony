@@ -7,7 +7,10 @@ from pathlib import PurePosixPath
 
 from . import module_spans
 
-QUOTED = re.compile(r"`+[^`]*`+|\"[^\"]*\"|“[^”]*”|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’")
+QUOTED = re.compile(
+    r'`+[^`]*`+|"(?:[^"\\]|\\.)*"|“[^”]*”|'
+    r"(?<!\w)(?i:br|rb|[bru])?'(?:[^'\\\n]|\\.)+'(?!\w)|‘[^’]*’"
+)
 _CALL = re.compile(r"\b([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*\(")
 _WRAPPERS = {"list", "tuple", "sorted", "dict", "set", "items", "keys", "values"}
 _INTENT = re.compile(
@@ -47,12 +50,8 @@ def _after_sentence(prefix):
 
 def target(question, prose, paths):
     """Return a bare name and optional mandatory path. Prose excludes quoted data."""
-    if (
-        not isinstance(question, str)
-        or len(question) > 8192
-        or "``" in question
-        or question.count("`") % 2
-    ):
+    # Only unmatched backticks survive the same quote masking used for call discovery.
+    if not isinstance(question, str) or len(question) > 8192 or "`" in prose:
         return None
     names = set()
     for m in _CALL.finditer(prose):
@@ -64,10 +63,12 @@ def target(question, prose, paths):
             return None
         names.add(name)
     if "`" in question:
-        snippets = [m[0][1:-1] for m in QUOTED.finditer(question) if m[0].startswith("`")]
-        if len(snippets) != question.count("`") // 2 or not _INTENT.search(prose):
-            return None
-        for snippet in snippets:
+        for match in QUOTED.finditer(question):
+            if not match[0].startswith("`"):
+                continue  # Backticks inside quoted arguments are data.
+            if "``" in match[0] or not _INTENT.search(prose):
+                return None
+            snippet = match[0][1:-1]
             if not snippet or len(snippet) > 512 or "\n" in snippet or "#" in snippet:
                 return None
             try:

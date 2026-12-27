@@ -85,6 +85,17 @@ def session(tmp_path):
         ("Explain sorted(bump(2).items())", ("bump", None)),
         ("Explain `pkg.app.bump(2)`", ("bump", "pkg/app.py")),
         ("Explain 'bump(2)'", None),
+        ("Explain bump('`guide`')", ("bump", None)),
+        ("Explain bump(r'`') and bump(b'`other(1)`')", ("bump", None)),
+        ('Explain bump("`") and bump("```")', ("bump", None)),
+        ("Explain bump('`other(2)`') and `bump(3)`", ("bump", None)),
+        (r"""Explain bump('it\'s `other(2)`')""", ("bump", None)),
+        (r'Explain bump("say \"`other(2)`\"")', ("bump", None)),
+        ("Explain bump('`data`') and `other(2)`", None),
+        ("Explain bump('`data`') and `other(2)", None),
+        ("Explain bump('`') and ``bump(1)``", None),
+        ("Explain bump(2) and `bump(3)``", None),
+        ("Explain bump('`') and `bump(run())`", None),
         ("Explain other.bump(2)", None),
         ('Explain the string "`bump(2)`"', None),
         ("Explain `other.bump(2)`", None),
@@ -105,6 +116,36 @@ def session(tmp_path):
 )
 def test_target(q, expected):
     assert module_targets.target(q, _question_prose(q), ["pkg/app.py"]) == expected
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_backticks_in_string_arguments_prepare_and_replay(session, reader):
+    _, repo, _ = session()
+    code = "def strip_markup(value):\n    return value.strip('`')\n"
+    (repo / "info.py").write_bytes(code.encode())
+    calls = (
+        "strip_markup(' _a_ '); strip_markup('`x<y>`')"
+        if reader
+        else "strip_markup('  `guide` '); strip_markup('.. <page_name>')"
+    )
+    question = "Explain each result. Cite the source lines supporting each result. " + calls
+    server, _, files = session(question, reader=reader)
+    record = server.prepare_module_spans(lean=True)
+    assert (record["spent"], record["remaining"], server._read_remaining()) == (2, 4, 4)
+    (page,) = record["module_spans"]
+    assert page["path"] == "info.py" and page["content"] == code.rstrip()
+    lookup = None
+    if reader:
+        lookup = dict(
+            kind="lookup",
+            outcome="ineligible",
+            task_id="r",
+            suffix="",
+            question_sha256=hashlib.sha256(question.encode()).hexdigest(),
+        )
+    task = dict(question=question, phase="reuse" if reader else "learn")
+    prompt, _, _ = prompt_events(PROTOCOL, task, record, repo, files, lookup=lookup)
+    assert calls.encode() in prompt and b"info.py:1-2" in prompt
 
 
 @pytest.mark.parametrize("reader", [False, True])
