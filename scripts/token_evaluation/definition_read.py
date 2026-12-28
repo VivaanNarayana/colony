@@ -229,7 +229,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
     maximum = protocol["research"]["max_calls"]
     profile = record.get("profile")
-    lean = profile in ("lean-v2", "lean-v3", "lean-v4", "lean-v5")
+    lean = profile in ("lean-v2", "lean-v3", "lean-v4", "lean-v5", "lean-v6")
     fields = {"module_spans", "publication", "spent", "remaining"}
     required = None
     skipped = record.get("skipped_helper") is True
@@ -267,7 +267,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
                 blocks = [json.loads(b.text) for b in Research(Path(repo), files=files).search(query)]
                 return [(b["path"], b["matches"]) for b in blocks]
 
-            legacy = profile not in ("module-v3", "lean-v4", "lean-v5")
+            legacy = profile not in ("module-v3", "lean-v4", "lean-v5", "lean-v6")
             require(module_spans.discover(search, name, legacy=legacy) == path, "Definition discovery mismatch")
         raw = Research(Path(repo), files=files)._path(path).read_bytes()
         plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=lean)
@@ -320,10 +320,10 @@ def _module_events(protocol, task, record, repo, files, lookup):
         reminder = _reuse_check(pages[0]["content"]) if reader and protocol["output"].get("ordered_results") else ""
         if skipped:
             reminder += " Imported helper unavailable. Research missing behavior."
-        checked = profile in ("lean-v3", "lean-v4", "lean-v5")
+        checked = profile != "lean-v2"
         text = instructions(instruction(protocol["output"]), role, left, task["question"], reminder,
                             checked=checked, ordered=checked and protocol["output"].get("ordered_results"),
-                            suppress_updates=profile == "lean-v5")
+                            suppress_updates=profile == "lean-v5", prepared=profile == "lean-v6")
         return (text + frame).encode(), "", events
     text = _instructions(
         protocol, task, role, left, module_excerpts=bool(pages),

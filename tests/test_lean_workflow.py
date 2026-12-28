@@ -225,7 +225,8 @@ def test_lean_worker_scoped_reads_usage_and_masking(session):
 
     def worker(request):
         assert request["instructions"].startswith(
-            "No preamble or progress updates. Final JSON only."
+            "No preamble or progress updates. Final JSON only. "
+            "Answer without tools or tool discovery unless evidence is missing or stale."
         )
         assert "evidence_ref" not in json.dumps(request)
         if request["remaining"]:
@@ -389,7 +390,7 @@ def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
     question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
     server, repo, files = session(question, reader=reader)
     receipt = server.prepare_module_spans(lean=True)
-    assert receipt["profile"] == "lean-v5" and len(receipt["module_spans"]) == 3
+    assert receipt["profile"] == "lean-v6" and len(receipt["module_spans"]) == 3
     if not reader:
         task = dict(question=question, phase="learn")
         prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
@@ -420,12 +421,37 @@ def test_suppress_preliminary_messages_without_changing_evidence(session, reader
         return prompt_events(protocol, task, receipt, repo, files, lookup=lookup)
 
     body, hint, events = render(record)
+    quiet_body, quiet_hint, quiet_events = render(dict(record, profile="lean-v5"))
     old_body, old_hint, old_events = render(dict(record, profile="lean-v4"))
     assert old_body.startswith(b"Final JSON only.")
-    assert body == b"No preamble or progress updates. " + old_body
+    assert quiet_body == b"No preamble or progress updates. " + old_body
+    assert (quiet_hint, quiet_events) == (old_hint, old_events)
     assert (hint, events) == (old_hint, old_events)
-    assert b"Answer directly unless evidence is missing" in body
+    assert b"Answer directly unless evidence is missing" in quiet_body
+    assert body.startswith(b"No preamble or progress updates. Final JSON only.")
     assert server._read_remaining() == record["remaining"]
+
+
+@pytest.mark.parametrize("reader", [False, True])
+@pytest.mark.parametrize("limit", [4, 6])
+def test_prepared_source_skips_tool_discovery_but_preserves_gap_reads(session, reader, limit):
+    server, repo, files = session(reader=reader, limit=limit)
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="reuse" if reader else "learn")
+    lookup = None
+    if reader:
+        lookup = dict(
+            kind="lookup", outcome="ineligible", task_id="r", suffix="",
+            question_sha256=hashlib.sha256(server.question.encode()).hexdigest(),
+        )
+    protocol = dict(PROTOCOL, research={"max_calls": limit})
+    body, _, events = prompt_events(protocol, task, record, repo, files, lookup=lookup)
+    rule = b"Answer without tools or tool discovery unless evidence is missing or stale."
+    assert body.index(rule) < body.index(b"research units left") < body.index(b"Question:")
+    assert body.count(rule) == 1 and b"ALL supplied cites" in body
+    assert len(events) == len(record["module_spans"])
+    assert server._read_remaining() == record["remaining"] > 0
+    assert "read" in {tool.name for tool in asyncio.run(server.list_tools())}
 
 
 def test_suppression_is_specific_to_prepared_lean_prompts(session):
@@ -435,6 +461,18 @@ def test_suppression_is_specific_to_prepared_lean_prompts(session):
     assert record["profile"] == "module-v3"
     body, _, _ = prompt_events(PROTOCOL, task, record, repo, files)
     assert b"No preamble or progress updates." not in body
+    assert b"tool discovery" not in body
+
+
+def test_unsuccessful_lean_preparation_keeps_research_prompt(session):
+    server, repo, files = session("Explain missing(2)")
+    record = server.prepare_module_spans(lean=True)
+    assert record["profile"] == "lean-v6" and not record["module_spans"]
+    task = dict(question=server.question, phase="learn")
+    body, _, events = prompt_events(PROTOCOL, task, record, repo, files)
+    assert b"Answer without tools" not in body and b"tool discovery" not in body
+    assert events[0]["item"]["status"] == "failed"
+    assert record["remaining"] == server._read_remaining() > 0
 
 
 def test_legacy_receipt_preserves_prompt(session):
