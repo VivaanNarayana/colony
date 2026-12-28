@@ -224,6 +224,9 @@ def test_lean_worker_scoped_reads_usage_and_masking(session):
     server, _, _ = session()
 
     def worker(request):
+        assert request["instructions"].startswith(
+            "No preamble or progress updates. Final JSON only."
+        )
         assert "evidence_ref" not in json.dumps(request)
         if request["remaining"]:
             return {"read": {"path": "info.py", "start": 1, "end": 3 - request["remaining"]}}, None
@@ -386,11 +389,52 @@ def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
     question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
     server, repo, files = session(question, reader=reader)
     receipt = server.prepare_module_spans(lean=True)
-    assert receipt["profile"] == "lean-v4" and len(receipt["module_spans"]) == 3
+    assert receipt["profile"] == "lean-v5" and len(receipt["module_spans"]) == 3
     if not reader:
         task = dict(question=question, phase="learn")
         prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
         assert b"double quotes" in prompt and b"ALL supplied cites" in prompt
+
+
+@pytest.mark.parametrize("reader", [False, True])
+@pytest.mark.parametrize("ordered", [False, True])
+def test_suppress_preliminary_messages_without_changing_evidence(session, reader, ordered):
+    server, repo, files = session(reader=reader)
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="reuse" if reader else "learn")
+    lookup = None
+    if reader:
+        lookup = dict(
+            kind="lookup",
+            outcome="ineligible",
+            task_id="r",
+            suffix="",
+            question_sha256=hashlib.sha256(server.question.encode()).hexdigest(),
+        )
+    output = PROTOCOL["output"].copy()
+    if not ordered:
+        del output["ordered_results"], output["result_position"]
+    protocol = dict(PROTOCOL, output=output)
+
+    def render(receipt):
+        return prompt_events(protocol, task, receipt, repo, files, lookup=lookup)
+
+    body, hint, events = render(record)
+    old_body, old_hint, old_events = render(dict(record, profile="lean-v4"))
+    assert old_body.startswith(b"Final JSON only.")
+    assert body == b"No preamble or progress updates. " + old_body
+    assert (hint, events) == (old_hint, old_events)
+    assert b"Answer directly unless evidence is missing" in body
+    assert server._read_remaining() == record["remaining"]
+
+
+def test_suppression_is_specific_to_prepared_lean_prompts(session):
+    server, repo, files = session()
+    task = dict(question=server.question, phase="learn")
+    record = server.prepare_module_spans(lean=False)
+    assert record["profile"] == "module-v3"
+    body, _, _ = prompt_events(PROTOCOL, task, record, repo, files)
+    assert b"No preamble or progress updates." not in body
 
 
 def test_legacy_receipt_preserves_prompt(session):

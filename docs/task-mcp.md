@@ -715,9 +715,15 @@ stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
 prepared definition writer or reader. This option changes evidence preparation
 and prompt rendering. It does not switch providers or launch a new client.
 Keep the original question, authorized file scope, task and receipt for
-`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v4`.
+`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v5`.
 Replay preserves the original search and prompt for earlier profiles,
 including unversioned module receipts.
+
+With prepared evidence, `lean-v5` asks the worker to skip preambles and
+progress updates. The lean callback gives the same instruction on each
+generation. Workers can still request missing evidence. The instruction
+cannot guarantee silence, so the evaluator retains all messages and charges
+the full reported token usage.
 
 A single charged search for `def name` now covers both `def name(...)`
 and generic definitions such as `def name[T](...)`. The host checks the

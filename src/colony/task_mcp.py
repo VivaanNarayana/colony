@@ -1581,7 +1581,7 @@ class TaskMCP(FastMCP):
                                      "Search or read within the remaining budget.")
             remaining = self._read_remaining()
             return {"module_spans": pages, "publication": publication,
-                    "profile": "lean-v4" if lean else "module-v3",
+                    "profile": "lean-v5" if lean else "module-v3",
                     **({"skipped_helper": True} if pages and skipped_helper else {}),
                     "spent": before - remaining, "remaining": remaining}
 
