@@ -390,7 +390,7 @@ def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
     question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
     server, repo, files = session(question, reader=reader)
     receipt = server.prepare_module_spans(lean=True)
-    assert receipt["profile"] == "lean-v7" and len(receipt["module_spans"]) == 3
+    assert receipt["profile"] == "lean-v8" and len(receipt["module_spans"]) == 3
     if not reader:
         task = dict(question=question, phase="learn")
         prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
@@ -467,7 +467,7 @@ def test_suppression_is_specific_to_prepared_lean_prompts(session):
 def test_unsuccessful_lean_preparation_keeps_research_prompt(session):
     server, repo, files = session("Explain missing(2)")
     record = server.prepare_module_spans(lean=True)
-    assert record["profile"] == "lean-v7" and not record["module_spans"]
+    assert record["profile"] == "lean-v8" and not record["module_spans"]
     task = dict(question=server.question, phase="learn")
     body, _, events = prompt_events(PROTOCOL, task, record, repo, files)
     assert b"Answer without tools" not in body and b"tool discovery" not in body
@@ -507,6 +507,9 @@ def test_compact_contract_preserves_evidence_and_result_order(session, reader, p
         return prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files, lookup=lookup)
 
     new, hint, events = render(record)
+    v7, v7_hint, v7_events = render(dict(record, profile="lean-v7"))
+    assert (v7_hint, v7_events) == (hint, events)
+    assert v7.partition(b"Question: ")[2] == new.partition(b"Question: ")[2]
     old, old_hint, old_events = render(dict(record, profile="lean-v6"))
     assert (hint, events) == (old_hint, old_events)
     assert old.startswith(b"No preamble or progress updates. Final JSON only. Answer without tools")
@@ -521,14 +524,31 @@ def test_compact_contract_preserves_evidence_and_result_order(session, reader, p
     if position:
         assert len(prefix) < 0.8 * len(old.partition(b"Question: ")[0])
         assert (b"last fact" if position == "last" else b"first fact") in prefix
-        assert prefix.count(b"RESULTS=") == 1
-        assert b"One JSON array of returns only, one per call in order" in prefix
+        assert v7.count(b"RESULTS=") == 1 and b"Use double quotes." in v7
+        assert b"never single quotes" in prefix
+        assert b"fact starting with RESULTS= followed by one JSON array" in prefix
         assert json.dumps('RESULTS=["blue",null]').encode() in prefix
         assert b"nesting" in prefix and b"integers" in prefix and b"null" in prefix
         if reader:
             assert b"Check arithmetic, types and nesting." in prefix
     else:
-        assert b"RESULTS=" not in prefix
+        assert b"RESULTS=" not in prefix and v7 == new
+
+
+@pytest.mark.parametrize("position", ["first", "last"])
+def test_ordered_prompt_example_is_a_valid_separate_fact(session, position):
+    server, repo, files = session()
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="learn")
+    output = dict(PROTOCOL["output"], result_position=position)
+    body, _, _ = prompt_events(dict(PROTOCOL, output=output), task, record, repo, files)
+    text = body.decode().split("Question: ", 1)[0]
+    assert f"separate {position} fact starting with RESULTS=" in text
+    example, _ = json.JSONDecoder().raw_decode(text.split("Example fact: ", 1)[1])
+    facts = [example, "steps"] if position == "first" else ["steps", example]
+    assert lean.valid_results(facts, position=position)
+    assert not lean.valid_results(["steps. " + example], position=position)
+    assert not lean.valid_results([example.replace('"', "'")], position=position)
 
 
 def test_compact_prompt_preserves_other_output_contracts_and_validation(session):

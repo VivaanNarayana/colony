@@ -715,11 +715,11 @@ stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
 prepared definition writer or reader. This option changes evidence preparation
 and prompt rendering. It does not switch providers or launch a new client.
 Keep the original question, authorized file scope, task and receipt for
-`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v7`.
+`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v8`.
 Replay preserves the original search and prompt for earlier profiles,
 including unversioned module receipts.
 
-With prepared evidence, `lean-v7` asks the worker to skip preambles, progress
+With prepared evidence, `lean-v8` asks the worker to skip preambles, progress
 updates and tool discovery. Listing tools can trigger a second model request
 with the full context even when the client reports zero completed MCP calls.
 The lean callback gives the same guidance on each generation. Workers can
@@ -727,7 +727,9 @@ still request missing or changed evidence. These instructions are advisory.
 The evaluator retains all messages and charges the full reported token usage.
 
 For the structured JSON contract, the prepared prompt combines the answer
-and citation rules and gives the ordered results format once. It keeps the
+and citation rules. Ordered tasks require a separate first or last fact
+starting with `RESULTS=` and a JSON array using double quotes. The example
+shows how to escape strings inside that fact. The prompt keeps the
 question, verified excerpts, citation ranges and research budget. The host
 still validates the output contract and result position before rendering.
 Earlier receipts, other output formats and failed preparation keep their
