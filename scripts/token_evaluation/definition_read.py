@@ -229,7 +229,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
     maximum = protocol["research"]["max_calls"]
     profile = record.get("profile")
-    lean = profile in ("lean-v2", "lean-v3", "lean-v4", "lean-v5", "lean-v6")
+    lean = profile in ("lean-v2", "lean-v3", "lean-v4", "lean-v5", "lean-v6", "lean-v7")
     fields = {"module_spans", "publication", "spent", "remaining"}
     required = None
     skipped = record.get("skipped_helper") is True
@@ -267,7 +267,7 @@ def _module_events(protocol, task, record, repo, files, lookup):
                 blocks = [json.loads(b.text) for b in Research(Path(repo), files=files).search(query)]
                 return [(b["path"], b["matches"]) for b in blocks]
 
-            legacy = profile not in ("module-v3", "lean-v4", "lean-v5", "lean-v6")
+            legacy = profile not in ("module-v3", "lean-v4", "lean-v5", "lean-v6", "lean-v7")
             require(module_spans.discover(search, name, legacy=legacy) == path, "Definition discovery mismatch")
         raw = Research(Path(repo), files=files)._path(path).read_bytes()
         plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=lean)
@@ -313,17 +313,23 @@ def _module_events(protocol, task, record, repo, files, lookup):
         events.append({"type": "item.completed", "origin": "host_definition", "item": item})
     role = "Read-only." if reader else "The host handles saving."
     if lean and pages:
-        from colony.lean import instructions
+        from colony.lean import compact_instructions, instructions
 
         from .native import instruction
+        from .output import uses_host_schema
 
-        reminder = _reuse_check(pages[0]["content"]) if reader and protocol["output"].get("ordered_results") else ""
+        output = protocol["output"]
+        reminder = _reuse_check(pages[0]["content"]) if reader and output.get("ordered_results") else ""
         if skipped:
             reminder += " Imported helper unavailable. Research missing behavior."
+        if profile == "lean-v7" and uses_host_schema(output):
+            position = output.get("result_position", "first") if output.get("ordered_results") else None
+            text = compact_instructions(role, left, task["question"], reminder, result_position=position)
+            return (text + frame).encode(), "", events
         checked = profile != "lean-v2"
-        text = instructions(instruction(protocol["output"]), role, left, task["question"], reminder,
-                            checked=checked, ordered=checked and protocol["output"].get("ordered_results"),
-                            suppress_updates=profile == "lean-v5", prepared=profile == "lean-v6")
+        text = instructions(instruction(output), role, left, task["question"], reminder,
+                            checked=checked, ordered=checked and output.get("ordered_results"),
+                            suppress_updates=profile == "lean-v5", prepared=profile in ("lean-v6", "lean-v7"))
         return (text + frame).encode(), "", events
     text = _instructions(
         protocol, task, role, left, module_excerpts=bool(pages),

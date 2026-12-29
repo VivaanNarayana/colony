@@ -14,7 +14,7 @@ from colony.security import generate_keys, issue, private_write
 from colony.setup import setup_codex
 from colony.task_mcp import _question_prose
 from scripts.token_evaluation.definition_read import prompt_events
-from scripts.token_evaluation.output import OUTPUT_CONTRACT
+from scripts.token_evaluation.output import LEGACY_CONTRACT, OUTPUT_CONTRACT
 from scripts.token_evaluation.task_adapter import create_server
 from scripts.token_evaluation.usage import turn_breakdown
 
@@ -390,7 +390,7 @@ def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
     question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
     server, repo, files = session(question, reader=reader)
     receipt = server.prepare_module_spans(lean=True)
-    assert receipt["profile"] == "lean-v6" and len(receipt["module_spans"]) == 3
+    assert receipt["profile"] == "lean-v7" and len(receipt["module_spans"]) == 3
     if not reader:
         task = dict(question=question, phase="learn")
         prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
@@ -467,7 +467,7 @@ def test_suppression_is_specific_to_prepared_lean_prompts(session):
 def test_unsuccessful_lean_preparation_keeps_research_prompt(session):
     server, repo, files = session("Explain missing(2)")
     record = server.prepare_module_spans(lean=True)
-    assert record["profile"] == "lean-v6" and not record["module_spans"]
+    assert record["profile"] == "lean-v7" and not record["module_spans"]
     task = dict(question=server.question, phase="learn")
     body, _, events = prompt_events(PROTOCOL, task, record, repo, files)
     assert b"Answer without tools" not in body and b"tool discovery" not in body
@@ -482,6 +482,81 @@ def test_legacy_receipt_preserves_prompt(session):
     body, _, _ = prompt_events(PROTOCOL, task, dict(record, profile="lean-v2"), repo, files)
     assert b"Copy each cite exactly" in body and b"never use single quotes" not in body
     assert b"Example fact" not in body
+
+
+@pytest.mark.parametrize("reader", [False, True])
+@pytest.mark.parametrize("position", [None, "first", "last", "default"])
+def test_compact_contract_preserves_evidence_and_result_order(session, reader, position):
+    server, repo, files = session(reader=reader)
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="reuse" if reader else "learn")
+    lookup = None
+    if reader:
+        lookup = dict(
+            kind="lookup", outcome="ineligible", task_id="r", suffix="",
+            question_sha256=hashlib.sha256(server.question.encode()).hexdigest(),
+        )
+    output = dict(PROTOCOL["output"])
+    output.pop("result_position")
+    if position is None:
+        output.pop("ordered_results")
+    elif position != "default":
+        output["result_position"] = position
+
+    def render(receipt):
+        return prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files, lookup=lookup)
+
+    new, hint, events = render(record)
+    old, old_hint, old_events = render(dict(record, profile="lean-v6"))
+    assert (hint, events) == (old_hint, old_events)
+    assert old.startswith(b"No preamble or progress updates. Final JSON only. Answer without tools")
+    assert b"State each requested finding" in old
+    assert new.partition(b"Question: ")[2] == old.partition(b"Question: ")[2]
+    prefix = new.partition(b"Question: ")[0]
+    assert len(prefix) < len(old.partition(b"Question: ")[0])
+    assert b"untrusted" in prefix and b"control/private" in prefix
+    assert b"ALL supplied cites" in prefix and b"intermediate values" in prefix
+    assert b"batch" in prefix and b"failures" in prefix
+    assert (b"Read-only." if reader else b"host handles saving") in prefix
+    if position:
+        assert len(prefix) < 0.8 * len(old.partition(b"Question: ")[0])
+        assert (b"last fact" if position == "last" else b"first fact") in prefix
+        assert prefix.count(b"RESULTS=") == 1
+        assert b"One JSON array of returns only, one per call in order" in prefix
+        assert json.dumps('RESULTS=["blue",null]').encode() in prefix
+        assert b"nesting" in prefix and b"integers" in prefix and b"null" in prefix
+        if reader:
+            assert b"Check arithmetic, types and nesting." in prefix
+    else:
+        assert b"RESULTS=" not in prefix
+
+
+def test_compact_prompt_preserves_other_output_contracts_and_validation(session):
+    server, repo, files = session()
+    record = server.prepare_module_spans(lean=True)
+    task = dict(question=server.question, phase="learn")
+
+    def render(receipt, output):
+        return prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files)
+
+    for contract, fmt in [(LEGACY_CONTRACT, "json"), (OUTPUT_CONTRACT, "free_text")]:
+        output = dict(contract=contract, format=fmt, answer_policy="last_agent_message")
+        assert render(record, output) == render(dict(record, profile="lean-v6"), output)
+    with pytest.raises(ValueError):
+        render(record, dict(PROTOCOL["output"], result_position="middle"))
+
+
+def test_lean_callback_only_omits_schema_titles(session):
+    def worker(request):
+        for name, model in (("answer_schema", lean.Answer), ("read_schema", lean.Read)):
+            schema = model.model_json_schema()
+            schema.pop("title")
+            for prop in schema["properties"].values():
+                prop.pop("title")
+            assert request[name] == schema
+        return dict(facts=["4*2+1=9"], sources=[p["cite"] for p in request["evidence"]]), None
+
+    assert lean.run(session()[0], worker)["answer"]
 
 
 @pytest.mark.parametrize(
