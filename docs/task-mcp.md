@@ -752,7 +752,8 @@ source reads for gaps and omit the redundant semantic research tool.
 Unprepared sessions retain normal research.
 
 For a single Python function, `lean.run(..., coding=True)` requests a
-separate `code` string alongside explanation facts and source citations.
+separate `code` string alongside `explanations` and `sources` arrays.
+Only the host builds `facts` so the worker has one place to put the function.
 Questions explicitly requesting a function as a `CODE=` fact select this
 contract automatically. The host checks the syntax and shape of one
 undecorated function without running it. Validation does not prove the

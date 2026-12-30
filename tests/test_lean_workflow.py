@@ -870,23 +870,53 @@ def test_code_schema_projects_without_altering_source_or_explanations(session):
     body, _, _ = prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files)
     assert lean.CODE_POLICY.encode() in body
     schema = json.loads(code_schema(output, CODE_TASK, receipt).read_bytes())
-    assert set(schema["required"]) == {"facts", "sources", "code"}
+    assert schema["required"] == ["code", "explanations", "sources"]
     assert not code_schema(output, CODE_TASK, dict(receipt, profile="lean-v8"))
     assert not code_schema(output, "Explain twice('CODE=def')", receipt)
     assert not code_schema(PROTOCOL["output"], CODE_TASK, receipt)
     code = "def twice(n):\n    return n + n\n"
-    reply = dict(code=code, facts=["Addition doubles n."], sources=["pkg/maths.py:1-2"])
-    expected = dict(facts=reply["facts"] + ["CODE=" + code], sources=reply["sources"])
+    reply = dict(code=code, explanations=["Addition doubles n."], sources=["pkg/maths.py:1-2"])
+    expected = dict(facts=reply["explanations"] + ["CODE=" + code], sources=reply["sources"])
     assert json.loads(public_answer(json.dumps(reply), output, CODE_TASK, receipt)) == expected
-    for bad in ['{"code":"x",' + json.dumps(reply)[1:], json.dumps(dict(reply, facts=["CODE=x"]))]:
+    for bad in ['{"code":"x",' + json.dumps(reply)[1:], json.dumps(dict(reply, explanations=["CODE=x"]))]:
         assert public_answer(bad, output, CODE_TASK, receipt) == bad
 
     def generate(request):
-        assert "code" in request["answer_schema"]["required"]
+        assert request["answer_schema"]["required"] == schema["required"]
         assert lean.CODE_POLICY in request["instructions"]
         return reply, None
 
     assert lean.run(session(CODE_TASK)[0], generate)["answer"] == expected
+
+
+def test_worker_schema_separates_requested_fact_from_private_fields(session):
+    from scripts.token_evaluation.definition_read import code_schema
+
+    question = "Refactor twice(). Put the new Python def in one facts entry starting CODE=."
+    output = dict(contract=OUTPUT_CONTRACT, format="json", answer_policy="last_agent_message")
+    server, repo, files = session(question)
+    receipt = server.prepare_module_spans(lean=True)
+    task = dict(question=question, phase="learn")
+    body, _, _ = prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files)
+    assert body.decode().endswith(question + "\n" + lean.CODE_POLICY + "\n")
+    assert 'Return "facts"' not in body.decode()
+    schema = json.loads(code_schema(output, question, receipt).read_bytes())
+    assert list(schema["properties"]) == ["code", "explanations", "sources"]
+    assert schema["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("code", ["", "def twice(n): return n+n"])
+def test_conflicting_code_delivery_is_never_repaired(session, code):
+    from scripts.token_evaluation.definition_read import public_answer
+
+    server, _, _ = session(CODE_TASK)
+    receipt = server.prepare_module_spans(lean=True)
+    output = dict(contract=OUTPUT_CONTRACT, format="json", answer_policy="last_agent_message")
+    reply = dict(code=code, explanations=["CODE=def twice(n): return n+n"], sources=["pkg/maths.py:1-2"])
+    raw = json.dumps(reply)
+    assert public_answer(raw, output, CODE_TASK, receipt) == raw
+    assert lean.run(session(CODE_TASK)[0], lambda _: (reply, None))["fallback"]
+    assert server.published_definition is None
 
 
 @pytest.mark.parametrize("bad", [
@@ -899,7 +929,7 @@ def test_code_schema_projects_without_altering_source_or_explanations(session):
 ])
 def test_malformed_function_never_published(session, bad):
     server, _, _ = session(CODE_TASK)
-    reply = dict(code=bad, facts=["explanation"], sources=["pkg/maths.py:1-2"])
+    reply = dict(code=bad, explanations=["explanation"], sources=["pkg/maths.py:1-2"])
     result = lean.run(server, lambda request: (reply, None))
     assert result["answer"] is None and result["fallback"]
     assert server.finish_definition(dict(facts=["step", "CODE=" + bad],

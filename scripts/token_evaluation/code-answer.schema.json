@@ -1,10 +1,10 @@
 {
   "type": "object",
   "properties": {
-    "facts": {"type": "array", "items": {"type": "string"}},
-    "sources": {"type": "array", "items": {"type": "string"}},
-    "code": {"type": "string"}
+    "code": {"type": "string"},
+    "explanations": {"type": "array", "items": {"type": "string"}},
+    "sources": {"type": "array", "items": {"type": "string"}}
   },
-  "required": ["facts", "sources", "code"],
+  "required": ["code", "explanations", "sources"],
   "additionalProperties": false
 }
