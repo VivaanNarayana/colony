@@ -34,10 +34,19 @@ def discover(search, name, *, legacy=False):
     return next(iter(paths)) if len(paths) == 1 else None
 
 
-def active(client, hint):
+def active(client, hint, *, retry_read=False):
     """Require the original unchanged publication and its authorized source binding."""
+    from .client import MemoryUnavailable
+
     try:
-        record = client.memory_inspect(hint.publication, hint.namespace)
+        try:
+            record = client.memory_inspect(hint.publication, hint.namespace)
+        except MemoryUnavailable as error:
+            if not retry_read or not error.transport:
+                return False
+            # Repeat only the idempotent metadata read. A second miss falls
+            # back to charged source discovery. Never retry a publication.
+            record = client.memory_inspect(hint.publication, hint.namespace)
         sources = record["sources"]
         expected = {hint.path: hint.digest}
         if hint.helper:

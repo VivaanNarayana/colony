@@ -524,13 +524,15 @@ class TaskMCP(FastMCP):
         self.published_definition = None
         self.pending_definition = None
         self._module_anchor = None
+        self._lean_prepared = False
         self._lean_pages = ()
         self._module_dependency = None
         self._module_paths = tuple(startup_files) if isinstance(startup_files, (list, tuple, dict)) else ()
         self._module_target = module_targets.target(question, prose, self._module_paths)
+        self._lean_target = self._module_target or module_targets.lean_target(question, prose, self._module_paths)
         self._module_hint = (task_definitions.candidate(
-            workflow, {self._module_target[0]}, prior_definitions
-        ) if self._module_target and workflow.read_only and prior_definitions else None)
+            workflow, {self._lean_target[0]}, prior_definitions
+        ) if self._lean_target and workflow.read_only and prior_definitions else None)
         eligible = ordinary_source and workflow.read_only and not _FILE_FIRST.search(prose)
         explicit = eligible and SAME_SETUP.match(prose) is not None
         self._definition_calls = _called_operations(prose) if eligible and context_budget is None else set()
@@ -958,7 +960,14 @@ class TaskMCP(FastMCP):
                 decision = module_spans.selection(self._writer_operation, self._module_anchor, answer,
                                                   self._module_dependency)
                 if self._lean_pages and decision:
-                    from .lean import citations_match, valid_results
+                    from .lean import (
+                        citations_match,
+                        code_requested,
+                        valid_code_fact,
+                        valid_results,
+                    )
+                    if code_requested(self.question) and not valid_code_fact(answer["facts"]):
+                        return dict(self.finish_answer_publication([], None), detail="invalid_code")
                     if not valid_results(answer["facts"]):
                         return dict(self.finish_answer_publication([], None), detail="invalid_results")
                     if not citations_match(answer["sources"], self._lean_pages, self._definition_pages):
@@ -1196,6 +1205,8 @@ class TaskMCP(FastMCP):
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
+        if self._lean_prepared:
+            tools = [t for t in tools if t.name != "research"]
         if (self._reader_trace_supplied or self._source_delivered or self._lookup_files_complete
                 or self.writer_remaining is not None):
             descriptions = {
@@ -1487,12 +1498,15 @@ class TaskMCP(FastMCP):
         """Trusted opt-in before stdio. Charge discovery and each fresh range independently."""
         reader = self.workflow.read_only
         prose = _question_prose(self.question)
-        name, required = self._module_target or (None, None)
+        target = self._lean_target if lean else self._module_target
+        name, required = target or (None, None)
+        needs_refresh = _requests_new_evidence(prose) and not (lean and module_targets.maintenance(prose))
+        reverse = lean and module_targets.reverse_lookup(prose)
         if (not name or not self._initial_lookup_supported or not self._startup_source_route
                 or not self._startup_files.admit or not self._read_remaining or not self.definition_search
                 or not (reader or self._answer_first) or self._caller_read or self._outer_count
                 or self._scalar_default or self._startup_files.decided or self._definition_pages
-                or _FILE_FIRST.search(prose) or _requests_new_evidence(prose)
+                or _FILE_FIRST.search(prose) or needs_refresh or reverse
                 or re.search(r"\b(?:tools?|invoke)\b", prose, re.I)):
             return None
         with self._publication_lock:
@@ -1508,7 +1522,8 @@ class TaskMCP(FastMCP):
             try:
                 hint = self._module_hint
                 if (hint and hint.operation == name and (not required or hint.path == required)
-                        and (not hint.helper or lean) and module_spans.active(self.workflow.client, hint)):
+                        and (not hint.helper or lean)
+                        and module_spans.active(self.workflow.client, hint, retry_read=lean)):
                     if self._startup_files.admit() is None:
                         raise ValueError()
                     path = hint.path
@@ -1524,6 +1539,8 @@ class TaskMCP(FastMCP):
                 spans = module_spans.plan(raw, name, min(4, self._read_remaining()), scoped=lean)
                 if not spans:
                     raise ValueError()
+                if lean and self._read_remaining() >= 3 and re.search(r"\btrace\b", prose, re.I):
+                    spans = module_targets.trace_plan(raw, path, spans, self._module_paths)
                 originals = {path: raw}
 
                 def append_page(filename, start, end):
@@ -1567,6 +1584,9 @@ class TaskMCP(FastMCP):
                         raise ValueError()
 
                 self.evidence.validate_reader_trace([p["evidence_ref"] for p in pages], _check=unchanged)
+                # This path uses memory as a verified locator only. Semantic ask
+                # cannot validate a multi-range locator as a standalone answer.
+                self._lean_prepared = lean
                 if not reader:
                     self._writer_operation = name
                     self._module_anchor = pages[0].copy()
@@ -1581,7 +1601,7 @@ class TaskMCP(FastMCP):
                                      "Search or read within the remaining budget.")
             remaining = self._read_remaining()
             return {"module_spans": pages, "publication": publication,
-                    "profile": "lean-v8" if lean else "module-v3",
+                    "profile": "lean-v9" if lean else "module-v3",
                     **({"skipped_helper": True} if pages and skipped_helper else {}),
                     "spent": before - remaining, "remaining": remaining}
 
@@ -1914,6 +1934,9 @@ class TaskMCP(FastMCP):
                 "Each requested file spends one unit. " + self._base_instructions)
 
     async def _select_startup_route(self):
+        if self._lean_prepared:
+            self._availability_enabled = False
+            return
         self._availability_enabled = self._empty_memory_routing
         await self._refresh_availability()
         # A live lookup clears availability. Keep the route actually advertised to this session.
@@ -1934,6 +1957,8 @@ class TaskMCP(FastMCP):
             ))
 
     async def call_tool(self, name, arguments):
+        if name == "research" and self._lean_prepared:
+            raise ToolError("Current definition supplied. Read missing source ranges directly.")
         if name == "research":
             # An explicit current lookup needs no preliminary availability request.
             self._availability_generation += 1

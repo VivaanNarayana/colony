@@ -390,7 +390,7 @@ def test_sentence_boundary_and_legacy_lean_prompt(session, reader):
     question = "Explain each result. Cite the source lines supporting each result. bump(1); bump(2)"
     server, repo, files = session(question, reader=reader)
     receipt = server.prepare_module_spans(lean=True)
-    assert receipt["profile"] == "lean-v8" and len(receipt["module_spans"]) == 3
+    assert receipt["profile"] == "lean-v9" and len(receipt["module_spans"]) == 3
     if not reader:
         task = dict(question=question, phase="learn")
         prompt, _, _ = prompt_events(PROTOCOL, task, receipt, repo, files)
@@ -467,7 +467,7 @@ def test_suppression_is_specific_to_prepared_lean_prompts(session):
 def test_unsuccessful_lean_preparation_keeps_research_prompt(session):
     server, repo, files = session("Explain missing(2)")
     record = server.prepare_module_spans(lean=True)
-    assert record["profile"] == "lean-v8" and not record["module_spans"]
+    assert record["profile"] == "lean-v9" and not record["module_spans"]
     task = dict(question=server.question, phase="learn")
     body, _, events = prompt_events(PROTOCOL, task, record, repo, files)
     assert b"Answer without tools" not in body and b"tool discovery" not in body
@@ -506,7 +506,14 @@ def test_compact_contract_preserves_evidence_and_result_order(session, reader, p
     def render(receipt):
         return prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files, lookup=lookup)
 
-    new, hint, events = render(record)
+    current, hint, events = render(record)
+    new, old_hint, old_events = render(dict(record, profile="lean-v8"))
+    assert (hint, events) == (old_hint, old_events)
+    assert current.endswith(("Question: " + server.question + "\n").encode())
+    assert new.partition(("Question: " + server.question + "\n").encode())[2] in current
+    assert current.split(b"Read missing imports")[0] == new.split(
+        b"Read-only." if reader else b"The host handles saving."
+    )[0]
     v7, v7_hint, v7_events = render(dict(record, profile="lean-v7"))
     assert (v7_hint, v7_events) == (hint, events)
     assert v7.partition(b"Question: ")[2] == new.partition(b"Question: ")[2]
@@ -749,3 +756,152 @@ def test_legacy_search_replays_when_new_prefix_is_ambiguous(session):
     current, _, _ = session()
     refused = current.prepare_module_spans(lean=True)
     assert refused["spent"] == 1 and refused["module_spans"] == []
+
+
+@pytest.mark.parametrize("question", [
+    "Trace bump() across modules and explain how the caller uses its helper.",
+    "Diagnose why bump(2) differs from the caller assumption.",
+    "Refactor bump() in place and explain the change.",
+    "Refactor bump() keeping " + chr(96) + "bump" + chr(96) + " public. Explain your change.",
+    "Add validation to bump(). Describe the change.",
+])
+def test_maintenance_uses_verified_spans_only_when_opted_in(session, question):
+    ordinary, _, _ = session(question)
+    assert ordinary.prepare_module_spans() is None
+    server, repo, files = session(question)
+    receipt = server.prepare_module_spans(lean=True)
+    assert receipt["spent"] == 4 and receipt["module_spans"][-1]["path"] == "pkg/maths.py"
+    body, _, events = prompt_events(PROTOCOL, dict(question=question, phase="learn"), receipt, repo, files)
+    assert len(events) == 3 and body.endswith((question + "\n").encode())
+    assert {t.name for t in asyncio.run(server.list_tools())}.isdisjoint({"research"})
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    with pytest.raises(ToolError):
+        asyncio.run(server.call_tool("research", {}))
+
+
+@pytest.mark.parametrize("q", [
+    "Trace bump() and verify the caller again.",
+    "Diagnose what changed since capture in bump(3).",
+    "List all callers of bump(3).",
+    "Find the caller of bump(2) and explain the change.",
+    "Who calls bump(5)?",
+    "First read setup.py. Refactor bump() and explain the change.",
+    "Trace bump() and twice() across modules.",
+    "Refresh bump(2) and diagnose a caller problem.",
+])
+def test_maintenance_abstains_without_spending(session, q):
+    server, _, _ = session(q)
+    assert server.prepare_module_spans(lean=True) is None
+    assert server._read_remaining() == 6
+    assert "research" in {tool.name for tool in asyncio.run(server.list_tools())}
+
+
+def test_trace_reserves_helper_slot_and_replays(session):
+    _, repo, _ = session()
+    (repo / "pkg/app.py").write_bytes(
+        b"A = 1\nB = 2\nC = 3\nfrom .maths import twice\n"
+        b"def bump(n):\n    return twice(n) + A + B + C\n"
+    )
+    q = "Trace bump() and show how the caller delegates."
+    server, _, files = session(q)
+    receipt = server.prepare_module_spans(lean=True)
+    assert [p["start_line"] for p in receipt["module_spans"]] == [5, 4, 1]
+    assert receipt["remaining"] == 2
+    task = dict(question=q, phase="learn")
+    body, _, events = prompt_events(PROTOCOL, task, receipt, repo, files)
+    assert b"pkg/maths.py:1-2" in body and len(events) == 3
+    with pytest.raises(ValueError):
+        prompt_events(PROTOCOL, task, dict(receipt, profile="lean-v8"), repo, files)
+
+
+def test_verified_locator_retries_only_read_transport_failures(session, monkeypatch):
+    from unittest.mock import Mock
+
+    from colony.client import MemoryUnavailable
+    from colony.task_definitions import Definition
+
+    server, repo, files = session("Refactor twice(). Explain the change.", reader=True)
+    name = "pkg/maths.py"
+    pub = "b" * 32
+    hint = Definition("bench", str(repo), "twice", name, files[name], pub)
+    server._module_hint = hint
+    record = dict(id=pub, namespace="bench", memory=dict(state="active", revision=0),
+                  sources=[dict(ref=name, content_hash=files[name])])
+    inspect = Mock(side_effect=[MemoryUnavailable(transport=True), record])
+    monkeypatch.setattr(server.workflow.client, "memory_inspect", inspect)
+    server.definition_search = lambda _: pytest.fail("unexpected charged search")
+    receipt = server.prepare_module_spans(lean=True)
+    assert inspect.call_count == 2 and receipt["publication"] == pub and receipt["spent"] == 1
+    assert receipt["module_spans"][0]["content"].startswith("def twice")
+    for failure in (MemoryUnavailable(), PermissionError(), dict(record, sources=[])):
+        probe = Mock(side_effect=[failure, record])
+        assert not module_spans.active(Mock(memory_inspect=probe), hint, retry_read=True)
+        assert probe.call_count == 1
+
+
+def test_prepared_lean_prefix_stable_for_different_role_question_and_balance(session):
+    bodies = []
+    for reader, q, limit in [(False, "Explain bump(4)", 6), (True, "Diagnose bump(5) for its caller.", 5)]:
+        server, repo, files = session(q, reader=reader, limit=limit)
+        record = server.prepare_module_spans(lean=True)
+        lookup = (dict(kind="lookup", outcome="ineligible", task_id="r", suffix="",
+                       question_sha256=hashlib.sha256(q.encode()).hexdigest()) if reader else None)
+        policy = dict(PROTOCOL, research={"max_calls": limit},
+                      output=dict(contract=OUTPUT_CONTRACT, format="json", answer_policy="last_agent_message"))
+        body, _, _ = prompt_events(policy, dict(question=q, phase="reuse" if reader else "learn"),
+                                    record, repo, files, lookup=lookup)
+        prefix, end, _ = body.partition(b"return n*2")
+        assert end and q.encode() in body and f"{limit-4} research units".encode() in body
+        bodies.append(prefix)
+    assert bodies[0] == bodies[1]
+
+
+CODE_TASK = "Refactor twice(). Explain the change. Give one complete Python def as CODE= in a separate fact."
+
+
+def test_code_schema_projects_without_altering_source_or_explanations(session):
+    from scripts.token_evaluation.definition_read import code_schema, public_answer
+
+    output = dict(contract=OUTPUT_CONTRACT, format="json", answer_policy="last_agent_message")
+    server, repo, files = session(CODE_TASK)
+    receipt = server.prepare_module_spans(lean=True)
+    task = dict(question=CODE_TASK, phase="learn")
+    body, _, _ = prompt_events(dict(PROTOCOL, output=output), task, receipt, repo, files)
+    assert lean.CODE_POLICY.encode() in body
+    schema = json.loads(code_schema(output, CODE_TASK, receipt).read_bytes())
+    assert set(schema["required"]) == {"facts", "sources", "code"}
+    assert not code_schema(output, CODE_TASK, dict(receipt, profile="lean-v8"))
+    assert not code_schema(output, "Explain twice('CODE=def')", receipt)
+    assert not code_schema(PROTOCOL["output"], CODE_TASK, receipt)
+    code = "def twice(n):\n    return n + n\n"
+    reply = dict(code=code, facts=["Addition doubles n."], sources=["pkg/maths.py:1-2"])
+    expected = dict(facts=reply["facts"] + ["CODE=" + code], sources=reply["sources"])
+    assert json.loads(public_answer(json.dumps(reply), output, CODE_TASK, receipt)) == expected
+    for bad in ['{"code":"x",' + json.dumps(reply)[1:], json.dumps(dict(reply, facts=["CODE=x"]))]:
+        assert public_answer(bad, output, CODE_TASK, receipt) == bad
+
+    def generate(request):
+        assert "code" in request["answer_schema"]["required"]
+        assert lean.CODE_POLICY in request["instructions"]
+        return reply, None
+
+    assert lean.run(session(CODE_TASK)[0], generate)["answer"] == expected
+
+
+@pytest.mark.parametrize("bad", [
+    "def twice(x): return x\nThis is prose.",
+    "def twice(x): return x\nprint('unexpected')",
+    "def twice(x, x): return x",
+    "def twice(x): pass\ndef more(): pass",
+    "CODE=def twice(x): pass",
+    "def twice(x): pass\n" + " " * 10000,
+])
+def test_malformed_function_never_published(session, bad):
+    server, _, _ = session(CODE_TASK)
+    reply = dict(code=bad, facts=["explanation"], sources=["pkg/maths.py:1-2"])
+    result = lean.run(server, lambda request: (reply, None))
+    assert result["answer"] is None and result["fallback"]
+    assert server.finish_definition(dict(facts=["step", "CODE=" + bad],
+                                         sources=reply["sources"]))["detail"] == "invalid_code"
+    assert server.published_definition is None

@@ -2,6 +2,7 @@
 
 import ast
 import json
+import re
 
 from colony.coordinates import coordinates
 from colony.task_definitions import imported_root
@@ -149,6 +150,34 @@ def reuse_prompt(protocol, task, lookup, files, identity):
     return (text + hint + bound["suffix"]).encode(), hint
 
 
+def code_schema(output, question, record):
+    """Transport only. The public result remains the two-array answer contract."""
+    from colony.lean import code_requested
+
+    from .output import ANSWER_SCHEMA, uses_host_schema
+
+    if (record and record.get("profile") == "lean-v9" and record.get("module_spans")
+            and uses_host_schema(output) and not output.get("ordered_results")
+            and code_requested(question)):
+        return ANSWER_SCHEMA.with_name("code-answer.schema.json")
+    return None
+
+
+def public_answer(raw, output, question, record):
+    """Losslessly project valid worker fields. Never repair or discard invalid worker text."""
+    if not code_schema(output, question, record):
+        return raw
+    from colony.lean import CodeAnswer
+
+    from .terminal import _unique_fields
+
+    try:
+        fields = json.loads(raw, object_pairs_hook=_unique_fields)
+        return CodeAnswer.model_validate(fields).public_answer().model_dump_json()
+    except (TypeError, ValueError, RecursionError):
+        return raw
+
+
 def prompt_events(protocol, task, record, repo, files, *, lookup=None):
     """Replay a prepared input, returning separate events for search/read and optional imports."""
     if "module_spans" in record:
@@ -229,7 +258,8 @@ def _module_events(protocol, task, record, repo, files, lookup):
 
     maximum = protocol["research"]["max_calls"]
     profile = record.get("profile")
-    compact = profile in ("lean-v7", "lean-v8")
+    current = profile == "lean-v9"
+    compact = current or profile in ("lean-v7", "lean-v8")
     lean = compact or profile in ("lean-v2", "lean-v3", "lean-v4", "lean-v5", "lean-v6")
     fields = {"module_spans", "publication", "spent", "remaining"}
     required = None
@@ -240,7 +270,8 @@ def _module_events(protocol, task, record, repo, files, lookup):
     if "profile" in record:
         require(profile in ("module-v2", "module-v3") or lean, "Unknown module profile")
         fields.add("profile")
-        name, required = module_targets.target(task["question"], _question_prose(task["question"]), files) or (None, None)
+        resolve = module_targets.lean_target if current else module_targets.target
+        name, required = resolve(task["question"], _question_prose(task["question"]), files) or (None, None)
     else:
         # Historical receipts used only unquoted prose.
         name = module_spans.operation(_question_prose(task["question"]))
@@ -273,6 +304,9 @@ def _module_events(protocol, task, record, repo, files, lookup):
         raw = Research(Path(repo), files=files)._path(path).read_bytes()
         plan = module_spans.plan(raw, name, min(4, maximum - overhead - 1), scoped=lean)
         require(plan, "No matching definition")
+        if (current and maximum - overhead >= 4
+                and re.search(r"\btrace\b", _question_prose(task["question"]), re.I)):
+            plan = module_targets.trace_plan(raw, path, plan, files)
         paths = [path] * len(plan)
         if lean and maximum - overhead - len(plan) > 1:
             link = module_targets.dependency(raw, path, plan, files)
@@ -325,9 +359,12 @@ def _module_events(protocol, task, record, repo, files, lookup):
             reminder += " Imported helper unavailable. Research missing behavior."
         if compact and uses_host_schema(output):
             position = output.get("result_position", "first") if output.get("ordered_results") else None
-            text = compact_instructions(role, left, task["question"], reminder, result_position=position,
-                                        legacy_order=profile == "lean-v7")
-            return (text + frame).encode(), "", events
+            text = compact_instructions(
+                role, left, task["question"], reminder, result_position=position,
+                legacy_order=profile == "lean-v7", frame=frame if current else None,
+                coding=bool(code_schema(output, task["question"], record)),
+            )
+            return (text if current else text + frame).encode(), "", events
         checked = profile != "lean-v2"
         text = instructions(instruction(output), role, left, task["question"], reminder,
                             checked=checked, ordered=checked and output.get("ordered_results"),

@@ -715,11 +715,11 @@ stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
 prepared definition writer or reader. This option changes evidence preparation
 and prompt rendering. It does not switch providers or launch a new client.
 Keep the original question, authorized file scope, task and receipt for
-`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v8`.
+`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v9`.
 Replay preserves the original search and prompt for earlier profiles,
 including unversioned module receipts.
 
-With prepared evidence, `lean-v8` asks the worker to skip preambles, progress
+With prepared evidence, `lean-v9` asks the worker to skip preambles, progress
 updates and tool discovery. Listing tools can trigger a second model request
 with the full context even when the client reports zero completed MCP calls.
 The lean callback gives the same guidance on each generation. Workers can
@@ -734,7 +734,34 @@ question, verified excerpts, citation ranges and research budget. The host
 still validates the output contract and result position before rendering.
 Earlier receipts, other output formats and failed preparation keep their
 existing rendering. The Python callback omits redundant schema titles while
-retaining all field constraints. Native runs use the original answer schema.
+retaining all field constraints. In the new profile the evidence comes before
+the per-task question, reader or writer instructions and remaining balance.
+This lets repeated work share more prefix tokens when a provider caches them.
+It never skips reading or validating the current files.
+
+The lean host can prepare a named definition for a proposed change, diagnosis
+or forward trace. Explicit refresh requests and reverse caller searches still
+use ordinary research. For a trace, an unambiguous direct import can take
+priority over other globals to leave room for the helper. The worker can
+read omitted bindings within the remaining budget.
+
+The host inspects matching saved locations and checks active state, revision
+and source hashes. Only a transport failure on that metadata read permits
+one retry. It never retries a write. Prepared lean sessions use current
+source reads for gaps and omit the redundant semantic research tool.
+Unprepared sessions retain normal research.
+
+For a single Python function, `lean.run(..., coding=True)` requests a
+separate `code` string alongside explanation facts and source citations.
+Questions explicitly requesting a function as a `CODE=` fact select this
+contract automatically. The host checks the syntax and shape of one
+undecorated function without running it. Validation does not prove the
+function safe or correct. For native prepared tasks pass the receipt as
+`definition_read` to `native._client_args` and apply
+`definition_read.public_answer(raw, output, question, receipt)` before
+handoff and grading. Keep the raw log. A valid function is copied verbatim
+into one separate `CODE=` fact. Invalid responses remain unchanged for
+auditing. Other native tasks retain their original schema.
 
 A single charged search for `def name` now covers both `def name(...)`
 and generic definitions such as `def name[T](...)`. The host checks the

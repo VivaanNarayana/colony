@@ -211,7 +211,8 @@ def _memory_acknowledged(result, request: dict, *, mutation: bool) -> bool:
 class MemoryUnavailable(ValueError):
     """No mutation acknowledgment; retain the operation ID for an explicit identical replay."""
 
-    def __init__(self, operation_id: str | None = None):
+    def __init__(self, operation_id: str | None = None, *, transport=False):
+        self.transport = transport
         if not isinstance(operation_id, str) or not re.fullmatch(r"[a-f0-9]{32}", operation_id):
             operation_id = None
         self.operation_id = operation_id
@@ -498,7 +499,7 @@ class Client:
                 self._git_supported(request.git_context)
             result = self.request(route, data)
         except httpx.TransportError:
-            raise MemoryUnavailable(data.get("operation_id") if mutation else None) from None
+            raise MemoryUnavailable(data.get("operation_id") if mutation else None, transport=True) from None
         except httpx.HTTPStatusError as exc:
             error_type = {
                 401: MemoryForbidden,

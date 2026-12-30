@@ -16,6 +16,51 @@ _WRAPPERS = {"list", "tuple", "sorted", "dict", "set", "items", "keys", "values"
 _INTENT = re.compile(
     r"\b(explain|evaluate|compute|returns?|results?|outputs?|yields?|what does)\b", re.I
 )
+_MAINTENANCE = re.compile(
+    r"\b(?:implement|add|fix|refactor|replace|rewrite|simplify|remove|diagnose|debug|trace|investigate|"
+    r"discrepancy|regression|root cause|cross[- ]module)\b", re.I
+)
+_REFRESH = re.compile(
+    r"\b(?:re-?(?:read|check|open)|refresh|verify|verification|again|changed|since|"
+    r"after capture|progress|updates|interim|changes|latest|previously|"
+    r"history|diff|recent|call sites|across the repository|repository[- ]wide)\b", re.I
+)
+
+
+def reverse_lookup(prose):
+    return re.search(
+        r"\b(?:who|what)\s+calls\b|\b(?:find|identify|locate|list|all)\s+(?:the\s+)?callers?\b"
+        r"|\bcall sites\b", prose, re.I
+    )
+
+
+def maintenance(prose):
+    """A local code proposal or forward trace still needs current source.
+
+    Never use this exception to answer change-history or reverse-call questions.
+    It applies to fresh reads only, not to a previously saved answer.
+    """
+    imperative = re.search(r"(?:^|[.,;]\s+)(?:please\s+)?(?:change|update)\s+", prose, re.I)
+    if not (_MAINTENANCE.search(prose) or imperative) or _REFRESH.search(prose):
+        return False
+    # A request to explain a proposed change is distinct from a change check.
+    stripped = re.sub(r"\b(?:explain|describe|justify|summarize)\s+(?:the|your|this)\s+change\b",
+                      "", prose, flags=re.I)
+    return not re.search(r"\b(?:check|detect|any|last|a|the|recent|for)\s+(?:code\s+)?change\b",
+                         stripped, re.I)
+
+
+def lean_target(question, prose, paths):
+    result = target(question, prose, paths)
+    if (result or not isinstance(question, str) or len(question) > 8192
+            or not maintenance(prose) or not _CALL.search(prose)):
+        return result
+    # Markdown identifiers in surrounding prose are not additional calls.
+    # Still reject malformed quotes, qualified names and executable snippets.
+    cleaned = QUOTED.sub(
+        lambda m: "…" if re.fullmatch(r"\x60[A-Za-z_]\w*\x60", m[0]) else m[0], question
+    )
+    return target(cleaned, prose, paths) if cleaned != question else None
 
 
 def _module_path(module, paths):
@@ -100,9 +145,29 @@ def target(question, prose, paths):
     return name, path
 
 
-def dependency(raw, path, spans, paths):
+def trace_plan(raw, path, spans, paths):
+    """Reserve a page for an unambiguous forward import, even in a busy module."""
+    if len(spans) < 2:
+        return spans
+    link = dependency(raw, path, spans, paths, find_binding=True)
+    if not link:
+        return spans
+    binding = link[2]
+    lines = raw.decode().splitlines()
+    selected = [spans[0], binding]
+    if binding[1] - binding[0] >= 120:
+        return spans
+    size = sum(len(line.encode()) + 1 for a, b in selected for line in lines[a - 1:b])
+    if size > 6400:
+        return spans
+    if binding in spans and len(spans) <= 3:
+        return spans
+    return selected
+
+
+def dependency(raw, path, spans, paths, *, find_binding=False):
     """One visible, unconditional import binding and one direct global call."""
-    if len(spans) < 2 or len(spans) >= 4 or not paths:
+    if len(spans) < 2 or (len(spans) >= 4 and not find_binding) or not paths:
         return None
     text = raw.decode()
     try:
@@ -143,7 +208,7 @@ def dependency(raw, path, spans, paths):
         if (
             not isinstance(node, ast.ImportFrom)
             or not node.module
-            or module_spans._span(node) not in spans
+            or (not find_binding and module_spans._span(node) not in spans)
         ):
             continue
         for alias in node.names:
