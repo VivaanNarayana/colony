@@ -155,11 +155,43 @@ def _imports(tree, node, path, paths):
                 yield candidates[0], alias.name, stmt
 
 
-def plan(names, paths, budget, search, read, *, hint=None):
-    """Return the selected API and ordered ranges. Reserve two units for corrections."""
-    remaining = min(7, budget - 2)
+def edit_window(lines, node):
+    """Prefer an intact small module. Otherwise keep the definition and nearby code."""
+    start, end = _span(node)
+    sizes = [len(line.encode()) + 1 for line in lines]
+    if sum(sizes) <= 7800:
+        return 1, len(lines)
+    # Grow out from the definition only if its body fits. Never let preceding
+    # context displace a signature or the end of a short function.
+    room = 7800 - sum(sizes[start - 1:end])
+    for _ in range(24):
+        if start > 1 and sizes[start - 2] <= room:
+            start -= 1
+            room -= sizes[start - 1]
+        if end < len(lines) and sizes[end] <= room:
+            room -= sizes[end]
+            end += 1
+    return start, end
+
+
+def edit_info(page, raw):
+    """Verify the exact supplied text, including whitespace and overlapping matches."""
+    lines = raw.decode("utf8").splitlines()
+    start, end, text = page["start_line"], page["end_line"], page["content"]
+    if (not 1 <= start <= end <= len(lines) or not text or "[REDACTED]" in text
+            or text != "\n".join(lines[start - 1:end])):
+        raise ValueError("Invalid edit context")
+    source = raw.decode("utf8").replace("\r\n", "\n").replace("\r", "\n")
+    if text not in source:
+        raise ValueError("Non-literal edit context")
+    return {"file_lines": len(lines), "unique_block": source.find(text) == source.rfind(text)}
+
+
+def plan(names, paths, budget, search, read, *, hint=None, editing=False):
+    """Keep the old plan for replay. Editing reserves half the budget for verification."""
+    remaining = min(6, budget // 2) if editing else min(7, budget - 2)
     excerpts = []
-    room = 7200
+    room = 11200 if editing else 7200
     cache = {}
 
     def load(path):
@@ -179,7 +211,7 @@ def plan(names, paths, budget, search, read, *, hint=None):
         last = start - 1
         for line in lines[start-1:min(end, start + limit - 1)]:
             cost = len(line.encode()) + 1
-            if cost + used > min(4600, room):
+            if cost + used > min(7800 if editing and not excerpts else 4600, room):
                 break
             last += 1
             used += cost
@@ -222,9 +254,12 @@ def plan(names, paths, budget, search, read, *, hint=None):
             path, = candidates
         if path not in paths or _test(path):
             continue
-        tree, _ = load(path)
+        tree, lines = load(path)
         node = _resolve(tree, path, api)
-        if node is None or not include(path, *_span(node), 100):
+        if node is None:
+            continue
+        start, end = edit_window(lines, node) if editing else _span(node)
+        if not include(path, start, end, len(lines) if editing else 100):
             continue
         if node.lineno > excerpts[0][2]:
             # A very long decorator alone cannot establish the definition.
@@ -237,8 +272,10 @@ def plan(names, paths, budget, search, read, *, hint=None):
                 break
             if other and other != node:
                 include(path, *_span(other), 52)
-        if remaining >= 2 and room > 500:
+        if remaining >= (1 if editing else 2) and room > 500:
             for dep, name, stmt in _imports(tree, node, path, paths):
+                if editing and remaining < 2 and not (start <= stmt.lineno <= stmt.end_lineno <= excerpts[0][2]):
+                    break
                 try:
                     helper = _resolve(load(dep)[0], dep, name)
                 except (ValueError, OSError):

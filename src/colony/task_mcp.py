@@ -1249,7 +1249,8 @@ class TaskMCP(FastMCP):
                      for t in tools]
         if self._repository_request:
             descriptions = {
-                "read": "Missing lines only. One unit per path or batch entry. Resume at next_offset, same range.",
+                "read": ("Read exact original code before editing. Use path or batch, optional start/end lines. "
+                         "One unit per file. Continue at next_offset with the same range."),
                 "trace_read": "Follow imports. Each file costs one unit. Bound max_files by remaining units.",
             }
             tools = [t.model_copy(update={"description": descriptions[t.name]})
@@ -1535,7 +1536,7 @@ class TaskMCP(FastMCP):
                          or not module_spans.active(self.workflow.client, hint, retry_read=True)):
                 hint = None
             name, ranges = repository_spans.plan(names, self._module_paths, before, self.definition_search,
-                                                 read, hint=hint)
+                                                 read, hint=hint, editing=True)
             if hint and ranges:
                 if name != hint.operation or ranges[0][0] != hint.path or (
                         module_spans.digest(originals[hint.path]) != hint.digest):
@@ -1543,11 +1544,9 @@ class TaskMCP(FastMCP):
                 publication = hint.publication
             for path, start, end in ranges:
                 page = self.evidence.read(path, start, end)
-                lines = originals[path].decode().splitlines()
-                if ("[REDACTED]" in page["content"] or page.get("next_offset")
-                        or page["content"] != "\n".join(lines[start - 1:end])):
+                if page.get("next_offset") or (page["start_line"], page["end_line"]) != (start, end):
                     raise ValueError()
-                pages.append(page)
+                pages.append(dict(page, **repository_spans.edit_info(page, originals[path])))
             if pages:
                 self.evidence.validate_reader_trace([p["evidence_ref"] for p in pages], _check=unchanged)
                 self._lean_prepared = True
@@ -1558,9 +1557,12 @@ class TaskMCP(FastMCP):
                     self._publication_ready = True
         except (ToolError, EvidenceError, OSError, ValueError, RuntimeError):
             pages, publication = [], None
-        self._source_guidance = "Read missing ranges only." if pages else "Search for definitions, then batch reads."
+        self._source_guidance = (
+            "Use read for exact code and surrounding implementation before edits. "
+            "Source reads always show the original. Submit only via explicitly authorized tools."
+        )
         left = self._read_remaining()
-        return dict(profile="lean-v10", module_spans=pages, publication=publication,
+        return dict(profile="lean-v11", module_spans=pages, publication=publication,
                     spent=before - left, remaining=left)
 
     def prepare_module_spans(self, *, lean=False):

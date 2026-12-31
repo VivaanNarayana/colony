@@ -281,8 +281,16 @@ def run(server, generate, *, result_position=None, coding=None):
         initial = len(record["module_spans"])
         visible = pages[:initial] + _visible(pages[initial:])
         evidence = [{"cite": _cite(p), "code": p["content"]} for p in visible]
+        policy = _PREPARED_POLICY
+        if record.get("profile") == "lean-v11":
+            for item, page in zip(evidence, visible, strict=True):
+                if "unique_block" in page:
+                    item.update(file_lines=page["file_lines"], unique_block=page["unique_block"])
+            policy = (_NO_UPDATES + _FINAL + _RULES + _CITATIONS
+                      + "Check edit sites, callers and defaults. Request missing implementation ranges. "
+                      "Uniqueness applies only to the complete supplied block. ")
         request = dict(
-            instructions=_PREPARED_POLICY
+            instructions=policy
             + (
                 f"Put RESULTS= and the ordered output array in the {result_position} fact. "
                 + _ORDERED

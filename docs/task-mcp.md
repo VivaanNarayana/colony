@@ -794,8 +794,18 @@ import and its implementation, and a nearby test as an example. Excerpts
 may be partial. The worker still has to check the relevant behavior, imports
 and test coverage. Ambiguous or unsupported targets leave ordinary search
 and reads available. The host charges searches and source reads even when
-they yield no usable excerpt. It spends at most seven units, reserves at
-least two for follow-up and supplies at most 7,200 bytes of source.
+they yield no usable excerpt. The edit workflow spends at most six units
+and reserves at least half the budget for verification. It supplies at
+most 11,200 bytes of source, including at most 7,800 bytes for the
+primary file. Small modules can be read in full in a single unit.
+Longer modules can include up to 24 surrounding lines on either side.
+
+The host checks each supplied block against the original file with
+normalized newlines. A unique block may contain repeated lines. For edits,
+read any missing implementation and check the exact replacement text,
+including indentation. Only an explicitly authorized staging tool can
+submit a patch. Check its result before claiming success. A rejected edit
+can require a wider, unique substring from the original checkout.
 
 Only a verbatim citation of the primary range can publish its structural
 location. Supporting citations are optional and must match delivered
@@ -803,8 +813,9 @@ ranges. The host rechecks prepared evidence at handoff. A later task can
 use a matching active publication to locate the same API in the same
 workspace. It checks the file hash and reads current source again. Neither
 model claims nor cached source become implementation evidence. The native
-collector records this route as lean-v10 and reconstructs successful plans
-and charges during replay.
+collector records this route as lean-v11 and reconstructs successful plans,
+uniqueness checks and charges during replay. Earlier lean-v10 receipts
+retain their original excerpt boundaries and prompt format.
 
 Both new profiles recognize whitespace before a call and simple inline
 Markdown calls in explanation requests. A qualified name must agree with a
