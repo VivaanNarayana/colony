@@ -27,6 +27,10 @@ _REFRESH = re.compile(
 )
 
 
+def refresh_requested(prose):
+    return bool(_REFRESH.search(prose))
+
+
 def reverse_lookup(prose):
     return re.search(
         r"\b(?:who|what)\s+calls\b|\b(?:find|identify|locate|list|all)\s+(?:the\s+)?callers?\b"

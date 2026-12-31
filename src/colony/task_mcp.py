@@ -20,7 +20,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic_core import to_json
 
-from colony import module_spans, module_targets, task_definitions
+from colony import module_spans, module_targets, repository_spans, task_definitions
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidenceReference
@@ -525,6 +525,8 @@ class TaskMCP(FastMCP):
         self.pending_definition = None
         self._module_anchor = None
         self._lean_prepared = False
+        self._repository_request = False
+        self._repository_history = prior_definitions
         self._lean_pages = ()
         self._module_dependency = None
         self._module_paths = tuple(startup_files) if isinstance(startup_files, (list, tuple, dict)) else ()
@@ -959,6 +961,13 @@ class TaskMCP(FastMCP):
                 pages = [self._module_anchor]
                 decision = module_spans.selection(self._writer_operation, self._module_anchor, answer,
                                                   self._module_dependency)
+                if self._repository_request and decision:
+                    # Only the cited definition location becomes a reusable fact.
+                    # Related tests and examples never stand in for the implementation.
+                    try:
+                        self.evidence.validate_reader_trace([p["evidence_ref"] for p in self._lean_pages])
+                    except (EvidenceError, ValueError, OSError, RuntimeError):
+                        return dict(self.finish_answer_publication([], None), detail="stale_source")
                 if self._lean_pages and decision:
                     from .lean import (
                         citations_match,
@@ -970,7 +979,9 @@ class TaskMCP(FastMCP):
                         return dict(self.finish_answer_publication([], None), detail="invalid_code")
                     if not valid_results(answer["facts"]):
                         return dict(self.finish_answer_publication([], None), detail="invalid_results")
-                    if not citations_match(answer["sources"], self._lean_pages, self._definition_pages):
+                    required = self._lean_pages[:1] if self._repository_request else self._lean_pages
+                    additional = (*self._lean_pages[len(required):], *self._definition_pages)
+                    if not citations_match(answer["sources"], required, additional):
                         decision = None
                 if not decision:
                     return dict(self.finish_answer_publication([], None), detail="missing_definition_citation")
@@ -1236,6 +1247,13 @@ class TaskMCP(FastMCP):
                            else self._empty_research_description)
             tools = [t.model_copy(update={"description": description}) if t.name == "research" else t
                      for t in tools]
+        if self._repository_request:
+            descriptions = {
+                "read": "Missing lines only. One unit per path or batch entry. Resume at next_offset, same range.",
+                "trace_read": "Follow imports. Each file costs one unit. Bound max_files by remaining units.",
+            }
+            tools = [t.model_copy(update={"description": descriptions[t.name]})
+                     if t.name in descriptions else t for t in tools]
         visible = can_publish or (self._startup_publish_visible and not self._publication_attempted
                                   and not self._terminal_finished)
         return [t for t in tools if t.name != "publish" or (visible and not self._terminal_only_publication)]
@@ -1494,29 +1512,84 @@ class TaskMCP(FastMCP):
             if key == "imports":
                 expected = task_definitions.next_import(root, pages, expected, scope)
 
+    def _prepare_repository(self, names, before, reader):
+        """Use prior publications only as locators. Every excerpt is read afresh."""
+        self._repository_request = True
+        pages, originals, publication = [], {}, None
+
+        def read(path):
+            if path not in self._module_paths or self._startup_files.admit() is None:
+                raise ValueError()
+            _, data = repo_contents(self.workflow.repo, path, path_allowed=self.evidence.path_allowed)
+            if originals.setdefault(path, data) != data:
+                raise ValueError()
+            return data
+
+        def unchanged(handle, observation, current):
+            if current != originals[observation.ref]:
+                raise ValueError()
+
+        try:
+            hint = task_definitions.candidate(self.workflow, {names[0]}, self._repository_history) if reader else None
+            if hint and (hint.helper or hint.path not in self._module_paths
+                         or not module_spans.active(self.workflow.client, hint, retry_read=True)):
+                hint = None
+            name, ranges = repository_spans.plan(names, self._module_paths, before, self.definition_search,
+                                                 read, hint=hint)
+            if hint and ranges:
+                if name != hint.operation or ranges[0][0] != hint.path or (
+                        module_spans.digest(originals[hint.path]) != hint.digest):
+                    raise ValueError()
+                publication = hint.publication
+            for path, start, end in ranges:
+                page = self.evidence.read(path, start, end)
+                lines = originals[path].decode().splitlines()
+                if ("[REDACTED]" in page["content"] or page.get("next_offset")
+                        or page["content"] != "\n".join(lines[start - 1:end])):
+                    raise ValueError()
+                pages.append(page)
+            if pages:
+                self.evidence.validate_reader_trace([p["evidence_ref"] for p in pages], _check=unchanged)
+                self._lean_prepared = True
+                if not reader:
+                    self._writer_operation = name
+                    self._module_anchor = pages[0].copy()
+                    self._lean_pages = tuple(p.copy() for p in pages)
+                    self._publication_ready = True
+        except (ToolError, EvidenceError, OSError, ValueError, RuntimeError):
+            pages, publication = [], None
+        self._source_guidance = "Read missing ranges only." if pages else "Search for definitions, then batch reads."
+        left = self._read_remaining()
+        return dict(profile="lean-v10", module_spans=pages, publication=publication,
+                    spent=before - left, remaining=left)
+
     def prepare_module_spans(self, *, lean=False):
         """Trusted opt-in before stdio. Charge discovery and each fresh range independently."""
         reader = self.workflow.read_only
         prose = _question_prose(self.question)
         target = self._lean_target if lean else self._module_target
+        names = repository_spans.identifiers(self.question, prose) if lean else ()
+        repository = bool(names and (not target or repository_spans.needs_context(self.question, prose)))
         name, required = target or (None, None)
         needs_refresh = _requests_new_evidence(prose) and not (lean and module_targets.maintenance(prose))
         reverse = lean and module_targets.reverse_lookup(prose)
-        if (not name or not self._initial_lookup_supported or not self._startup_source_route
+        if (not (name or repository) or not self._initial_lookup_supported or not self._startup_source_route
                 or not self._startup_files.admit or not self._read_remaining or not self.definition_search
                 or not (reader or self._answer_first) or self._caller_read or self._outer_count
                 or self._scalar_default or self._startup_files.decided or self._definition_pages
-                or _FILE_FIRST.search(prose) or needs_refresh or reverse
+                or _FILE_FIRST.search(prose) or (needs_refresh and not repository) or reverse
                 or re.search(r"\b(?:tools?|invoke)\b", prose, re.I)):
             return None
         with self._publication_lock:
             if (self._initial_source_started or self._stdio_started or self._initial_lookup_started
-                    or self._terminal_finished or self._read_remaining() < 3):
+                    or self._terminal_finished or self._read_remaining() < (4 if repository else 3)):
                 return None
             self.evidence._authorize()
             self._initial_source_started = self._named_source = True
             self._initial_lookup_started = reader
             before = self._read_remaining()
+            if repository:
+                return self._prepare_repository(names, before, reader)
             pages, publication = [], None
             skipped_helper = False
             try:

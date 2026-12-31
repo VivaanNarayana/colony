@@ -779,12 +779,32 @@ For ordered questions, pass `result_position="last"` or `"first"` to
 contract. The host rejects missing, duplicate or malformed `RESULTS=`
 declarations. Use a nonempty JSON array with nested arrays, strings,
 integers, booleans and null. Generic questions can omit the declaration.
-The callback checks all visible citations. A prepared lean writer also
+The callback checks all visible citations. A single-call lean writer also
 requires each prepared range verbatim and rejects extra references unless
 they match additional delivered reads. These checks verify format and
 coordinates. A reviewer must still check the reasoning and whether the
 lines support it. A rejected native handoff leaves the public answer
 unchanged for grading and skips publication.
+
+For repository maintenance, the opt-in lean host can also recognize Markdown
+API references, classes and qualified methods. It searches the authorized
+Python files and checks definitions against the syntax tree without importing
+the project. A bounded plan can include a second entry point, a direct
+import and its implementation, and a nearby test as an example. Excerpts
+may be partial. The worker still has to check the relevant behavior, imports
+and test coverage. Ambiguous or unsupported targets leave ordinary search
+and reads available. The host charges searches and source reads even when
+they yield no usable excerpt. It spends at most seven units, reserves at
+least two for follow-up and supplies at most 7,200 bytes of source.
+
+Only a verbatim citation of the primary range can publish its structural
+location. Supporting citations are optional and must match delivered
+ranges. The host rechecks prepared evidence at handoff. A later task can
+use a matching active publication to locate the same API in the same
+workspace. It checks the file hash and reads current source again. Neither
+model claims nor cached source become implementation evidence. The native
+collector records this route as lean-v10 and reconstructs successful plans
+and charges during replay.
 
 Both new profiles recognize whitespace before a call and simple inline
 Markdown calls in explanation requests. A qualified name must agree with a

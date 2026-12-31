@@ -935,3 +935,191 @@ def test_malformed_function_never_published(session, bad):
     assert server.finish_definition(dict(facts=["step", "CODE=" + bad],
                                          sources=reply["sources"]))["detail"] == "invalid_code"
     assert server.published_definition is None
+
+
+REPO_Q = "Extend `pkg.cart.Cart.price` and include a regression test."
+
+
+@pytest.fixture
+def cart(tmp_path, session):
+    repo = tmp_path / "fixture"
+    (repo / "pkg/cart.py").write_bytes(
+        b"from .maths import twice as scale\n\nclass Cart:\n"
+        b"    @staticmethod\n    def price(n):\n        return scale(n)\n"
+    )
+    (repo / "tests").mkdir()
+    (repo / "tests/test_cart.py").write_bytes(
+        b"from pkg.cart import Cart\n\ndef test_basic():\n    assert Cart.price(2) == 4\n"
+    )
+
+    def build(q=REPO_Q, limit=12, reader=False):
+        return session(q, limit, reader)
+
+    return build
+
+
+def repo_render(server, record, root, files, maximum=12):
+    output = {k: v for k, v in PROTOCOL["output"].items() if k not in ("ordered_results", "result_position")}
+    protocol = dict(output=output, research={"max_calls": maximum})
+    reader = server.workflow.read_only
+    task = dict(question=server.question, phase="reuse" if reader else "learn")
+    lookup = None
+    if reader:
+        lookup = dict(kind="lookup", outcome="ineligible", task_id="r", suffix="",
+                      question_sha256=hashlib.sha256(server.question.encode()).hexdigest())
+    return prompt_events(protocol, task, record, root, files, lookup=lookup)
+
+
+def test_repository_plan_charges_and_replays_import_and_test(cart):
+    server, root, files = cart()
+    record = server.prepare_module_spans(lean=True)
+    assert record["profile"] == "lean-v10"
+    assert record["spent"] == 5 and record["remaining"] == server._read_remaining() == 7
+    pages = record["module_spans"]
+    assert [lean._cite(p) for p in pages] == [
+        "pkg/cart.py:4-6", "pkg/cart.py:1-1", "pkg/maths.py:1-2", "tests/test_cart.py:3-4"
+    ]
+    body, _, events = repo_render(server, record, root, files)
+    assert len(events) == 4 and b"7 research units" in body
+    assert REPO_Q.encode() in body and b"assert Cart.price(2)" in body
+    assert server.prepare_module_spans(lean=True) is None
+    for modified in (dict(spent=4, remaining=8), dict(module_spans=pages[:-1]),
+                     dict(module_spans=pages[::-1]), dict(module_spans=[dict(pages[0], content="fake"), *pages[1:]])):
+        with pytest.raises(ValueError):
+            repo_render(server, dict(record, **modified), root, files)
+
+
+@pytest.mark.parametrize("api", ["Cart.price", "pkg.cart.Cart.price(2)", "Cart", "pkg.cart.Cart"])
+def test_qualified_method_and_class_discovery(cart, api):
+    server, root, files = cart(f"Fix `{api}`. Add tests.")
+    record = server.prepare_module_spans(lean=True)
+    first = record["module_spans"][0]
+    assert first["path"] == "pkg/cart.py" and first["start_line"] == (4 if "price" in api else 3)
+    repo_render(server, record, root, files)
+
+
+def test_resolve_method_owner_and_abstain_on_collision(cart, tmp_path):
+    path = tmp_path / "fixture/other.py"
+    for name in ("Basket", "Cart"):
+        path.write_text(f"class {name}:\n    def price(self): return 7\n")
+        server, root, files = cart("Add tests and fix `Cart.price`.")
+        record = server.prepare_module_spans(lean=True)
+        assert bool(record["module_spans"]) == (name == "Basket")
+        repo_render(server, record, root, files)
+
+
+def test_related_public_entry_in_second_module(cart):
+    server, root, files = cart("Update `Cart.price` and `pkg.app.bump`. Add tests.")
+    record = server.prepare_module_spans(lean=True)
+    assert {p["path"] for p in record["module_spans"]} >= {"pkg/app.py", "pkg/cart.py"}
+    repo_render(server, record, root, files)
+
+
+@pytest.mark.parametrize("limit", range(4, 11))
+def test_repository_reserve_survives_small_budgets(cart, limit):
+    server, root, files = cart(limit=limit)
+    record = server.prepare_module_spans(lean=True)
+    assert record["module_spans"] and record["spent"] <= min(7, limit - 2)
+    assert record["remaining"] == server._read_remaining()
+    repo_render(server, record, root, files, limit)
+
+
+def test_ambiguous_repository_fallback_is_short_and_searchable(cart, tmp_path):
+    (tmp_path / "fixture/other.py").write_text("def price(): return 0\n")
+    server, root, files = cart("Fix `price`. Add tests.")
+    record = server.prepare_module_spans(lean=True)
+    assert record["module_spans"] == [] and record["spent"] == 1
+    assert record["publication"] is None and server._module_anchor is None
+    body, _, events = repo_render(server, record, root, files)
+    assert b"11 research units" in body and b"Search" in body and len(body) < 500
+    assert events[0]["item"]["status"] == "failed"
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    assert {"fixture_search", "read", "research"} <= names
+
+
+@pytest.mark.parametrize("prefix", ["Refresh evidence.", "Find the callers.", "Verify again.", "Check history."])
+def test_repository_maintenance_does_not_override_explicit_refresh(cart, prefix):
+    server, _, _ = cart(prefix + " " + REPO_Q)
+    assert server.prepare_module_spans(lean=True) is None
+    assert server._read_remaining() == 12
+
+
+def test_cited_anchor_is_the_only_publication_and_is_revalidated(cart, monkeypatch):
+    from unittest.mock import Mock
+
+    server, root, files = cart()
+    anchor = server.prepare_module_spans(lean=True)["module_spans"][0]
+    pub = "e" * 32
+    publish = Mock(return_value=dict(stored=True, id=pub))
+    monkeypatch.setattr(server, "finish_answer_publication", publish)
+    server.finish_definition(dict(facts=["unsupported claim"], sources=[lean._cite(anchor)]))
+    facts, selection = publish.call_args.args
+    assert facts == ["pkg.cart.Cart.price is defined in pkg/cart.py (lines 4-6)."]
+    assert selection["evidence_refs"] == [anchor["evidence_ref"]]
+    hint = server.published_definition
+    assert hint.digest == files["pkg/cart.py"] and hint.publication == pub
+    for stale in (False, True):
+        if stale:
+            (root / hint.path).write_bytes(b"class Cart:\n    def price(n): return 7\n")
+        reader, _, snapshot = cart(reader=True)
+        reader._repository_history = (hint,)
+        reader.definition_search = lambda _: pytest.fail("unexpected search")
+        inspect = Mock(return_value=dict(id=pub, namespace="bench", memory=dict(state="active", revision=0),
+                                        sources=[dict(ref=hint.path, content_hash=hint.digest)]))
+        monkeypatch.setattr(reader.workflow.client, "memory_inspect", inspect)
+        record = reader.prepare_module_spans(lean=True)
+        assert record["publication"] == (None if stale else pub)
+        assert bool(record["module_spans"]) != stale
+        repo_render(reader, record, root, snapshot)
+
+
+@pytest.mark.parametrize("reason", ["stale", "unknown", "test-only"])
+def test_repository_never_publishes_from_unverified_evidence(cart, reason):
+    server, root, _ = cart()
+    pages = server.prepare_module_spans(lean=True)["module_spans"]
+    sources = [lean._cite(pages[0])]
+    if reason == "stale":
+        (root / pages[-1]["path"]).write_bytes(b"pass\n")
+    elif reason == "unknown":
+        sources.append("invented.py:1-2")
+    else:
+        sources = [lean._cite(pages[-1])]
+    reply = server.finish_definition(dict(facts=["claim"], sources=sources))
+    assert reply["detail"] == ("stale_source" if reason == "stale" else "missing_definition_citation")
+    assert server.published_definition is None
+
+
+def test_truncated_method_search_cannot_establish_uniqueness(cart):
+    server, _, _ = cart()
+    original = server.definition_search
+
+    def truncated(query):
+        original(query)
+        return [("pkg/cart.py", ["5:     def price(n):"] * 120)]
+
+    server.definition_search = truncated
+    record = server.prepare_module_spans(lean=True)
+    assert not record["module_spans"] and record["spent"] == 2
+
+
+def test_unsupported_optional_test_does_not_hide_the_implementation(cart, tmp_path):
+    (tmp_path / "fixture/tests/test_cart.py").write_bytes(b"def test_basic():\n    Cart.price(2) +\n")
+    server, root, files = cart()
+    record = server.prepare_module_spans(lean=True)
+    assert record["spent"] == 5 and len(record["module_spans"]) == 3
+    repo_render(server, record, root, files)
+
+
+def test_repository_abstains_on_tiny_budget_and_does_not_change_normal_route(cart):
+    for limit, lean_mode in [(3, True), (12, False)]:
+        server, _, _ = cart(limit=limit)
+        assert server.prepare_module_spans(lean=lean_mode) is None
+        assert server._read_remaining() == limit
+
+
+def test_long_decorator_alone_never_becomes_an_api_anchor(cart, tmp_path):
+    (tmp_path / "fixture/pkg/cart.py").write_text("class Cart:\n" + "    @staticmethod\n" * 110
+                                                 + "    def price(n): return n\n")
+    server, _, _ = cart()
+    assert not server.prepare_module_spans(lean=True)["module_spans"]
+    assert server._module_anchor is None
