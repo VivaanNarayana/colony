@@ -18,6 +18,8 @@ class Definition:
     path: str
     digest: str
     publication: str
+    helper: str | None = None
+    helper_digest: str | None = None
 
 
 class DefinitionHistory:

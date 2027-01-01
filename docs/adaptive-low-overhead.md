@@ -12,7 +12,7 @@ Explicit limits and strict answer-quality requirements remain intact.
 
 ## Enable the adaptive path
 
-Use the existing context-budget option; there is no second adaptive workflow mode:
+Use the context-budget option for adaptive evidence packing.
 
 ```sh
 colony --home /absolute/private/agent-home setup codex install --repo /absolute/project --ns team --repository-id project --context-budget 3072
@@ -23,10 +23,27 @@ Reinstalling updates only Colony-owned blocks, preserves unmanaged content and r
 edited or conflicting owned blocks. `setup codex status` and `doctor --repo` inspect
 setup ownership/loading prerequisites, not actual agent adherence or token savings.
 
-Without `--context-budget`, existing MCP tools, schemas, response formatting and
+Without either option, the standard MCP tools, schemas, response formatting and
 workflow policy remain unchanged. Ordinary adaptive CLI/HTTP requests retain their
-existing response layout. The lean routine tool interface and automatically negotiated
-compact profile are specific to adaptive MCP.
+existing response layout. Adaptive MCP automatically negotiates the compact response profile.
+The separate routine catalogue can also be used without adaptive packing.
+
+## Smaller tool catalogue without a response limit
+
+Add `--routine-tools` to `colony mcp` or `colony setup codex install` to
+expose only `ask` and, for writers, `push`. This removes the four memory
+management tools from writable sessions while keeping the standard response
+format, source selection and lookup schema. Use `colony memory` or a separate
+full MCP connection for explicit management. The flag does not grant access
+or change the underlying namespace or Git binding. Combined with
+`--context-budget`, the adaptive policy and packing still apply.
+
+```sh
+colony --home /absolute/private/agent-home setup codex install --repo /absolute/project --ns team --routine-tools
+```
+
+The [lean Python task host](task-mcp.md#lean-python-module-workflow) is a
+separate opt-in integration. Neither MCP catalogue option enables that host.
 
 ## Routine research and explicit management
 

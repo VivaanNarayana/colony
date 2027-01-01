@@ -144,7 +144,10 @@ class HostWriter:
 class DefinitionWriter(HostWriter):
     """Diagnostic host. The native answer is never rewritten or reparsed as a save envelope."""
 
-    def __init__(self, *, prepare=False):
+    def __init__(self, *, prepare=False, result_position=None):
+        if result_position not in (None, "first", "last"):
+            raise ValueError("Invalid result position")
+        self.result_position = result_position
         super().__init__("tool")
         self.prepare_definition = prepare
         self.definition_read = None
@@ -157,6 +160,10 @@ class DefinitionWriter(HostWriter):
             answer = json.loads(raw, object_pairs_hook=_unique_fields)
             if not isinstance(answer, dict) or set(answer) != {"facts", "sources"}:
                 answer = None
+            elif self.result_position:
+                from colony.lean import valid_results
+                if not valid_results(answer["facts"], position=self.result_position):
+                    answer = None
         except (TypeError, ValueError, RecursionError):
             answer = None
         try:

@@ -208,7 +208,8 @@ def _wall_remaining(deadline):
     return remaining
 
 
-def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, client_workspace=None, terminal_writer=False, cited_pages=None):
+def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, client_workspace=None,
+                 terminal_writer=False, cited_pages=None, definition_read=None):
     host_features = required_host_features(protocol)
     protocol = arm_protocol(protocol, arm)
     client = protocol["client"]
@@ -217,6 +218,9 @@ def _client_args(protocol, repo, team, task, root, arm, env, source_files, *, cl
             "--skip-git-repo-check", "-C", str(client_workspace or repo), "-m", client["model"]]
     if uses_host_schema(protocol["output"]):
         schema = ANSWER_SCHEMA
+        if definition_read and not terminal_writer:
+            from .definition_read import code_schema
+            schema = code_schema(protocol["output"], task["question"], definition_read) or schema
         if terminal_writer:
             name = "indexed-terminal.schema.json" if protocol['target'].get('indexed_terminal_save') else "terminal-answer.schema.json"
             schema = schema.with_name("bound-terminal.schema.json" if cited_pages else name)

@@ -4569,3 +4569,54 @@ def test_module_spans_queued_receipt_requires_active_server(bench_team, tmp_path
             assert result["spent"] == (1 if committed else 2)
         finally:
             reader.evidence.close()
+
+
+def test_lean_linked_definition_roundtrip(bench_team, tmp_path):
+    from dataclasses import asdict
+
+    from scripts.token_evaluation.definition_read import prompt_events
+
+    homes, repo = bench_team
+    (repo / "pkg").mkdir()
+    caller, helper = "pkg/main.py", "pkg/helper.py"
+    (repo / caller).write_bytes(b"from .helper import inc as plus\n\ndef run(x):\n    return plus(x)\n")
+    (repo / helper).write_bytes(b"def inc(x):\n    return x+1\n")
+    paths = [caller, helper]
+    question = "Explain `pkg.main.run(3)`"
+
+    def open_task(name, **options):
+        return create_server(homes["a"], repo, question, paths, 6, startup_journal=tmp_path/name, **options)
+
+    answer = {"facts": ["private worker prose"], "sources": ["pkg/main.py:3-4", "pkg/main.py:1-1", "pkg/helper.py:1-2"]}
+    writer = open_task("writer", answer_first=True)
+    try:
+        record = writer.prepare_module_spans(lean=True)
+        assert record["spent"] == 4
+        assert writer.finish_definition(answer)["stored"]
+        hint = asdict(writer.published_definition)
+        memory = writer.workflow.client.memory_inspect(hint["publication"], "bench")
+        assert {item["ref"] for item in memory["sources"]} == set(paths)
+        assert "private worker prose" not in memory["content"]
+        assert hint["helper"] == helper
+    finally:
+        writer.evidence.close()
+    for changed in (False, True):
+        if changed:
+            (repo / helper).write_bytes(b"def inc(x):\n    return x+2\n")
+        reader = open_task(f"reader-{changed}", read_only=True, initial_lookup=True, prior_definitions=[hint])
+        try:
+            receipt = reader.prepare_module_spans(lean=True)
+            if changed:
+                assert not receipt["publication"] and not receipt["module_spans"]
+                assert reader._read_remaining() == 3
+                continue
+            assert receipt["publication"] == hint["publication"] and receipt["spent"] == 3
+            files = {p: hashlib.sha256((repo/p).read_bytes()).hexdigest() for p in paths}
+            lookup = dict(kind="lookup", outcome="ineligible", task_id="r", suffix="",
+                          question_sha256=hashlib.sha256(question.encode()).hexdigest())
+            spec = dict(research=dict(max_calls=6), output=dict(contract="colony.token-evaluation-output/2",
+                         format="json", answer_policy="last_agent_message", ordered_results=True))
+            body, _, events = prompt_events(spec, dict(question=question, phase="reuse"), receipt, repo, files, lookup=lookup)
+            assert b"pkg/helper.py:1-2" in body and len(events) == 3
+        finally:
+            reader.evidence.close()

@@ -259,6 +259,22 @@ class EvidenceSession:
                                     "evidence_ref": None})
             return results
 
+    def delivered_ranges(self, handle, earlier):
+        """Compare fresh observations, never paths alone. No lookup or publication authority."""
+        with self._lock:
+            now = time.monotonic()
+            current = self._observations.get(handle)
+            if not current or current.expires <= now:
+                return [], 0
+            ranges = []
+            for ref in earlier:
+                prior = self._observations.get(ref)
+                if (prior and ref != handle and prior.expires > now
+                        and prior.ref == current.ref and prior.digest == current.digest
+                        and prior.target == current.target):
+                    ranges.append((prior.visible_start, prior.visible_end))
+            return ranges, current.visible_end
+
     def verify_cited_refs(self, ranges, references):
         """Check the host selection against this session before the normal publish revalidation."""
         with self._lock:

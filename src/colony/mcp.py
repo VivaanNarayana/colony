@@ -15,6 +15,7 @@ from colony.models import ContextBudget, Model, Source, Trail
 from colony.workflow import (
     ADAPTIVE_READ_ONLY_WORKFLOW_GUIDANCE,
     ADAPTIVE_WORKFLOW_GUIDANCE,
+    ROUTINE_GUIDANCE,
     WORKFLOW_GUIDANCE,
     configure_workflow,
 )
@@ -135,6 +136,7 @@ def create_mcp(
     workflow_read_only: bool = False,
     workflow_repository_id: str | None = None,
     context_budget: ContextBudget | None = None,
+    routine_tools: bool = False,
     _lookup_path_allowed=None,
 ):
     if context_budget is not None:
@@ -170,7 +172,7 @@ def create_mcp(
         )
     if workflow:
         if context_budget is None:
-            instructions += " " + WORKFLOW_GUIDANCE
+            instructions += " " + (ROUTINE_GUIDANCE if routine_tools else WORKFLOW_GUIDANCE)
         # Adaptive instructions already contain the Git mismatch and read-only policy.
         # Keep only the checkout binding here; legacy discovery stays unchanged.
         if workflow.repository_id is not None:
@@ -434,7 +436,7 @@ def create_mcp(
             annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False),
         )(publish)
 
-    if context_budget is None and (not workflow or not workflow.read_only):
+    if not routine_tools and context_budget is None and (not workflow or not workflow.read_only):
 
         def inspect_memory(trail_id: str, namespace: str) -> dict:
             result = client.memory_inspect(trail_id, namespace)
@@ -609,6 +611,7 @@ def serve(
     workflow_read_only: bool = False,
     workflow_repository_id: str | None = None,
     context_budget: ContextBudget | None = None,
+    routine_tools: bool = False,
 ):
     create_mcp(
         home,
@@ -617,5 +620,6 @@ def serve(
         workflow_repo=workflow_repo,
         workflow_read_only=workflow_read_only,
         workflow_repository_id=workflow_repository_id,
+        **({"routine_tools": True} if routine_tools else {}),
         **({"context_budget": context_budget} if context_budget is not None else {}),
     ).run(transport="stdio")

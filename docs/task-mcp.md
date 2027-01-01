@@ -707,3 +707,197 @@ a boolean expression returns. This uses no additional reads and never
 executes source. Writers keep their existing instructions.
 Keep the events and the original receipt for replay. The publication ID on
 the source receipt measures locator reuse separately from direct answer hits.
+
+## Lean Python module workflow
+
+For a trusted task host, call `prepare_module_spans(lean=True)` before starting
+stdio. The evaluator adapter accepts `--module-spans --lean-module` on a
+prepared definition writer or reader. This option changes evidence preparation
+and prompt rendering. It does not switch providers or launch a new client.
+Keep the original question, authorized file scope, task and receipt for
+`definition_read.prompt_events`. New receipts carry `module-v3` or `lean-v9`.
+Replay preserves the original search and prompt for earlier profiles,
+including unversioned module receipts.
+
+With prepared evidence, `lean-v9` asks the worker to skip preambles, progress
+updates and tool discovery. Listing tools can trigger a second model request
+with the full context even when the client reports zero completed MCP calls.
+The lean callback gives the same guidance on each generation. Workers can
+still request missing or changed evidence. These instructions are advisory.
+The evaluator retains all messages and charges the full reported token usage.
+
+For the structured JSON contract, the prepared prompt combines the answer
+and citation rules. Ordered tasks require a separate first or last fact
+starting with `RESULTS=` and a JSON array using double quotes. The example
+shows how to escape strings inside that fact. The prompt keeps the
+question, verified excerpts, citation ranges and research budget. The host
+still validates the output contract and result position before rendering.
+Earlier receipts, other output formats and failed preparation keep their
+existing rendering. The Python callback omits redundant schema titles while
+retaining all field constraints. In the new profile the evidence comes before
+the per-task question, reader or writer instructions and remaining balance.
+This lets repeated work share more prefix tokens when a provider caches them.
+It never skips reading or validating the current files.
+
+The lean host can prepare a named definition for a proposed change, diagnosis
+or forward trace. Explicit refresh requests and reverse caller searches still
+use ordinary research. For a trace, an unambiguous direct import can take
+priority over other globals to leave room for the helper. The worker can
+read omitted bindings within the remaining budget.
+
+The host inspects matching saved locations and checks active state, revision
+and source hashes. Only a transport failure on that metadata read permits
+one retry. It never retries a write. Prepared lean sessions use current
+source reads for gaps and omit the redundant semantic research tool.
+Unprepared sessions retain normal research.
+
+For a single Python function, `lean.run(..., coding=True)` requests a
+separate `code` string alongside `explanations` and `sources` arrays.
+Only the host builds `facts` so the worker has one place to put the function.
+Questions explicitly requesting a function as a `CODE=` fact select this
+contract automatically. The host checks the syntax and shape of one
+undecorated function without running it. Validation does not prove the
+function safe or correct. For native prepared tasks pass the receipt as
+`definition_read` to `native._client_args` and apply
+`definition_read.public_answer(raw, output, question, receipt)` before
+handoff and grading. Keep the raw log. A valid function is copied verbatim
+into one separate `CODE=` fact. Invalid responses remain unchanged for
+auditing. Other native tasks retain their original schema.
+
+A single charged search for `def name` now covers both `def name(...)`
+and generic definitions such as `def name[T](...)`. The host checks the
+name boundary and verifies the definition in the parsed source. Ambiguous
+paths, truncated searches and syntax unsupported by the host interpreter
+fall back to ordinary research. Python 3.12 or later is needed to parse
+PEP 695 type parameters.
+
+A prose boundary such as "Explain each result. f(1)" can
+start a call. Ambiguous qualifiers such as `pkg . f(1)` still fall back.
+
+For ordered questions, pass `result_position="last"` or `"first"` to
+`lean.run` or the native host's `DefinitionWriter`, matching the output
+contract. The host rejects missing, duplicate or malformed `RESULTS=`
+declarations. Use a nonempty JSON array with nested arrays, strings,
+integers, booleans and null. Generic questions can omit the declaration.
+The callback checks all visible citations. A single-call lean writer also
+requires each prepared range verbatim and rejects extra references unless
+they match additional delivered reads. These checks verify format and
+coordinates. A reviewer must still check the reasoning and whether the
+lines support it. A rejected native handoff leaves the public answer
+unchanged for grading and skips publication.
+
+For repository maintenance, the opt-in lean host can also recognize Markdown
+API references, classes and qualified methods. It searches the authorized
+Python files and checks definitions against the syntax tree without importing
+the project. A bounded plan can include a second entry point, a direct
+import and its implementation, and a nearby test as an example. Excerpts
+may be partial. The worker still has to check the relevant behavior, imports
+and test coverage. Ambiguous or unsupported targets leave ordinary search
+and reads available. The host charges searches and source reads even when
+they yield no usable excerpt. The edit workflow spends at most six units
+and reserves at least half the budget for verification. It supplies at
+most 11,200 bytes of source, including at most 7,800 bytes for the
+primary file. Small modules can be read in full in a single unit.
+Longer modules can include up to 24 surrounding lines on either side.
+
+The host checks each supplied block against the original file with
+normalized newlines. A unique block may contain repeated lines. For edits,
+read any missing implementation and check the exact replacement text,
+including indentation. Only an explicitly authorized staging tool can
+submit a patch. Check its result before claiming success. A rejected edit
+can require a wider, unique substring from the original checkout.
+
+Only a verbatim citation of the primary range can publish its structural
+location. Supporting citations are optional and must match delivered
+ranges. The host rechecks prepared evidence at handoff. A later task can
+use a matching active publication to locate the same API in the same
+workspace. It checks the file hash and reads current source again. Neither
+model claims nor cached source become implementation evidence. The native
+collector records this route as lean-v12 and reconstructs successful plans,
+uniqueness checks and charges during replay. Earlier lean-v10 and lean-v11
+receipts retain their original excerpt boundaries and prompt format.
+
+After successful preparation, use the supplied source directly and request
+only uncovered ranges. For overlapping reads, `reused_lines` lists inclusive
+line ranges already delivered in this task. A marker such as
+`[use earlier lines 8-19]` replaces that text. Markers are outside the
+source and must never be copied into edits. Such a response has
+`complete_file=false`. Continue partial results with the original path,
+range and `next_offset`. Offsets refer to the original scrubbed range.
+Use `refresh=true` on a read or batch when literal text is needed again,
+for example after a rejected replacement. Each requested file still spends
+one unit. The host verifies current bytes and permissions on every request.
+Expired evidence, changed files and continuations are read normally.
+The original page is also used when the line markers would exceed the
+16,000-byte response content limit.
+
+Both new profiles recognize whitespace before a call and simple inline
+Markdown calls in explanation requests. A qualified name must agree with a
+unique authorized module under the repository or its `src` directory.
+Ambiguous calls, unsupported expressions and explicit refresh requests leave
+the task with ordinary research. A name match suggests a location. It gives
+no assurance about the behavior of a dynamically dispatched call.
+
+The lean profile uses Python scope information to skip unrelated global
+declarations shadowed by locals. It keeps defaults and decorators and
+preserves each delivered range verbatim. When a slot is free, it can follow
+one direct, unshadowed import to a local Python function, including a relative
+import or alias. The anchor, binding, related declarations and helper share
+the four-range and 6,400-byte limits. A helper attempt costs one unit and
+leaves at least one unit for further investigation. An oversized or unresolved
+helper produces a charged, failed read in replay. The caller remains available
+with a missing-helper warning. Changes or lost authorization during delivery
+withhold the prepared evidence.
+
+For publication the host requires the caller, import and helper citations
+when a helper was supplied. It saves a structural location with both file
+fingerprints. Keep the resulting definition in the same trusted workspace
+history. Reuse checks the original active publication, both source bindings
+and current bytes. It reads fresh ranges and never reuses the model's
+explanation. A stale linked helper can consume research units before the
+host falls back. Do not reset the budget.
+
+### Using a small worker directly
+
+`colony.lean.run(server, generate)` is an optional Python integration. Use a
+fresh TaskMCP with the same trusted startup inventory, admission, authorized
+path, search and remaining-balance callbacks as the module host. The server
+must belong to the current question only. The caller chooses a generation
+backend approved for the repository. No provider SDK or credential is added.
+
+```python
+from colony.lean import run
+
+result = run(server, generate)
+if result["answer"] is not None:
+    # Send the final answer before attempting optional publication.
+    deliver(result["answer"])
+    if not server.workflow.read_only:
+        receipt = server.finish_definition(result["answer"])
+else:
+    # Continue with the same evidence session and remaining research units.
+    continue_research(server, result["fallback"])
+```
+
+Implement `generate(request)` to return a pair of a decoded response and
+per-generation usage. The request includes stable instructions, the answer
+and read schemas, question, remaining allowance, missing-helper status and
+a list of untrusted `cite` and `code` pairs. Supply either a final object
+with nonempty `facts` and all visible citation strings in `sources`, or
+`{"read":{"path":"pkg/helpers.py","start":12,"end":20}}` when a read schema
+is present. Only authorized, new ranges of at most 120 lines are accepted.
+Later reads that cover earlier supplemental ranges replace their text in
+subsequent requests. The audit keeps all original observations and costs.
+The worker has no publication, execution or network tool. Schema and citation
+checks cannot establish correctness. Preserve independent review.
+
+Return usage with integer `input_tokens`, `cached_input_tokens` and
+`output_tokens` for that call, or `None` for unknown usage. The result
+contains private preparation and read receipts and a generation list with
+input bytes and usage. Keep those records with the host. Input bytes measure
+local serialization only. Never convert missing usage to zero. For native
+CLI logs, `scripts.token_evaluation.usage.turn_breakdown(path)` reports the
+available per-turn counters, which can aggregate several generations.
+Compare the same host with memory enabled and disabled before attributing
+any savings to storage. Keep failed attempts, fallback work and writer
+costs in comparisons.
