@@ -973,7 +973,7 @@ def repo_render(server, record, root, files, maximum=12):
 def test_repository_plan_charges_and_replays_import_and_test(cart):
     server, root, files = cart()
     record = server.prepare_module_spans(lean=True)
-    assert record["profile"] == "lean-v11"
+    assert record["profile"] == "lean-v12"
     assert record["spent"] == 4 and record["remaining"] == server._read_remaining() == 8
     pages = record["module_spans"]
     assert [lean._cite(p) for p in pages] == [
@@ -1134,7 +1134,8 @@ def test_edit_prompt_distinguishes_source_permissions_from_staging(cart, reader)
     body, _, _ = repo_render(server, record, root, files)
     assert b"Read-only." not in body and b"No direct writes" in body
     assert b"required and authorized" in body and b"staging tool before answering" in body
-    assert b"Check its result" in body and b"On rejection read the exact site" in body
+    assert b"Check its result" in body and b"On rejection check the exact site" in body
+    assert b"refresh=true" in body and b"Reuse it directly" in body
     assert b"colony.read" in body and b"unique contiguous text including indentation" in body
     assert b"full file, unique block" in body and b"partial, file has 4 lines" in body
     assert b"@staticmethod\n    def price(n):\n        return scale(n)" in body
@@ -1204,7 +1205,7 @@ def test_partial_edit_context_has_neighbors_and_boundaries(cart, tmp_path):
     assert len(first["content"].encode()) <= 7800
     assert "class Cart:" in first["content"] and "def other(self)" in first["content"]
     body, _, _ = repo_render(server, record, root, files)
-    assert b"partial, file has 132 lines" in body and b"Use read for partial files" in body
+    assert b"partial, file has 132 lines" in body and b"uncovered ranges" in body
 
 
 def test_old_repository_receipt_replays_with_original_ranges_and_prompt(cart):
@@ -1233,3 +1234,202 @@ def test_callback_exposes_edit_metadata_only_for_verified_original_context(cart)
     assert len(seen) == 1 and seen[0]["evidence"][0]["file_lines"] == 6
     assert seen[0]["evidence"][0]["unique_block"] is True
     assert "Request missing implementation ranges" in seen[0]["instructions"]
+
+
+def edit_read(server, **arguments):
+    blocks = asyncio.run(server.call_tool("read", arguments))
+    data, balance = (json.loads(b.text) for b in blocks)
+    assert balance["research_budget"]["remaining"] == server._read_remaining()
+    return data
+
+
+@pytest.mark.parametrize("reader", [False, True])
+def test_prepared_source_is_referenced_and_refresh_returns_original(cart, reader):
+    server, root, files = cart(reader=reader)
+    record = server.prepare_module_spans(lean=True)
+    page = record["module_spans"][0]
+    read = next(t for t in asyncio.run(server.list_tools()) if t.name == "read")
+    assert read.inputSchema["properties"]["refresh"]["default"] is False
+    value = edit_read(server, path=page["path"])
+    assert value["content"] == "[use earlier lines 1-6]"
+    assert value["reused_lines"] == [[1, 6]] and not value["complete_file"]
+    assert page["complete_file"] and value["evidence_ref"] != page["evidence_ref"]
+    fresh = edit_read(server, path=page["path"], refresh=True)
+    assert fresh["content"] == page["content"] and fresh["complete_file"] is True
+    assert "reused_lines" not in fresh and record["remaining"] - server._read_remaining() == 2
+    assert not reader or not server._lean_pages
+    if not reader:
+        assert server._definition_pages[0]["content"] == page["content"]
+    old, _, _ = repo_render(server, dict(record, profile="lean-v11"), root, files)
+    assert b"Use read for partial files" in old and b"refresh=true" not in old
+
+
+def test_edit_read_gaps_preserve_indentation_disjoint_ranges_and_bounds(cart, tmp_path):
+    path = tmp_path / "fixture/info.py"
+    path.write_bytes(b"one\n    two\n\nfour\nfive\nsix\nseven\n")
+    server, _, _ = cart()
+    server.prepare_module_spans(lean=True)
+    edit_read(server, path="info.py", start=3, end=4)
+    edit_read(server, path="info.py", start=5, end=5)
+    edit_read(server, path="info.py", start=7)
+    partial = edit_read(server, path="info.py")
+    assert partial["content"] == "one\n    two\n[use earlier lines 3-5]\nsix\n[use earlier lines 7-7]"
+    assert partial["reused_lines"] == [[3, 5], [7, 7]]
+    assert edit_read(server, path="info.py", start=2, end=6)["reused_lines"] == [[2, 6]]
+
+
+def test_changed_file_even_with_unchanged_prefix_does_not_reuse(cart):
+    server, root, _ = cart()
+    primary = server.prepare_module_spans(lean=True)["module_spans"][0]
+    path = root / primary["path"]
+    path.write_bytes(path.read_bytes() + b"# updated\n")
+    page = edit_read(server, path=primary["path"], start=1, end=6)
+    assert page["content"] == primary["content"] and "reused_lines" not in page
+    assert edit_read(server, path=primary["path"])["content"].endswith("\n# updated")
+
+
+def test_expired_prior_page_requires_literal_source(cart):
+    from dataclasses import replace
+
+    server, _, _ = cart()
+    page = server.prepare_module_spans(lean=True)["module_spans"][0]
+    ref = page["evidence_ref"]
+    obs = server.evidence._observations
+    obs[ref] = replace(obs[ref], expires=0)
+    result = edit_read(server, path=page["path"])
+    assert result["content"] == page["content"] and "reused_lines" not in result
+
+
+def test_batch_reuse_across_entries_preserves_errors_budget_and_refresh(cart):
+    server, _, _ = cart()
+    record = server.prepare_module_spans(lean=True)
+    entries = [{"path": "info.py", "end": 2}, {"path": "no.py"}, {"path": "info.py"}]
+    first, error, last = edit_read(server, batch=entries)["results"]
+    assert first["content"] == "x=1\ny=2" and error["evidence_ref"] is None
+    assert last["content"] == "[use earlier lines 1-2]\nz=3"
+    assert last["reused_lines"] == [[1, 2]]
+    assert server._read_remaining() == record["remaining"] - 3
+    restored = edit_read(server, batch=entries, refresh=True)["results"]
+    assert restored[-1]["content"] == "x=1\ny=2\nz=3"
+    assert server._read_remaining() == record["remaining"] - 6
+
+
+def test_dedup_is_scoped_to_successful_preparation_and_session(cart):
+    active, _, _ = cart()
+    active.prepare_module_spans(lean=True)
+    for question in ("Explain twice(3)", "Fix `missing`. Add tests."):
+        server, _, _ = cart(question)
+        if "missing" in question:
+            assert not server.prepare_module_spans(lean=True)["module_spans"]
+        read = next(t for t in asyncio.run(server.list_tools()) if t.name == "read")
+        assert "refresh" not in read.inputSchema["properties"]
+        for _ in range(2):
+            assert "class Cart:" in edit_read(server, path="pkg/cart.py")["content"]
+
+
+@pytest.mark.parametrize("prefix", ["prefix", "prefix" * 20])
+def test_overlap_does_not_change_offsets_or_hide_partial_lines(cart, tmp_path, prefix):
+    text = prefix + "\n" + "é" * 9000 + "\nlast"
+    (tmp_path / "fixture/info.py").write_bytes(text.encode())
+    server, root, files = cart()
+    server.prepare_module_spans(lean=True)
+    first = edit_read(server, path="info.py")
+    next_offset = first["next_offset"]
+    again = edit_read(server, path="info.py")
+    assert again["next_offset"] == next_offset
+    assert len(again["content"].encode()) <= 16000
+    if len(prefix) > 20:
+        assert again["reused_lines"] == [[1, 1]]
+    else:
+        # The reference marker would exceed the original transport cap.
+        assert again["content"] == first["content"]
+    assert again["content"].split("\n")[1] == first["content"].split("\n")[1]
+    tail = edit_read(server, path="info.py", offset=next_offset)
+    assert "reused_lines" not in tail and first["content"] + tail["content"] == text
+    from scripts.token_evaluation.task_evidence import verified_page
+
+    state = {}
+    item = {"arguments": {"path": "info.py"}}
+    for page in (first, again):
+        spans, _ = verified_page(item, page, root, files, {}, pages=state)
+        assert [s["start"] for s in spans] == [1]
+
+
+def test_batch_replay_cannot_skip_undelivered_ranges(cart):
+    from scripts.token_evaluation.task_evidence import verified_reads
+
+    server, root, files = cart()
+    server.prepare_module_spans(lean=True)
+    batch = [{"path": "info.py", "end": 1}, {"path": "info.py"}]
+    data = edit_read(server, batch=batch)
+    item = {"tool": "read", "arguments": {"batch": batch}}
+    pages = {}
+    assert len(verified_reads(item, data, root, files, {}, pages=pages)) == 2
+    assert pages
+    data["results"][1].update(reused_lines=[[1, 3]], content="[use earlier lines 1-3]")
+    fresh = {}
+    assert not verified_reads(item, data, root, files, {}, pages=fresh)
+    assert not fresh
+
+
+@pytest.mark.parametrize("corruption", ["absent", "wrong-path", "wrong-digest", "text", "bool", "inverted", "complete"])
+def test_reference_replay_requires_original_source_and_exact_marker(cart, corruption):
+    from scripts.token_evaluation.task_evidence import verified_page
+
+    server, root, files = cart()
+    record = server.prepare_module_spans(lean=True)
+    _, _, events = repo_render(server, record, root, files)
+    item = events[0]["item"]
+    pages = {}
+    assert verified_page(item, json.loads(item["result"]["content"][0]["text"]), root, files, {}, pages=pages)[0]
+    page = edit_read(server, path="pkg/cart.py")
+    assert len(verified_page(item, page, root, files, {}, pages=pages.copy())[0]) == 6
+    if corruption == "absent":
+        pages.clear()
+    elif corruption in ("wrong-path", "wrong-digest"):
+        key = list(next(iter(pages)))
+        key[0 if corruption == "wrong-path" else 1] = "x"
+        pages = {tuple(key): next(iter(pages.values()))}
+    elif corruption == "text":
+        page["content"] += "\nwrong"
+    elif corruption == "complete":
+        page["complete_file"] = True
+    else:
+        page["reused_lines"] = [[True, 6]] if corruption == "bool" else [[6, 1]]
+    assert verified_page(item, page, root, files, {}, pages=pages) == ([], None)
+
+
+def test_callback_wider_read_keeps_both_citations_without_duplicate_code(cart):
+    server, _, _ = cart()
+    seen = []
+
+    def generate(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return {"read": {"path": "tests/test_cart.py", "start": 1, "end": 4}}, None
+        return dict(facts=["example"], sources=[p["cite"] for p in request["evidence"]]), None
+
+    result = lean.run(server, generate)
+    assert result["answer"] and len(seen) == 2
+    code = [item["code"] for item in seen[1]["evidence"]]
+    assert sum("assert Cart.price" in p for p in code) == 1
+    assert code[-1] == "from pkg.cart import Cart\n\n[use earlier lines 3-4]"
+
+
+def test_unseen_ranges_exclude_complete_files_merge_overlaps_and_keep_file_boundaries():
+    from colony.source_coverage import gaps
+
+    def page(path, a, b):
+        return dict(path=path, file_lines=12, start_line=a, end_line=b)
+
+    assert gaps([page("a", 7, 8), page("b", 1, 12), page("a", 3, 4),
+                 page("a", 8, 10), page("c", 1, 6), page("c", 7, 12)]) == {"a": [[1, 2], [5, 6], [11, 12]]}
+
+
+def test_gap_guidance_never_requests_the_already_supplied_file(cart):
+    server, root, files = cart()
+    record = server.prepare_module_spans(lean=True)
+    prompt, _, _ = repo_render(server, record, root, files)
+    assert b'Unseen ranges in these files (read only if needed): {"tests/test_cart.py":[[1,2]]}' in prompt
+    assert b"Do not request supplied lines again" in prompt
+    assert b"staging tool before answering" in prompt

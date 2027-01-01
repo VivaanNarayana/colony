@@ -6,6 +6,7 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from . import source_coverage
 from .evidence_refs import EvidenceError
 
 _NO_UPDATES = "No preamble or progress updates. "
@@ -280,15 +281,23 @@ def run(server, generate, *, result_position=None, coding=None):
         # Original anchors must stay citable even when a later request encloses them.
         initial = len(record["module_spans"])
         visible = pages[:initial] + _visible(pages[initial:])
-        evidence = [{"cite": _cite(p), "code": p["content"]} for p in visible]
+        evidence = []
+        coverage = {}
+        for page in visible:
+            earlier = coverage.setdefault(page["path"], [])
+            shown = source_coverage.compact(page, earlier, page["end_line"]) if record.get("profile") == "lean-v12" else page
+            evidence.append({"cite": _cite(page), "code": shown["content"]})
+            earlier.append((page["start_line"], page["end_line"]))
         policy = _PREPARED_POLICY
-        if record.get("profile") == "lean-v11":
+        if record.get("profile") in ("lean-v11", "lean-v12"):
             for item, page in zip(evidence, visible, strict=True):
                 if "unique_block" in page:
                     item.update(file_lines=page["file_lines"], unique_block=page["unique_block"])
             policy = (_NO_UPDATES + _FINAL + _RULES + _CITATIONS
                       + "Check edit sites, callers and defaults. Request missing implementation ranges. "
                       "Uniqueness applies only to the complete supplied block. ")
+            if record.get("profile") == "lean-v12":
+                policy += "Reuse earlier lines in this request. Only request uncovered ranges. "
         request = dict(
             instructions=policy
             + (
@@ -338,6 +347,9 @@ def run(server, generate, *, result_position=None, coding=None):
                 not left
                 or gap.path not in server._module_paths
                 or not gap.start <= gap.end < gap.start + 120
+                or (record.get("profile") == "lean-v12"
+                    and source_coverage.intersections(gap.start, gap.end, coverage.get(gap.path, []))
+                    == [[gap.start, gap.end]])
                 or any(
                     p["path"] == gap.path
                     and p["start_line"] <= gap.start

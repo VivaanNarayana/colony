@@ -74,6 +74,7 @@ def delivered_pages(initial, record, log, source_root, files, task):
         return None
     pages = {}
     answered = {}
+    delivered = {}
     with log.open(encoding="utf-8") as stream:
         for event in chain(initial_trace.events(record), map(json.loads, stream)):
             item = event.get("item", {})
@@ -85,7 +86,7 @@ def delivered_pages(initial, record, log, source_root, files, task):
                     or item.get("error") or (item.get("result") or {}).get("is_error")):
                 continue
             for value in _objects(item):
-                for lines, source, page in verified_reads(item, value, source_root, files, task):
+                for lines, source, page in verified_reads(item, value, source_root, files, task, pages=delivered):
                     ref = handle(page)
                     if not ref or not source:
                         continue

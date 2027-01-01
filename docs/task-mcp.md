@@ -813,9 +813,23 @@ ranges. The host rechecks prepared evidence at handoff. A later task can
 use a matching active publication to locate the same API in the same
 workspace. It checks the file hash and reads current source again. Neither
 model claims nor cached source become implementation evidence. The native
-collector records this route as lean-v11 and reconstructs successful plans,
-uniqueness checks and charges during replay. Earlier lean-v10 receipts
-retain their original excerpt boundaries and prompt format.
+collector records this route as lean-v12 and reconstructs successful plans,
+uniqueness checks and charges during replay. Earlier lean-v10 and lean-v11
+receipts retain their original excerpt boundaries and prompt format.
+
+After successful preparation, use the supplied source directly and request
+only uncovered ranges. For overlapping reads, `reused_lines` lists inclusive
+line ranges already delivered in this task. A marker such as
+`[use earlier lines 8-19]` replaces that text. Markers are outside the
+source and must never be copied into edits. Such a response has
+`complete_file=false`. Continue partial results with the original path,
+range and `next_offset`. Offsets refer to the original scrubbed range.
+Use `refresh=true` on a read or batch when literal text is needed again,
+for example after a rejected replacement. Each requested file still spends
+one unit. The host verifies current bytes and permissions on every request.
+Expired evidence, changed files and continuations are read normally.
+The original page is also used when the line markers would exceed the
+16,000-byte response content limit.
 
 Both new profiles recognize whitespace before a call and simple inline
 Markdown calls in explanation requests. A qualified name must agree with a

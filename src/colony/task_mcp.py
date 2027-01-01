@@ -17,10 +17,10 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.lowlevel import NotificationOptions
 from mcp.server.stdio import stdio_server
 from mcp.types import ToolAnnotations
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from pydantic_core import to_json
 
-from colony import module_spans, module_targets, repository_spans, task_definitions
+from colony import module_spans, module_targets, repository_spans, source_coverage, task_definitions
 from colony.client import Client
 from colony.compact import SAVED_ANSWER_PROVENANCE, bound_lookup_spans
 from colony.evidence_refs import EvidenceError, EvidenceSession, UnknownEvidenceReference
@@ -526,6 +526,7 @@ class TaskMCP(FastMCP):
         self._module_anchor = None
         self._lean_prepared = False
         self._repository_request = False
+        self._delivered_refs = []
         self._repository_history = prior_definitions
         self._lean_pages = ()
         self._module_dependency = None
@@ -711,9 +712,38 @@ class TaskMCP(FastMCP):
                         return {"publication_guidance": cue, **response}
             return response
 
+        def deliver(results, response, refresh):
+            with self._publication_lock:
+                response = observe(results, response)
+                if not self._delivered_refs:
+                    return _compact_json(response)
+                # Keep observe() and the trusted terminal handoff on the original pages.
+                refs = self._delivered_refs.copy()
+
+                def project(page):
+                    ref = page.get("evidence_ref")
+                    if not ref or "[REDACTED]" in page.get("content", ""):
+                        return page
+                    ranges, end = self.evidence.delivered_ranges(ref, refs)
+                    refs.append(ref)
+                    return page if refresh else source_coverage.compact(page, ranges, end)
+
+                if "results" in response:
+                    projected = [project(p) for p in results]
+                    if sum(len(p.get("content", "").encode()) for p in projected) <= 16000:
+                        response = dict(response, results=projected)
+                else:
+                    projected = project(response)
+                    if len(projected.get("content", "").encode()) <= 16000:
+                        response = projected
+                encoded = _compact_json(response)
+                self._delivered_refs = refs[-128:]
+                return encoded
+
         def read(path: str | None = None, start: int = 1, end: int | None = None,
                  offset: StrictInt = 0,
                  batch: Annotated[list[ReadRequest], Field(min_length=1, max_length=8)] | None = None,
+                 refresh: StrictBool = False,
                  ) -> str:
             """{arguments}
             {batch}
@@ -726,7 +756,7 @@ class TaskMCP(FastMCP):
                 if path is not None or start != 1 or end is not None or offset != 0:
                     raise ToolError("Batch and single-read arguments cannot be combined")
                 results = self.evidence.read_batch([request.model_dump() for request in batch])
-                return _compact_json(observe(results, {"results": results}))
+                return deliver(results, {"results": results}, refresh)
             selected = path if path is not None else self.direct_path
             if selected is None:
                 raise ToolError("A repository-relative path is required")
@@ -734,7 +764,7 @@ class TaskMCP(FastMCP):
                 selected = self._resolve_definition(selected[4:])
             try:
                 result = self.evidence.read(selected, start, end, offset=offset)
-                return _compact_json(observe([result], result))
+                return deliver([result], result, refresh)
             except EvidenceError as exc:
                 raise ToolError(str(exc)) from None
 
@@ -879,7 +909,7 @@ class TaskMCP(FastMCP):
                                                      for page in result["results"])):
                     result["answer_guidance"] = ("If these lines settle the question, answer with citations. "
                                                  "Identify a missing fact before another lookup.")
-                return _compact_json(observe(result["results"], result))
+                return deliver(result["results"], result, False)
 
             if self._caller_read:
                 trace_read.__doc__ = ("Start at the outermost caller. Omit max_files to follow its imports. "
@@ -1216,6 +1246,11 @@ class TaskMCP(FastMCP):
     async def list_tools(self):
         await self._refresh_availability()
         tools = await super().list_tools()
+        if not self._delivered_refs:
+            tools = [t.model_copy(deep=True) if t.name == "read" else t for t in tools]
+            for tool in tools:
+                if tool.name == "read":
+                    tool.inputSchema["properties"].pop("refresh", None)
         if self._lean_prepared:
             tools = [t for t in tools if t.name != "research"]
         if (self._reader_trace_supplied or self._source_delivered or self._lookup_files_complete
@@ -1249,8 +1284,10 @@ class TaskMCP(FastMCP):
                      for t in tools]
         if self._repository_request:
             descriptions = {
-                "read": ("Read exact original code before editing. Use path or batch, optional start/end lines. "
-                         "One unit per file. Continue at next_offset with the same range."),
+                "read": ("Read exact original code for gaps. Use path or batch, optional start/end lines. "
+                         "One unit per file. Continue at next_offset with the same range."
+                         + (" Earlier lines are referenced. Set refresh=true for literal repeats."
+                            if self._delivered_refs else "")),
                 "trace_read": "Follow imports. Each file costs one unit. Bound max_files by remaining units.",
             }
             tools = [t.model_copy(update={"description": descriptions[t.name]})
@@ -1549,6 +1586,7 @@ class TaskMCP(FastMCP):
                 pages.append(dict(page, **repository_spans.edit_info(page, originals[path])))
             if pages:
                 self.evidence.validate_reader_trace([p["evidence_ref"] for p in pages], _check=unchanged)
+                self._delivered_refs = [p["evidence_ref"] for p in pages]
                 self._lean_prepared = True
                 if not reader:
                     self._writer_operation = name
@@ -1558,11 +1596,11 @@ class TaskMCP(FastMCP):
         except (ToolError, EvidenceError, OSError, ValueError, RuntimeError):
             pages, publication = [], None
         self._source_guidance = (
-            "Use read for exact code and surrounding implementation before edits. "
+            "Use supplied code directly. Read only missing implementation ranges. "
             "Source reads always show the original. Submit only via explicitly authorized tools."
         )
         left = self._read_remaining()
-        return dict(profile="lean-v11", module_spans=pages, publication=publication,
+        return dict(profile="lean-v12", module_spans=pages, publication=publication,
                     spent=before - left, remaining=left)
 
     def prepare_module_spans(self, *, lean=False):

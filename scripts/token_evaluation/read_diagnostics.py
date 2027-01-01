@@ -35,6 +35,7 @@ def read_counts(events, root, files, task, *, host_trace=None):
         raise ValueError('Host evidence prefix changed')
     supplied = _lookup_lines(host_trace, root, files)
     seen, lines = set(), set()
+    delivered = {}
     counts = dict(repeated_source_pages=0, new_read_lines=0, repeated_read_lines=0)
     overlap = dict(lookup_lines=len(supplied), new_lines=0, repeated_lines=0,
                    fully_repeated_calls=0, partially_repeated_calls=0, new_calls=0,
@@ -47,9 +48,13 @@ def read_counts(events, root, files, task, *, host_trace=None):
             continue
         repeated = new = 0
         for value in _objects(item):
-            for spans, source, page in verified_reads(item, value, root, files, task):
+            for spans, source, page in verified_reads(item, value, root, files, task, pages=delivered):
                 if not source or not spans:
                     continue
+                if "reused_lines" in page:
+                    spans = [s for s in spans if not any(a <= s["start"] <= b for a, b in page["reused_lines"])]
+                    if not spans:
+                        continue
                 key = (source['ref'], source['content_hash'], page['start_line'], page['end_line'],
                        page.get('start_offset'), page.get('end_offset'))
                 counts['repeated_source_pages'] += key in seen
